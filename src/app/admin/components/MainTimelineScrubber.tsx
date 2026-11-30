@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { VideoKeyframe, formatTimecode, clamp } from "@/types/news";
+import { VideoKeyframe, BodyMediaSlice, formatTimecode, clamp, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { isActivationKey, isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
@@ -86,17 +86,18 @@ interface MainTimelineScrubberProps {
     enableOutro?: boolean;
     showKeyframesLane?: boolean;
     clipDuration?: number;
+    bodyMediaSlices?: readonly BodyMediaSlice[];
+    bodyStartSec?: number;
     hookDuration?: number;
     hookOffset?: number;
     rehookDuration?: number;
     rehookOffset?: number;
-    setupOffset?: number;
     showHookHandles?: boolean;
     onChangeHookOffset?: (offset: number) => void;
     onPreviewHook?: () => void;
     onChangeRehookOffset?: (offset: number) => void;
     onPreviewRehook?: () => void;
-    onHookDragStart?: () => void;
+    onHookDragStart?: (target: "hook" | "rehook") => void;
     onHookDragEnd?: (target: "hook" | "rehook", moved: boolean) => void;
     onScrubStart: () => void;
     onScrubMove: (time: number) => void;
@@ -116,11 +117,12 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     enableOutro = false,
     showKeyframesLane = true,
     clipDuration = 0,
+    bodyMediaSlices = [],
+    bodyStartSec = 0,
     hookDuration = 0,
     hookOffset = 0,
     rehookDuration = 0,
     rehookOffset = 0,
-    setupOffset = 0,
     showHookHandles = false,
     onChangeHookOffset,
     onPreviewHook,
@@ -142,8 +144,19 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     const lastScrubTimeRef = useRef<number | null>(null);
     const activePointerIdRef = useRef<number | null>(null);
     const isDraggingRef = useRef(false);
-    const dragTargetRef = useRef<"hook" | "rehook" | null>(null);
-    const handleDragCleanupRef = useRef<((notifyEnd?: boolean) => void) | null>(null);
+    const handleDragRef = useRef<{
+        target: "hook" | "rehook";
+        pointerId: number;
+        startX: number;
+        trackLeft: number;
+        trackWidth: number;
+        grabOffsetPx: number;
+        startOffset: number;
+        maxOff: number;
+        spanDuration: number;
+        lastSent: number;
+        moved: boolean;
+    } | null>(null);
     const [isDragging, setIsDragging] = useState(false);
     const [dragTarget, setDragTarget] = useState<"hook" | "rehook" | null>(null);
 
@@ -158,19 +171,23 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     };
 
     const onUnmountScrubEnd = useEffectEvent(() => {
-        onScrubEnd(lastScrubTimeRef.current ?? currentTime);
+        const hDrag = handleDragRef.current;
+        if (hDrag) {
+            handleDragRef.current = null;
+            onHookDragEnd?.(hDrag.target, hDrag.moved);
+        }
+        if (isDraggingRef.current) {
+            isDraggingRef.current = false;
+            activePointerIdRef.current = null;
+            onScrubEnd(lastScrubTimeRef.current ?? currentTime);
+        }
     });
     const onPlaybackStop = useEffectEvent(() => {
         paintPlayhead(pct);
     });
 
     useEffect(() => () => {
-        handleDragCleanupRef.current?.(true);
-        if (isDraggingRef.current) {
-            isDraggingRef.current = false;
-            activePointerIdRef.current = null;
-            onUnmountScrubEnd();
-        }
+        onUnmountScrubEnd();
     }, []);
 
     // Drive master playhead needle + progress sweep at native 120Hz/144Hz via GPU transforms (0 React renders)
@@ -224,16 +241,31 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
         if (hoverWrapRef.current) hoverWrapRef.current.style.visibility = "hidden";
     };
 
-    const preSetupDur = hookDuration + rehookDuration;
-    const getHandleTimelinePos = (sourceOffset: number) =>
-        preSetupDur + Math.max(0, sourceOffset - setupOffset);
+    // Map Hook & Re-Hook handles 1:1 onto body scene media slices (03. Story, 04. Angle, ...), excluding 01/02 & Outro
+    const bodyStartPct = bodyStartSec > 0 ? clamp((bodyStartSec / safeDuration) * 100, 0, sceneEndPct) : 0;
+    const fallbackSpanPct = Math.max(0, sceneEndPct - bodyStartPct);
+    const mapOffsetToVisual = (sourceOffset: number, spanDuration: number) => {
+        const mapped = bodyMediaSlices.length > 0
+            ? mapSourceOffsetToBodyTimeline(bodyMediaSlices, sourceOffset, spanDuration)
+            : null;
+        if (mapped) {
+            const leftPct = clamp((mapped.timelineStart / safeDuration) * 100, 0, sceneEndPct);
+            const widthPct = mapped.visibleDuration > 0
+                ? Math.min(sceneEndPct - leftPct, (mapped.visibleDuration / safeDuration) * 100)
+                : 0;
+            return { leftPct, widthPct, inRange: mapped.inRange };
+        }
+        if (clipDuration <= 0) return { leftPct: bodyStartPct, widthPct: 0, inRange: true };
+        const leftPct = bodyStartPct + clamp(sourceOffset / clipDuration, 0, 1) * fallbackSpanPct;
+        const widthPct = Math.min(sceneEndPct - leftPct, (spanDuration / clipDuration) * fallbackSpanPct);
+        return { leftPct, widthPct, inRange: true };
+    };
+
     const hookMax = Math.max(0, clipDuration - hookDuration);
-    const hookLeftPct = safeDuration > 0 ? clamp((getHandleTimelinePos(hookOffset) / safeDuration) * 100, 0, sceneEndPct) : 0;
-    const hookWidthPct = safeDuration > 0 ? Math.min(sceneEndPct - hookLeftPct, (hookDuration / safeDuration) * 100) : 0;
+    const hookVis = mapOffsetToVisual(hookOffset, hookDuration);
 
     const rehookMax = Math.max(0, clipDuration - rehookDuration);
-    const rehookLeftPct = safeDuration > 0 ? clamp((getHandleTimelinePos(rehookOffset) / safeDuration) * 100, 0, sceneEndPct) : 0;
-    const rehookWidthPct = safeDuration > 0 ? Math.min(sceneEndPct - rehookLeftPct, (rehookDuration / safeDuration) * 100) : 0;
+    const rehookVis = mapOffsetToVisual(rehookOffset, rehookDuration);
 
     const timeAtClientX = (clientX: number, maxSec = safeDuration) => {
         const rect = dragRectRef.current ?? trackRef.current?.getBoundingClientRect();
@@ -265,74 +297,72 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     };
 
     const startHandleDrag = (e: React.PointerEvent<HTMLButtonElement>, target: "hook" | "rehook") => {
-        if (!isPrimaryPointer(e) || dragTargetRef.current || isDraggingRef.current) return;
+        if (!isPrimaryPointer(e) || handleDragRef.current || isDraggingRef.current || clipDuration <= 0) return;
         e.stopPropagation();
         e.preventDefault();
-        const handleEl = e.currentTarget;
-        const activePointerId = e.pointerId;
-        safeSetPointerCapture(handleEl, activePointerId);
-        dragTargetRef.current = target;
-        setDragTarget(target);
-        onHookDragStart?.();
-        const startX = e.clientX;
-        const trackWidth = Math.max(1, trackRef.current?.getBoundingClientRect().width ?? 1);
+        safeSetPointerCapture(e.currentTarget, e.pointerId);
+        const trackRect = trackRef.current?.getBoundingClientRect();
+        const trackLeft = trackRect?.left ?? 0;
+        const trackWidth = Math.max(1, trackRect?.width ?? 1);
         const startOffset = target === "hook" ? hookOffset : rehookOffset;
-        const maxOff = target === "hook" ? hookMax : rehookMax;
-        let lastSent = startOffset;
-        let moved = false;
-        let finished = false;
-
-        const onMove = (ev: PointerEvent) => {
-            if (ev.pointerId !== activePointerId || clipDuration <= 0) return;
-            if (Math.abs(ev.clientX - startX) > 2) moved = true;
-            const deltaRatio = (ev.clientX - startX) / trackWidth;
-            const next = clamp(Math.round((startOffset + deltaRatio * safeDuration) * 10) / 10, 0, maxOff);
-            if (next !== lastSent) {
-                lastSent = next;
-                if (target === "hook") onChangeHookOffset?.(next);
-                else onChangeRehookOffset?.(next);
-                updateHoverDom((getHandleTimelinePos(next) / safeDuration) * 100, next, target);
-            }
+        const spanDuration = target === "hook" ? hookDuration : rehookDuration;
+        const startVis = mapOffsetToVisual(startOffset, spanDuration);
+        const anchorX = trackLeft + (startVis.leftPct / 100) * trackWidth;
+        handleDragRef.current = {
+            target,
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            trackLeft,
+            trackWidth,
+            grabOffsetPx: e.clientX - anchorX,
+            startOffset,
+            maxOff: target === "hook" ? hookMax : rehookMax,
+            spanDuration,
+            lastSent: startOffset,
+            moved: false,
         };
+        setDragTarget(target);
+        onHookDragStart?.(target);
+        updateHoverDom(startVis.leftPct, startOffset, target);
+    };
 
-        const ac = new AbortController();
-        const { signal } = ac;
+    const moveHandleDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+        const drag = handleDragRef.current;
+        if (!drag || e.pointerId !== drag.pointerId || clipDuration <= 0) return;
+        e.stopPropagation();
+        if (Math.abs(e.clientX - drag.startX) > 2) drag.moved = true;
+        if (!drag.moved) return;
+        const targetPct = clamp(((e.clientX - drag.grabOffsetPx - drag.trackLeft) / drag.trackWidth) * 100, 0, sceneEndPct);
+        let next: number;
+        if (bodyMediaSlices.length > 0) {
+            const targetTimeline = (targetPct / 100) * safeDuration;
+            next = mapBodyTimelineToSourceOffset(bodyMediaSlices, targetTimeline, drag.maxOff, drag.spanDuration) ?? drag.lastSent;
+        } else {
+            const fallbackRatio = fallbackSpanPct > 0 ? clamp((targetPct - bodyStartPct) / fallbackSpanPct, 0, 1) : 0;
+            next = clamp(Math.round(fallbackRatio * clipDuration * 10) / 10, 0, drag.maxOff);
+        }
+        if (next !== drag.lastSent) {
+            drag.lastSent = next;
+            if (drag.target === "hook") onChangeHookOffset?.(next);
+            else onChangeRehookOffset?.(next);
+            updateHoverDom(mapOffsetToVisual(next, drag.spanDuration).leftPct, next, drag.target);
+        }
+    };
 
-        const cleanup = (notifyEnd = false) => {
-            ac.abort();
-            handleDragCleanupRef.current = null;
-            dragTargetRef.current = null;
-            if (notifyEnd && !finished) {
-                finished = true;
-                onHookDragEnd?.(target, moved);
-            }
-        };
-
-        const finishDrag = (didMove: boolean) => {
-            if (finished) return;
-            finished = true;
-            cleanup(false);
-            safeReleasePointerCapture(handleEl, activePointerId);
-            setDragTarget(null);
-            hideHoverDom();
-            if (onHookDragEnd) {
-                onHookDragEnd(target, didMove);
-            } else if (!didMove) {
-                if (target === "hook") onPreviewHook?.();
-                else onPreviewRehook?.();
-            }
-        };
-
-        const onCancel = (ev: PointerEvent) => { if (ev.pointerId === activePointerId) finishDrag(moved); };
-        const onUp = (ev: PointerEvent) => { if (ev.pointerId === activePointerId) finishDrag(moved); };
-        const onLostCapture = () => finishDrag(moved);
-
-        handleDragCleanupRef.current?.(false);
-        handleDragCleanupRef.current = cleanup;
-        window.addEventListener("pointermove", onMove, { signal });
-        window.addEventListener("pointerup", onUp, { signal });
-        window.addEventListener("pointercancel", onCancel, { signal });
-        handleEl.addEventListener("lostpointercapture", onLostCapture, { signal });
+    const finishHandleDrag = (el: HTMLButtonElement, pointerId?: number) => {
+        const drag = handleDragRef.current;
+        if (!drag) return;
+        if (pointerId !== undefined && pointerId !== drag.pointerId) return;
+        handleDragRef.current = null;
+        safeReleasePointerCapture(el, drag.pointerId);
+        setDragTarget(null);
+        hideHoverDom();
+        if (onHookDragEnd) {
+            onHookDragEnd(drag.target, drag.moved);
+        } else if (!drag.moved) {
+            if (drag.target === "hook") onPreviewHook?.();
+            else onPreviewRehook?.();
+        }
     };
 
     const handleItems = showHookHandles && clipDuration > 0
@@ -342,8 +372,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                 label: "01. Hook",
                 offset: hookOffset,
                 maxOff: hookMax,
-                leftPct: hookLeftPct,
-                widthPct: hookWidthPct,
+                leftPct: hookVis.leftPct,
+                widthPct: hookVis.widthPct,
+                inRange: hookVis.inRange,
                 onChange: onChangeHookOffset,
                 onPreview: onPreviewHook,
             },
@@ -352,8 +383,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                 label: "02. Re-Hook",
                 offset: rehookOffset,
                 maxOff: rehookMax,
-                leftPct: rehookLeftPct,
-                widthPct: rehookWidthPct,
+                leftPct: rehookVis.leftPct,
+                widthPct: rehookVis.widthPct,
+                inRange: rehookVis.inRange,
                 onChange: onChangeRehookOffset,
                 onPreview: onPreviewRehook,
             }] : []),
@@ -393,7 +425,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                     dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
                 }}
                 onPointerDown={(e) => {
-                    if (!isPrimaryPointer(e) || isDraggingRef.current || dragTargetRef.current) return;
+                    if (!isPrimaryPointer(e) || isDraggingRef.current || handleDragRef.current) return;
                     safeSetPointerCapture(e.currentTarget, e.pointerId);
                     activePointerIdRef.current = e.pointerId;
                     dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
@@ -449,7 +481,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                     <MainTimelineSegments sceneMarkers={sceneMarkers} outroPct={outroPct} activeSegIdx={activeSegIdx} isOutroActive={isOutroActive} />
 
                     {/* Hook / Re-Hook Source Clip Span Highlights (GPU translate3d + scaleX) */}
-                    {handleItems.map((h) => (
+                    {handleItems.map((h) => h.widthPct > 0 && (
                         <div
                             key={h.role}
                             className="tpe-main-scrubber-span"
@@ -489,6 +521,10 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                         draggable={false}
                         aria-label={`${h.label} in-point at ${formatTimecode(h.offset)}. Drag or press arrow keys to adjust, Enter to preview.`}
                         onPointerDown={(e) => startHandleDrag(e, h.role)}
+                        onPointerMove={moveHandleDrag}
+                        onPointerUp={(e) => { e.stopPropagation(); finishHandleDrag(e.currentTarget, e.pointerId); }}
+                        onPointerCancel={(e) => { e.stopPropagation(); finishHandleDrag(e.currentTarget, e.pointerId); }}
+                        onLostPointerCapture={(e) => finishHandleDrag(e.currentTarget)}
                         onKeyDown={(e) => {
                             if (isActivationKey(e.key)) {
                                 e.preventDefault();
@@ -509,9 +545,12 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                                 if (next !== h.offset) h.onChange?.(next);
                             }
                         }}
-                        title={`Drag to move ${h.label} in-point (${formatTimecode(h.offset)}) or click to preview`}
+                        title={h.inRange
+                            ? `Drag to move ${h.label} in-point (${formatTimecode(h.offset)}) or click to preview`
+                            : `${h.label} in-point (${formatTimecode(h.offset)}) is outside trimmed body — drag to snap onto timeline or click to preview`}
                         className="tpe-main-scrubber-handle-btn"
                         data-role={h.role}
+                        data-parked={!h.inRange}
                         data-dragging={dragTarget === h.role}
                     >
                         <HookGlyph role={h.role} />

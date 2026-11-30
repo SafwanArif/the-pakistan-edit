@@ -108,9 +108,3 @@ export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: Video
     if (preset === 'top') return { justify: 'flex-start', top: is916 ? '390px' : '260px', bottom: '140px' };
     return { justify: 'flex-end', top: is916 ? '200px' : '120px', bottom: is916 ? '460px' : '160px' };
 };
-
-export const resolveCaptionBottom = (is45: boolean, is916: boolean, ccPos: string): string => {
-    if (is45) return ccPos === 'high' ? '255px' : ccPos === 'middle' ? '185px' : '115px';
-    if (is916) return ccPos === 'high' ? '435px' : ccPos === 'middle' ? '340px' : '245px';
-    return ccPos === 'high' ? '280px' : ccPos === 'middle' ? '215px' : '150px';
-};

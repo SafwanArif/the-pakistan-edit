@@ -45,3 +45,88 @@ export async function consumeNdjsonStream<T>(
         reader.releaseLock();
     }
 }
+
+/** Shared XHR multipart POST with upload byte progress and streaming NDJSON event parsing. */
+export const postFormDataNdjson = <T extends { error?: string }>(
+    url: string,
+    formData: FormData,
+    handlers: {
+        onEvent: (event: T) => void;
+        onUploadProgress?: (loaded: number, total: number) => void;
+        abortMessage?: string;
+        networkErrorMessage?: string;
+        signal?: AbortSignal;
+    }
+): Promise<void> =>
+    new Promise((resolve, reject) => {
+        const abortMsg = handlers.abortMessage ?? "Request aborted";
+        if (handlers.signal?.aborted) { reject(new DOMException(abortMsg, "AbortError")); return; }
+        const xhr = new XMLHttpRequest();
+        let parsedOffset = 0;
+        let settled = false;
+
+        const detach = () => {
+            handlers.signal?.removeEventListener("abort", onAbort);
+            xhr.upload.onprogress = null;
+            xhr.onprogress = null;
+            xhr.onload = null;
+            xhr.onerror = null;
+            xhr.onabort = null;
+        };
+        const finishReject = (err: Error) => {
+            if (settled) return;
+            settled = true;
+            detach();
+            try { xhr.abort(); } catch { /* already closed */ }
+            reject(err);
+        };
+        const onAbort = () => finishReject(new DOMException(abortMsg, "AbortError"));
+        handlers.signal?.addEventListener("abort", onAbort, { once: true });
+
+        const parseLine = (line: string) => {
+            if (!line.trim() || settled) return;
+            try {
+                const evt = JSON.parse(line) as T;
+                if (evt.error) { finishReject(new Error(evt.error)); return; }
+                handlers.onEvent(evt);
+            } catch { /* wait for complete NDJSON line */ }
+        };
+        const parseChunk = (flushFinal = false) => {
+            const text = xhr.responseText || "";
+            const remaining = text.slice(parsedOffset);
+            if (!remaining) return;
+            const lines = remaining.split("\n");
+            if (lines.length > 1) {
+                parsedOffset = text.lastIndexOf("\n") + 1;
+                for (const line of lines.slice(0, -1)) parseLine(line);
+            }
+            if (flushFinal) {
+                const tail = text.slice(parsedOffset);
+                parsedOffset = text.length;
+                if (tail.trim()) parseLine(tail);
+            }
+        };
+
+        xhr.open("POST", url);
+        xhr.setRequestHeader("Accept", "application/x-ndjson");
+        xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable && e.total > 0) handlers.onUploadProgress?.(e.loaded, e.total);
+        };
+        xhr.onprogress = () => parseChunk(false);
+        xhr.onload = () => {
+            parseChunk(true);
+            if (settled) return;
+            settled = true;
+            detach();
+            if (xhr.status >= 200 && xhr.status < 300) { resolve(); return; }
+            let errMsg = `Request failed (${xhr.status})`;
+            try {
+                const parsed = JSON.parse(xhr.responseText) as { error?: string };
+                if (parsed.error) errMsg = parsed.error;
+            } catch { /* non-JSON body */ }
+            reject(new Error(errMsg));
+        };
+        xhr.onerror = () => finishReject(new Error(handlers.networkErrorMessage ?? "Network error"));
+        xhr.onabort = () => finishReject(new DOMException(abortMsg, "AbortError"));
+        xhr.send(formData);
+    });

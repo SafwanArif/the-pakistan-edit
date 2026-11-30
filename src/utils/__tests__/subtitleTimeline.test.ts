@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, getSceneBoundaries, type SubtitleSegment, type VideoDraft } from "../../types/news";
+import { createAdjacentSubtitle, createDefaultVideoDraft, evaluateWordmarkWipe, getOutroSheenTime, getSceneBoundaries, getWordmarkSheenProgress, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, rechunkWhisperTranscript, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
+import { resolveBoundaryCut } from "../../components/templates/VideoCard/avSyncHelpers";
+import { getNextCutMediaTarget, shouldUseStandbyDeck } from "../../components/templates/VideoCard/dualDeckHelpers";
 import {
     buildTimelineSrtContent,
     findSubtitleAtMediaTime,
     getActiveSubtitleTimelineTimes,
+    getMediaSubtitleTimelineTime,
+    getSubtitleHorizontalMargins,
+    getSubtitleVerticalLayout,
+    getSubtitleVerticalMargin,
     projectSubtitlesToTimeline,
+    shouldShowSceneSubtitles,
 } from "../subtitleTimeline";
+import { normalizeHydratedVideoDraft } from "../../app/admin/utils/videoIngestHelpers";
 import { buildAssSubtitles } from "../../lib/server/ffmpegFilters";
 
 const makeDraft = (overrides: Partial<VideoDraft> = {}): VideoDraft => ({
@@ -77,5 +85,253 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             ...sorted.slice(0, 10).reverse(),
         ];
         expect(findSubtitleAtMediaTime(unsorted, 4.5)?.id).toBe("sub-2");
+    });
+
+    it("calibrates libass Fontsize with empirical per-font OS/2 metrics and enables balanced WrapStyle: 0", () => {
+        const fonts: SubtitleFontId[] = ["plus-jakarta", "onest", "dm-sans", "geist"];
+        for (const fontId of fonts) {
+            const draft = makeDraft({ subtitleFont: fontId, subtitleFontSize: 48 });
+            const ass = buildAssSubtitles(draft, draft.scenes, getSceneBoundaries(draft.scenes), 1080, 1920, false, true, 30);
+            expect(ass).toContain("WrapStyle: 0");
+            const expectedSize = Math.round(48 * SUBTITLE_FONT_OPTIONS[fontId].assScale);
+            expect(ass).toContain(`Style: Default,${SUBTITLE_FONT_OPTIONS[fontId].assName},${expectedSize},`);
+        }
+    });
+
+    it("evaluates wordmark wipe and cue-based gold sheen progress deterministically", () => {
+        expect(evaluateWordmarkWipe(0)).toEqual({ p1: 0, p2: 0 });
+        expect(evaluateWordmarkWipe(0.62)).toEqual({ p1: 1, p2: 1 });
+        expect(getWordmarkSheenProgress(4.9, [{ id: "s1", time: 5 }])).toBe(-1);
+        expect(getWordmarkSheenProgress(5.35, [{ id: "s1", time: 5 }])).toBeCloseTo(0.5, 2);
+        expect(getWordmarkSheenProgress(5.75, [{ id: "s1", time: 5 }])).toBe(-1);
+        expect(getWordmarkSheenState(5.35, [{ id: "s1", time: 5, direction: "rtl" }]).direction).toBe("rtl");
+        expect(getOutroSheenTime({ enableLogo: true, morphDuration: 0.45, holdDuration: 0.5, sequence: "star-crescent" })).toBe(2.35);
+        expect(getOutroSheenTime({ enableLogo: false })).toBe(0.62);
+    });
+
+    it("rechunks Whisper -oj segments into 3-5 word TikTok phrases, strips brackets, and bridges micro-gaps", () => {
+        const chunks = rechunkWhisperTranscript([
+            { offsets: { from: 0, to: 1500 }, text: "[MUSIC] He would be a megastar." },
+            { offsets: { from: 1580, to: 2700 }, text: "Overnight sensation." },
+        ]);
+        expect(chunks).toHaveLength(2);
+        expect(chunks[0]!.text).toBe("He would be a megastar.");
+        expect(chunks[1]!.text).toBe("Overnight sensation.");
+        // 80ms micro-gap bridged cleanly so caption pill does not flicker
+        expect(chunks[0]!.end).toBe(chunks[1]!.start);
+    });
+
+    it("detects removable fillers & stutters for interactive review without flagging real 'like' usage", () => {
+        const segs: SubtitleSegment[] = [
+            { id: "1", start: 0, end: 2, text: "Erm, you know, I- I think he wins." },
+            { id: "2", start: 2, end: 4, text: "I like cricket and it feels like home." },
+            { id: "3", start: 4, end: 6, text: "So, like, the the team rallied." },
+        ];
+        const suggestions = scanSubtitleFillers(segs);
+        expect(suggestions.map((s) => s.segmentId)).toEqual(["1", "3"]);
+        expect(suggestions[0]!.afterText).toBe("I think he wins.");
+        expect(suggestions[1]!.afterText).toBe("So, the team rallied.");
+    });
+
+    it("renders dual-speaker dashes and S2 Gold vs Monochrome 1:1 in FFmpeg ASS export", () => {
+        const merged = mergeDualSpeakerCues(
+            { id: "a", start: 10.5, end: 11.5, text: "Are you ready?" },
+            { id: "b", start: 11.4, end: 12.6, text: "100%, overnight." }
+        );
+        expect(isDualSpeakerCue(merged.text)).toBe(true);
+        const draft = makeDraft({
+            subtitleSpeakerColor: true,
+            subtitles: [
+                merged,
+                { id: "s2", start: 2.5, end: 4.5, text: "Guest answer", speaker: 2 },
+            ],
+        });
+        const assColor = buildAssSubtitles(draft, draft.scenes, getSceneBoundaries(draft.scenes), 1080, 1920, false, true, 30)!;
+        expect(assColor).toContain(`- Are you ready?\\N{\\c${SPEAKER_2_ASS_BGR}}- 100%, overnight.`);
+        expect(assColor).toContain(`{\\c${SPEAKER_2_ASS_BGR}}Guest answer`);
+
+        const assMono = buildAssSubtitles({ ...draft, subtitleSpeakerColor: false }, draft.scenes, getSceneBoundaries(draft.scenes), 1080, 1920, false, true, 30)!;
+        expect(assMono).not.toContain(SPEAKER_2_ASS_BGR);
+        expect(assMono).toContain("- Are you ready?\\N- 100%, overnight.");
+    });
+
+    it("prevents dangling-preposition pauses and merges 1-word trailing orphans, plus quick-joins consecutive cues", () => {
+        const chunks = rechunkWhisperTranscript([
+            { offsets: { from: 2800, to: 3750 }, text: "We've been here for" },
+            { offsets: { from: 4150, to: 4550 }, text: "time." },
+        ]);
+        expect(chunks).toHaveLength(1);
+        expect(chunks[0]!.text).toBe("We've been here for time.");
+        expect(chunks[0]!.start).toBe(2.8);
+        expect(chunks[0]!.end).toBe(4.55);
+
+        const joined = joinConsecutiveCues(
+            { id: "c1", start: 1.4, end: 2.5, text: "South Asian man,", speaker: 2 },
+            { id: "c2", start: 2.6, end: 3.1, text: "right now." }
+        );
+        expect(joined).toEqual({ id: "c1", start: 1.4, end: 3.1, text: "South Asian man, right now.", speaker: 2 });
+
+        // Standard -oj segments preserve opening words from t=0 without dropping them
+        const ojChunks = rechunkWhisperTranscript([
+            { offsets: { from: 0, to: 1400 }, text: "Look at us." },
+            { offsets: { from: 1400, to: 2800 }, text: "South Asian man, right now." },
+        ]);
+        expect(ojChunks[0]!.start).toBe(0);
+        expect(ojChunks[0]!.text).toBe("Look at us.");
+
+        // Ratio-aware horizontal safe margins and custom B-roll/photo subtitle suppression
+        expect(getSubtitleHorizontalMargins("4:5")).toEqual({ left: 110, right: 110 });
+        expect(getSubtitleHorizontalMargins("16:9")).toEqual({ left: 96, right: 96 });
+        expect(getSubtitleHorizontalMargins("9:16")).toEqual({ left: 60, right: 140 });
+        expect(shouldShowSceneSubtitles({ mediaType: "image" }, true)).toBe(false);
+        expect(shouldShowSceneSubtitles({ mediaUrl: "/api/video/ingest?id=media-broll.mp4" }, true)).toBe(false);
+        expect(shouldShowSceneSubtitles({ mediaType: "image", showSubtitles: true }, true)).toBe(true);
+        const withBroll = makeDraft({
+            scenes: [
+                { id: "scene-1", title: "Hook", subtitle: "", duration: 4, clipStartOffset: 10 },
+                { id: "scene-2", title: "Photo", subtitle: "", duration: 4, mediaType: "image", mediaUrl: "blob:photo" },
+            ],
+        });
+        expect(projectSubtitlesToTimeline(withBroll)).toEqual([
+            { id: "s2", start: 0.5, end: 3.0, text: "Hook teaser punchline" },
+        ]);
+
+        // Single-line dual-speaker split & adjacent above/below insertion timing
+        const split = splitCueToDualSpeaker({ id: "d1", start: 5, end: 7, text: "Are you serious? Yeah, 100%." });
+        expect(isDualSpeakerCue(split.text)).toBe(true);
+        expect(split.text).toBe("- Are you serious?\n- Yeah, 100%.");
+
+        const baseSegs: SubtitleSegment[] = [
+            { id: "a", start: 1.0, end: 2.0, text: "First" },
+            { id: "b", start: 3.0, end: 4.0, text: "Second" },
+        ];
+        const above = createAdjacentSubtitle(baseSegs, 1, "above");
+        expect(above.start).toBe(2.0);
+        expect(above.end).toBe(3.0);
+        const below = createAdjacentSubtitle(baseSegs, 1, "below", 10);
+        expect(below.start).toBe(4.0);
+        expect(below.end).toBe(5.2);
+    });
+
+    it("excises middle detour via 04. ANGLE clipStartOffset across playback, standby deck, and subtitles 1:1", () => {
+        const draft = makeDraft({
+            videoDuration: 182,
+            scenes: [
+                { id: "scene-1", title: "Hook", subtitle: "", duration: 4, clipStartOffset: 10 },
+                { id: "rehook-1", title: "Re-Hook", subtitle: "", duration: 4, clipStartOffset: 20, shareHookText: true },
+                { id: "scene-2", title: "Story", subtitle: "", duration: 123, clipStartOffset: 1 },
+                { id: "scene-3", title: "Angle 4", subtitle: "", duration: 20, clipStartOffset: 162 },
+            ],
+            subtitles: [
+                { id: "story-line", start: 5, end: 8, text: "Main story beat" },
+                { id: "cut-detour", start: 130, end: 135, text: "Excised 38s detour" },
+                { id: "payoff-line", start: 164, end: 168, text: "Closing payoff" },
+            ],
+        });
+
+        // Timeline 03. Story = [8, 131) -> media [1, 124); 04. Angle = [131, 151) -> media [162, 182)
+        expect(timelineTimeToMediaTime(draft, 130)).toBe(123);
+        expect(timelineTimeToMediaTime(draft, 131)).toBe(162);
+        expect(timelineTimeToMediaTime(draft, 135)).toBe(166);
+        expect(mediaTimeToTimelineTime(draft, 166, 135, 182)).toBe(135);
+
+        // Standby deck pre-parks 162s during Story, and boundary cut transitions straight from 124s -> 162s
+        expect(shouldUseStandbyDeck(draft, false)).toBe(true);
+        expect(getNextCutMediaTarget(draft, 50, false)).toBe(162);
+        expect(resolveBoundaryCut(draft, 130.9, 123.99, false)).toEqual({
+            kind: "transition",
+            nextTimelineTime: 131,
+            targetMediaTime: 162,
+        });
+
+        // Subtitles excise the 130-135s detour and project the 164-168s payoff onto 04. Angle [133, 137)
+        const projected = projectSubtitlesToTimeline(draft);
+        expect(projected.map((s) => s.id)).toEqual(["story-line", "payoff-line"]);
+        expect(projected[1]!.start).toBe(133);
+        expect(projected[1]!.end).toBe(137);
+    });
+
+    it("hardens filler diffs, overlapping/Urdu cues, blank/overlapping lookups, SRT parity, custom-media clock, and hydrated subtitles", () => {
+        // B7: multi-rule chained filler diffs match afterText and dual-speaker CRLF/collapse survives cleanly
+        const multiRule = scanSubtitleFillers([
+            { id: "f1", start: 0, end: 2, text: "Erm, basically, I think so." },
+            { id: "f2", start: 2, end: 4, text: "I mean, like, we won." },
+            { id: "f3", start: 4, end: 6, text: "- Uh, yeah.\r\n- No." },
+            { id: "f4", start: 6, end: 8, text: "- Hello\r\n- Um" },
+        ]);
+        expect(multiRule.map((s) => s.afterText)).toEqual(["I think so.", "We won.", "- Yeah.\n- No.", "Hello"]);
+        expect(multiRule[0]!.ranges).toEqual([{ start: 0, end: 16 }]);
+        expect(multiRule[1]!.ranges).toEqual([{ start: 0, end: 14 }]);
+        expect(multiRule[2]!.ranges).toEqual([{ start: 2, end: 6 }]);
+        expect(multiRule[3]!.ranges).toEqual([{ start: 0, end: 2 }, { start: 8, end: 12 }]);
+
+        // B10: overlapping Whisper cues clamp cleanly without zero-duration loss, and Urdu punctuation splits sentences
+        const clamped = rechunkWhisperTranscript([
+            { offsets: { from: 0, to: 3000 }, text: "First full sentence." },
+            { offsets: { from: 2500, to: 4500 }, text: "Second sentence here." },
+        ]);
+        expect(clamped[0]!.end).toBe(2.5);
+        expect(clamped[1]!.start).toBe(2.5);
+
+        const urdu = rechunkWhisperTranscript([
+            { offsets: { from: 0, to: 3000 }, text: "پاکستان جیت گیا۔ کیا بات ہے؟" },
+        ]);
+        expect(urdu).toHaveLength(2);
+        expect(urdu[0]!.text).toBe("پاکستان جیت گیا۔");
+        expect(urdu[1]!.text).toBe("کیا بات ہے؟");
+
+        // P3 & #7: blank cues never render, 3+ overlaps & >30s long spanning cues resolve accurately
+        const overlapping: SubtitleSegment[] = [
+            { id: "o0", start: 0, end: 45, text: "Long disclaimer span" },
+            { id: "o1", start: 2, end: 3, text: "Short 1" },
+            { id: "o2", start: 4, end: 5, text: "Short 2" },
+            { id: "o3", start: 6, end: 7, text: "   " },
+            ...Array.from({ length: 8 }, (_, k) => ({ id: `pad-${k}`, start: 12 + k * 2, end: 13 + k * 2, text: `Pad ${k}` })),
+        ];
+        expect(findSubtitleAtMediaTime(overlapping, 35)?.id).toBe("o0");
+        expect(findSubtitleAtMediaTime([{ id: "empty", start: 0, end: 2, text: "   " }], 1)).toBeUndefined();
+
+        // P4: buildTimelineSrtContent respects all-scenes-muted instead of dumping raw un-projected subtitles
+        const allMuted = makeDraft({
+            scenes: [
+                { id: "s1", title: "H", subtitle: "", duration: 4, showSubtitles: false },
+                { id: "s2", title: "S", subtitle: "", duration: 10, showSubtitles: false },
+            ],
+        });
+        expect(buildTimelineSrtContent(allMuted)).toBe("");
+
+        // P1 & B13: custom-media scene with explicit showSubtitles: true shares wrapMediaTime clock, and jumps skip hidden/custom scenes
+        const customOn = makeDraft({
+            videoDuration: 30,
+            scenes: [
+                { id: "scene-1", title: "Hook", subtitle: "", duration: 4, clipStartOffset: 10, showSubtitles: false },
+                { id: "scene-2", title: "Photo", subtitle: "", duration: 4, mediaType: "image", mediaUrl: "blob:p", showSubtitles: true },
+                { id: "scene-3", title: "Story", subtitle: "", duration: 12, clipStartOffset: 2 },
+            ],
+        });
+        // Photo scene starts at t=4 (storyIdx=1 -> mediaStart=0..4 -> s1 at 2.5..5.0 overlaps [2.5, 4.0) -> timeline [6.5, 8.0))
+        expect(projectSubtitlesToTimeline(customOn).some((c) => c.id === "s1" && c.start === 6.5)).toBe(true);
+        expect(getMediaSubtitleTimelineTime(customOn, 11)).toBe(17); // jumps to visible Story (t=8 + (11-2) = 17), skipping muted Hook!
+
+        // DC1: unified vertical margins & anchors across all aspect ratios (4:5 top-anchored \an8; 9:16 & 16:9 bottom-anchored \an2)
+        expect(getSubtitleVerticalLayout("4:5", "bottom")).toEqual({ anchor: "top", marginPx: 1120, assAlignment: 8 });
+        expect(getSubtitleVerticalLayout("4:5", "middle")).toEqual({ anchor: "top", marginPx: 1070, assAlignment: 8 });
+        expect(getSubtitleVerticalLayout("4:5", "high")).toEqual({ anchor: "top", marginPx: 1020, assAlignment: 8 });
+        expect(getSubtitleVerticalMargin("4:5", "bottom")).toBe(1120);
+        expect(getSubtitleVerticalLayout("9:16", "high")).toEqual({ anchor: "bottom", marginPx: 435, assAlignment: 2 });
+        expect(getSubtitleVerticalLayout("16:9", "middle")).toEqual({ anchor: "bottom", marginPx: 215, assAlignment: 2 });
+
+        // B14 & #8: hydrated IndexedDB subtitles drop negative/invalid spans, deduplicate colliding IDs, and sort
+        const hydrated = normalizeHydratedVideoDraft({
+            subtitles: [
+                { id: "dup", start: 5, end: 7, text: "Later" },
+                { id: "dup-2", start: 8, end: 9, text: "Existing suffix" },
+                { id: "neg", start: -2, end: -1, text: "Negative span" },
+                { id: "bad", start: Number.NaN, end: 2, text: "Drop me" },
+                { id: "dup", start: 1, end: 3, text: "Earlier" },
+            ],
+        });
+        expect(hydrated.subtitles?.map((s) => s.text)).toEqual(["Earlier", "Later", "Existing suffix"]);
+        expect(new Set(hydrated.subtitles?.map((s) => s.id)).size).toBe(3);
     });
 });

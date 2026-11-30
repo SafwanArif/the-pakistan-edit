@@ -92,6 +92,7 @@ export const EmojiToolbar = React.memo<{ fieldId: string; value: string; onUpdat
                             searchPlaceHolder="Search emojis..."
                             lazyLoadEmojis={true}
                             skinTonesDisabled={true}
+                            previewConfig={{ showPreview: false }}
                             width={isMobile ? 280 : 320}
                             height={isMobile ? 350 : 400}
                         />
@@ -103,16 +104,39 @@ export const EmojiToolbar = React.memo<{ fieldId: string; value: string; onUpdat
 );
 EmojiToolbar.displayName = "EmojiToolbar";
 
+/** Compact always-visible social icon insert strip (keeps mobile keyboard open on pointerDown). */
+export const SocialIconBar = React.memo<{ fieldId: string; value: string; onUpdate: (val: string) => void }>(
+    ({ fieldId, value, onUpdate }) => (
+        <div className="tpe-social-grid" role="group" aria-label="Insert social platform icon">
+            {SOCIAL_ICONS.map((soc) => {
+                const insert = () => insertTextAtCursor(fieldId, value, soc.icon, onUpdate);
+                return (
+                    <button
+                        key={soc.label}
+                        type="button"
+                        aria-label={`Insert ${soc.label} icon`}
+                        title={`Insert ${soc.label} icon`}
+                        className="tpe-social-btn"
+                        style={{ "--soc-bg": soc.color } as React.CSSProperties}
+                        onPointerDown={(e) => { if (isPrimaryPointer(e)) { e.preventDefault(); insert(); } }}
+                        onKeyDown={(e) => { if (isActivationKey(e.key)) { e.preventDefault(); insert(); } }}
+                    >
+                        {soc.logo}
+                    </button>
+                );
+            })}
+        </div>
+    )
+);
+SocialIconBar.displayName = "SocialIconBar";
+
 interface PrefixToolbarPublicProps {
     prefix: string;
     onPrefixChange: (p: string) => void;
-    value?: string;
-    onUpdate?: (val: string) => void;
-    fieldId?: string;
 }
 
-const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly string[]; showSocial?: boolean }>(({
-    value, prefix, onPrefixChange, onUpdate, fieldId, options, showSocial,
+const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly string[] }>(({
+    prefix, onPrefixChange, options,
 }) => {
     const { open, close, ignoreSelector, triggerProps } = usePopoverToggle();
 
@@ -161,26 +185,6 @@ const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly 
                             close("escape");
                         }}
                     />
-                    {showSocial && fieldId && onUpdate && (
-                        <div className="tpe-social-grid">
-                            {SOCIAL_ICONS.map((soc) => (
-                                <button
-                                    key={soc.label}
-                                    type="button"
-                                    aria-label={`Insert ${soc.label} icon`}
-                                    className="tpe-social-btn"
-                                    style={{ "--soc-bg": soc.color } as React.CSSProperties}
-                                    onClick={(e) => {
-                                        e.preventDefault();
-                                        insertTextAtCursor(fieldId, value ?? "", soc.icon, onUpdate);
-                                        close("outside");
-                                    }}
-                                >
-                                    {soc.logo}
-                                </button>
-                            ))}
-                        </div>
-                    )}
                 </EditorialPopover>
             )}
         </div>
@@ -188,11 +192,11 @@ const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly 
 });
 PrefixToolbar.displayName = "PrefixToolbar";
 
-export const SourcePrefixToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={SOURCE_PREFIX_OPTIONS} showSocial={true} />);
+export const SourcePrefixToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={SOURCE_PREFIX_OPTIONS} />);
 SourcePrefixToolbar.displayName = "SourcePrefixToolbar";
 
-export const ImageCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={IMAGE_CREDIT_OPTIONS} showSocial={false} />);
+export const ImageCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={IMAGE_CREDIT_OPTIONS} />);
 ImageCreditToolbar.displayName = "ImageCreditToolbar";
 
-export const VideoCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={VIDEO_CREDIT_OPTIONS} showSocial={true} />);
+export const VideoCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={VIDEO_CREDIT_OPTIONS} />);
 VideoCreditToolbar.displayName = "VideoCreditToolbar";

@@ -4,6 +4,7 @@ import React, { useCallback } from "react";
 import {
     clamp,
     formatTimecode,
+    shouldShowSceneSubtitles,
     type ResolvedSceneFade,
     type SubtitleSegment,
     type TimelineScene,
@@ -15,7 +16,7 @@ import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { ClipOffsetTrimmer, HookGlyph } from "./ClipOffsetTrimmer";
 import { FadePresetControl, SceneChecklistPopover } from "./SceneChecklistPopover";
-import { SubtitleRowList } from "./SubtitleEditorTray";
+import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 
@@ -174,7 +175,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
         [idx, onSeekSceneSubtitle]
     );
 
-    const cardCcOn = scene.showSubtitles ?? globalShowSubtitles;
+    const cardCcOn = shouldShowSceneSubtitles(scene, globalShowSubtitles);
     const isVideoMode = (scene.mediaType || 'video') === 'video';
     const maxDur = Math.max(180, Math.ceil(videoDuration || 0));
     const checklistTitle = idx === 0
@@ -255,7 +256,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     {!isVideoMode && <span className="tpe-scene-kb-badge">KEN BURNS ✨</span>}
                     {Boolean(hasSubtitles && bounds) && (
                         <button type="button" aria-expanded={isSubsOpen} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isSubsOpen} onClick={() => onToggleSubs(idx)} title="View & edit subtitles playing during this angle card">
-                            💬 CC ({cardSubs.length})
+                            {cardCcOn ? `💬 CC (${cardSubs.length})` : "💬 CC · OFF"}
                         </button>
                     )}
                     {idx === 0 && (
@@ -281,11 +282,11 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             ⚓ ANCHOR HOOK
                         </button>
                     )}
-                    {isSetup && Boolean(videoDuration && videoDuration > 0) && (() => {
+                    {(isSetup || (idx > 0 && !isReHook && typeof scene.clipStartOffset === "number")) && Boolean(videoDuration && videoDuration > 0) && (() => {
                         const adaptedDur = Math.max(2, Math.round((videoDuration! - (scene.clipStartOffset || 0)) * 10) / 10);
                         const isAdapted = Math.abs(scene.duration - adaptedDur) < 0.2;
                         return (
-                            <button type="button" aria-pressed={isAdapted} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isAdapted} onClick={() => { if (scene.duration !== adaptedDur) onUpdateScene(idx, { duration: adaptedDur }); }} title="Adapt 03. The Story duration to match the remaining imported clip from its start offset">
+                            <button type="button" aria-pressed={isAdapted} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isAdapted} onClick={() => { if (scene.duration !== adaptedDur) onUpdateScene(idx, { duration: adaptedDur }); }} title={`Adapt ${sceneLabel} duration to match the remaining imported clip from its start offset`}>
                                 ADAPT TO CLIP ({formatTimecode(adaptedDur)})
                             </button>
                         );
@@ -309,7 +310,9 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             CC: {cardCcOn ? "ON" : "OFF"}
                         </button>
                     </div>
-                    {cardSubs.length > 0 ? (
+                    {!cardCcOn ? (
+                        <div className="tpe-scene-subs-empty">Captions are OFF for this card — toggle CC: ON above to show master subtitles.</div>
+                    ) : cardSubs.length > 0 ? (
                         <SubtitleRowList
                             segments={cardSubs}
                             onUpdateText={onUpdateSubtitleText}
@@ -343,37 +346,35 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                 />
             )}
 
-            {/* Side-by-side Clip Start Trimmer & Fade Control (Hook, Re-Hook & Story) */}
-            {(idx === 0 || isReHook || isSetup) && (
-                <div className={hasVideo ? "tpe-storyboard-controls-grid" : "tpe-scene-single-control-grid"}>
-                    {hasVideo && (
-                        <ClipOffsetTrimmer
-                            sceneIdx={idx}
-                            mode={idx === 0 ? 'hook' : (isReHook ? 'rehook' : 'setup')}
-                            clipStartOffset={scene.clipStartOffset}
-                            sceneDuration={scene.duration}
-                            currentMediaTime={currentMediaTime}
-                            getLiveMediaTime={getLiveMediaTime}
-                            isCardActive={isSceneActive}
-                            onSetOffset={onSetOffset}
-                        />
-                    )}
-                    <FadePresetControl
+            {/* Side-by-side Clip Start Trimmer & Fade Control (all scene cards) */}
+            <div className={hasVideo ? "tpe-storyboard-controls-grid" : "tpe-scene-single-control-grid"}>
+                {hasVideo && (
+                    <ClipOffsetTrimmer
                         sceneIdx={idx}
-                        fadeInEnabled={rf.inEnabled}
-                        fadeInPreset={rf.inPreset}
-                        fadeInDuration={rf.rawInDur}
-                        fadeOutEnabled={rf.outEnabled}
-                        fadeOutPreset={rf.outPreset}
-                        fadeOutDuration={rf.rawOutDur}
-                        defaultSide={isSetup || isReHook ? 'in' : 'out'}
-                        inHint={rf.inMode === 'micro' ? 'ANCHOR HOOK' : '🎬 ACT BREAK'}
-                        outHint={rf.outMode === 'micro' ? 'ANCHOR HOOK' : '🎬 ACT BREAK'}
+                        mode={idx === 0 ? 'hook' : (isReHook ? 'rehook' : (isSetup ? 'setup' : 'angle'))}
+                        clipStartOffset={scene.clipStartOffset}
+                        sceneDuration={scene.duration}
+                        currentMediaTime={currentMediaTime}
+                        getLiveMediaTime={getLiveMediaTime}
                         isCardActive={isSceneActive}
-                        onUpdate={onUpdateScene}
+                        onSetOffset={onSetOffset}
                     />
-                </div>
-            )}
+                )}
+                <FadePresetControl
+                    sceneIdx={idx}
+                    fadeInEnabled={rf.inEnabled}
+                    fadeInPreset={rf.inPreset}
+                    fadeInDuration={rf.rawInDur}
+                    fadeOutEnabled={rf.outEnabled}
+                    fadeOutPreset={rf.outPreset}
+                    fadeOutDuration={rf.rawOutDur}
+                    defaultSide={idx === 0 ? 'out' : 'in'}
+                    inHint={rf.inMode === 'micro' ? 'ANCHOR HOOK' : '🎬 ACT BREAK'}
+                    outHint={rf.outMode === 'micro' ? 'ANCHOR HOOK' : '🎬 ACT BREAK'}
+                    isCardActive={isSceneActive}
+                    onUpdate={onUpdateScene}
+                />
+            </div>
 
             {/* Per-Scene Media Override (Scenes 02+) */}
             {idx > 0 && (

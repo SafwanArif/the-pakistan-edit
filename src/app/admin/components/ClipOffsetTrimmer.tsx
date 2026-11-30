@@ -22,11 +22,12 @@ const MODE_LABELS = {
     hook: { title: <><HookGlyph role="hook" /> HOOK IN-POINT</>, cta: 'SET AS HOOK' },
     rehook: { title: <><HookGlyph role="rehook" /> RE-HOOK IN-POINT</>, cta: 'SET RE-HOOK' },
     setup: { title: '🎬 STORY CLIP START', cta: 'SET STORY START' },
+    angle: { title: '🎬 ANGLE CLIP START', cta: 'SET ANGLE START' },
 } as const;
 
 interface ClipOffsetTrimmerProps {
     sceneIdx: number;
-    mode: 'hook' | 'rehook' | 'setup';
+    mode: 'hook' | 'rehook' | 'setup' | 'angle';
     clipStartOffset?: number;
     sceneDuration: number;
     currentMediaTime: number;
@@ -35,13 +36,14 @@ interface ClipOffsetTrimmerProps {
     onSetOffset: (sceneIdx: number, nextOffset?: number, snapToStart?: boolean) => void;
 }
 
-/** Precision clip start-point trimmer for 01. The Hook, 02. Re-Hook, and 03. The Story. */
+/** Precision clip start-point trimmer for Hook, Re-Hook, Story, and custom-offset Angles. */
 export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
     sceneIdx, mode, clipStartOffset, sceneDuration, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset,
 }) => {
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
     const safeOffset = hasOffset ? Math.max(0, clipStartOffset) : 0;
-    const isHook = mode !== 'setup';
+    const isHook = mode === 'hook' || mode === 'rehook';
+    const showRangeEnd = isHook || mode === 'angle';
     const buffered = useBufferedInput({
         resetKey: `${sceneIdx}:${hasOffset}`,
         onCommit: (raw) => {
@@ -129,7 +131,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
             {hasOffset && (
                 <div className="tpe-offset-summary tpe-tabular-nums">
                     {isHook ? 'Hook clip:' : 'Starts at:'} <strong>{formatTimecode(safeOffset)}</strong>
-                    {isHook && <> → <strong>{formatTimecode(safeOffset + sceneDuration)}</strong></>}
+                    {showRangeEnd && <> → <strong>{formatTimecode(safeOffset + sceneDuration)}</strong></>}
                 </div>
             )}
         </div>

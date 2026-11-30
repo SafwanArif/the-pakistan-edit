@@ -11,8 +11,14 @@ import {
     getTotalVideoDuration,
     getHookTransitionFade,
     wrapMediaTime,
-    getDefaultSubtitleFontSize,
+    resolveSubtitleFontSize,
+    getSubtitleHorizontalMargins,
+    getSubtitleVerticalLayout,
+    shouldShowSceneSubtitles,
     findSubtitleAtMediaTime,
+    getDualSpeakerLines,
+    SPEAKER_2_HEX,
+    getOutroSheenTime,
     interpolateKeyframe,
     isSharedReHookScene,
     getVideoHeadingPreset,
@@ -21,7 +27,7 @@ import {
     type TimelineScene,
 } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { TPEVectorLogo, type LogoMotionConfig } from "../TPEVectorLogo";
+import { TPEVectorLogo, type LogoExportMask, type LogoMotionConfig } from "../TPEVectorLogo";
 import { HighlightedText } from "../NewsCard/HighlightedText";
 import { PlayIcon } from "../../icons/TPEIcons";
 import { VideoOutroCard } from "./VideoOutroCard";
@@ -35,7 +41,6 @@ import {
     computeFullBleedLayout,
     computeKenBurnsMul,
     getInitialMediaAspect,
-    resolveCaptionBottom,
     resolvePresetLayout,
     sanitizeAspect,
 } from "./videoCardGeometry";
@@ -57,8 +62,8 @@ const SCRIM_STYLES: Record<'top' | 'center' | 'bottom', React.CSSProperties> = {
 const CC_BACKDROP_STYLES: Record<string, React.CSSProperties> = {
     none: { padding: '4px 10px', textShadow: '0 1px 4px rgba(0,0,0,0.6)' },
     shadow: { padding: '4px 10px', textShadow: '0 2px 4px rgba(0,0,0,0.95), 0 0 18px rgba(0,0,0,0.85), -1px -1px 0 rgba(0,0,0,0.75), 1px 1px 0 rgba(0,0,0,0.75)' },
-    glass: { padding: '10px 20px', borderRadius: '10px', background: 'rgba(8, 8, 8, 0.52)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.16)', boxShadow: '0 8px 24px rgba(0,0,0,0.45)' },
-    pill: { padding: '10px 20px', borderRadius: '10px', background: 'rgba(8, 8, 8, 0.86)', border: '1px solid rgba(255,255,255,0.14)', boxShadow: '0 8px 24px rgba(0,0,0,0.65)' },
+    glass: { padding: '10px 20px', borderRadius: '10px', background: 'rgba(0, 0, 0, 0.52)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.16)', boxShadow: '0 8px 24px rgba(0,0,0,0.45)' },
+    pill: { padding: '10px 20px', borderRadius: '10px', background: 'rgba(0, 0, 0, 0.86)', border: '1px solid rgba(255,255,255,0.14)', boxShadow: '0 8px 24px rgba(0,0,0,0.65)' },
 };
 
 const STATIC_STYLES = {
@@ -68,11 +73,15 @@ const STATIC_STYLES = {
     ingestTrack: { width: '360px', height: '6px', borderRadius: '99px', background: 'rgba(255, 255, 255, 0.1)', overflow: 'hidden' } satisfies React.CSSProperties,
     playIconBase: { position: 'absolute', zIndex: 15, pointerEvents: 'none', background: 'rgba(0, 0, 0, 0.65)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255, 255, 255, 0.15)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 8px 32px rgba(0, 0, 0, 0.6)' } satisfies React.CSSProperties,
     bulletinGroup: { display: 'flex', flexDirection: 'column', gap: '16px', marginBlockStart: 0, marginBlockEnd: 0 } satisfies React.CSSProperties,
-    subtitleWrapBase: { position: 'absolute', insetInlineStart: '60px', insetInlineEnd: '140px', display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 15 } satisfies React.CSSProperties,
+    subtitleWrapBase: { position: 'absolute', display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 15 } satisfies React.CSSProperties,
     footerEndCluster: { marginInlineStart: 'auto', textAlign: 'end' } satisfies React.CSSProperties,
 } as const;
 
 const appendIngestQuery = (url: string, param: string): string => `${url}${url.includes('?') ? '&' : '?'}${param}`;
+
+export interface VideoExportMotionMask extends LogoExportMask {
+    hideSlashes?: boolean;
+}
 
 interface VideoCardProps {
     draft: VideoDraft;
@@ -89,8 +98,10 @@ interface VideoCardProps {
     onRegisterAudioUnlock?: (unlock: (() => void) | null) => void;
     companionAudioUrl?: string;
     overlayOnly?: boolean;
+    exportMotionMask?: VideoExportMotionMask;
     pausedFramingOverride?: { zoom: number; posX: number; posY: number };
     starPreviewNonce?: number;
+    sheenPreviewNonce?: number;
     liveClock?: LivePlaybackClock;
 }
 
@@ -108,12 +119,14 @@ interface OverlayLayersProps {
     wordmarkStartTime: number;
     logoMotionConfig: LogoMotionConfig;
     logoWordmarkDriveRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
+    exportMotionMask?: VideoExportMotionMask;
+    hideSubtitles?: boolean;
 }
 
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
 const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     draft, activeScene, isOutro, is45, is916, currentTime, headlineText, subtitleText,
-    topScrimHidden, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef,
+    topScrimHidden, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, exportMotionMask, hideSubtitles = false,
 }) => {
     const textKey = `${headlineText}::${subtitleText}`;
     const creditText = activeScene?.creditName || draft.creditName;
@@ -122,15 +135,14 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const presetLayout = resolvePresetLayout(is45, is916, preset);
     const footerBottom = is45 ? '50px' : (is916 ? '140px' : '80px');
 
-    const captionsOn = !isOutro && (activeScene?.showSubtitles ?? (draft.showSubtitles !== false));
+    const captionsOn = !hideSubtitles && !isOutro && shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false);
+    const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio);
+    const ccVertical = getSubtitleVerticalLayout(draft.aspectRatio, draft.subtitlePosition);
     const activeSubtitle = captionsOn && draft.subtitles?.length
         ? findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, currentTime, draft.videoDuration || 0))
         : undefined;
 
-    const rawFontSize = draft.subtitleFontSize;
-    const ccFontSize = rawFontSize !== undefined && Number.isFinite(rawFontSize) && rawFontSize > 0
-        ? rawFontSize
-        : getDefaultSubtitleFontSize(draft.aspectRatio);
+    const ccFontSize = resolveSubtitleFontSize(draft);
     const ccFontFamily = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || 'plus-jakarta']?.cssFamily || 'var(--font-plus-jakarta), sans-serif';
     const ccBackdrop = draft.subtitleBackdrop || 'pill';
 
@@ -164,10 +176,10 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
             {/* Branding Overlay */}
             <div className="tpe-branding-overlay tpe-flex-row" style={{ top: is45 ? '44px' : undefined, insetInlineStart: '60px', insetInlineEnd: '140px', zIndex: 20 }}>
                 <div className="tpe-brand-left" translate="no">
-                    <TPEVectorLogo scale={1.8} showWordmark={true} animateWordmark={animateWordmark} wordmarkStartTime={wordmarkStartTime} externalDriveRef={logoWordmarkDriveRef} motionConfig={logoMotionConfig} />
+                    <TPEVectorLogo scale={1.8} showWordmark={true} animateWordmark={animateWordmark} wordmarkStartTime={wordmarkStartTime} externalDriveRef={logoWordmarkDriveRef} motionConfig={logoMotionConfig} exportMask={exportMotionMask} />
                 </div>
                 <div className="tpe-brand-right tpe-flex-col">
-                    <div className="tpe-category-tag" dir="auto"><span className="tpe-slash" aria-hidden="true"><span className="tpe-slash-1">/</span><span className="tpe-slash-2">/</span></span> {draft.category || "ANALYSIS"}</div>
+                    <div className="tpe-category-tag" dir="auto"><span className="tpe-slash" aria-hidden="true" style={exportMotionMask?.hideSlashes ? { visibility: 'hidden' } : undefined}><span className="tpe-slash-1">/</span><span className="tpe-slash-2">/</span></span> {draft.category || "ANALYSIS"}</div>
                     <div className="tpe-watermark" translate="no">@thePakistanEdit</div>
                 </div>
             </div>
@@ -189,13 +201,30 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
             )}
 
             {/* Live Voice-Detected Caption Overlay */}
-            {activeSubtitle && (
-                <div style={{ ...STATIC_STYLES.subtitleWrapBase, bottom: resolveCaptionBottom(is45, is916, draft.subtitlePosition || 'bottom') }}>
-                    <span dir="auto" style={{ color: '#fff', fontWeight: 700, lineHeight: 1.25, textAlign: 'center', ...(CC_BACKDROP_STYLES[ccBackdrop] ?? CC_BACKDROP_STYLES.pill), fontFamily: ccFontFamily, fontSize: `${ccFontSize}px` }}>
-                        {activeSubtitle.text}
-                    </span>
-                </div>
-            )}
+            {activeSubtitle && (() => {
+                const speakerColorOn = draft.subtitleSpeakerColor !== false;
+                const dualLines = getDualSpeakerLines(activeSubtitle.text);
+                return (
+                    <div style={{ ...STATIC_STYLES.subtitleWrapBase, insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
+                        <span
+                            dir="auto"
+                            style={{
+                                color: speakerColorOn && !dualLines && activeSubtitle.speaker === 2 ? SPEAKER_2_HEX : '#fff',
+                                fontWeight: 700, lineHeight: 1.25, letterSpacing: '0.4px', textAlign: 'center',
+                                textWrap: 'balance', whiteSpace: 'pre-line', unicodeBidi: 'plaintext',
+                                ...(CC_BACKDROP_STYLES[ccBackdrop] ?? CC_BACKDROP_STYLES.pill),
+                                fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`,
+                            }}
+                        >
+                            {dualLines
+                                ? dualLines.map((line, idx) => (
+                                    <span key={idx} dir="auto" style={{ display: 'block', unicodeBidi: 'plaintext', color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff' }}>{line}</span>
+                                ))
+                                : activeSubtitle.text.trim()}
+                        </span>
+                    </div>
+                );
+            })()}
 
             {/* Footer: Footage & Source */}
             {(creditText || sourceText) && (
@@ -213,7 +242,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
 };
 
 /** Zero-playback-hook export surface for `<VideoCard overlayOnly />` (avoids ~135 media/rAF/canvas hooks per PNG capture). */
-const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = false, currentTime = 0, pausedFramingOverride, starPreviewNonce = 0 }) => {
+const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = false, currentTime = 0, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, exportMotionMask }) => {
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
     const is45 = draft.aspectRatio === '4:5';
@@ -226,11 +255,17 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
     const subtitleText = isOutro ? "" : (textScene?.subtitle ?? draft.subtitle ?? "");
     const logoMotionConfig: LogoMotionConfig = {
         enableLogo: draft.enableLogo !== false, enableWordmark: draft.motionWordmark !== false,
-        starCues: draft.starCues, morphDuration: draft.starMorphDuration, holdDuration: draft.starHoldDuration,
+        starCues: draft.starCues, sheenCues: draft.sheenCues, morphDuration: draft.starMorphDuration, holdDuration: draft.starHoldDuration,
         starScale: draft.starScale, spinMode: draft.starSpinMode, sequence: draft.starSequence,
-        holdFeel: draft.starHoldFeel, previewNonce: starPreviewNonce,
+        holdFeel: draft.starHoldFeel, sheenDirection: draft.sheenDirection, previewNonce: starPreviewNonce, sheenPreviewNonce,
     };
-    const outroMotionConfig: LogoMotionConfig = { ...logoMotionConfig, starCues: [{ id: 'outro-star', time: 0 }] };
+    const outroSheenDir = draft.outroSheenDirection ?? draft.sheenDirection ?? 'ltr';
+    const outroMotionConfig: LogoMotionConfig = {
+        ...logoMotionConfig,
+        sheenDirection: outroSheenDir,
+        starCues: [{ id: 'outro-star', time: 0 }],
+        sheenCues: draft.enableMotion !== false && draft.outroSheen !== false ? [{ id: 'outro-sheen', time: getOutroSheenTime(logoMotionConfig), direction: outroSheenDir }] : undefined,
+    };
 
     return (
         <div
@@ -238,13 +273,13 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
             data-playing={isPlaying ? 'true' : 'false'} data-overlay-only="true" data-step={1}
             style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px`, '--safe-right': '140px', cursor: 'default', backgroundColor: !isOutro ? 'transparent' : undefined } as React.CSSProperties}
         >
-            {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={false} motionConfig={outroMotionConfig} />}
-            <div className="tpe-full-absolute tpe-flex-col" style={{ background: !isOutro ? 'transparent' : '#080808', visibility: isOutro ? 'hidden' : 'visible', pointerEvents: isOutro ? 'none' : undefined }}>
+            {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={false} motionConfig={outroMotionConfig} exportMask={exportMotionMask} />}
+            <div className="tpe-full-absolute tpe-flex-col" style={{ background: !isOutro ? 'transparent' : '#000000', visibility: isOutro ? 'hidden' : 'visible', pointerEvents: isOutro ? 'none' : undefined }}>
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
                     topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
-                    animateWordmark={false} wordmarkStartTime={0} logoMotionConfig={logoMotionConfig}
+                    animateWordmark={false} wordmarkStartTime={0} logoMotionConfig={logoMotionConfig} exportMotionMask={exportMotionMask} hideSubtitles={true}
                 />
             </div>
         </div>
@@ -255,7 +290,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
 const VideoCardInteractive: React.FC<VideoCardProps> = ({
     draft, isPlaying = false, isScrubbing = false, playbackMode = 'play-all', currentTime = 0, seekNonce = 0,
     isMuted = false, isLoadingStream = false, ingestStatus = null, onTimeUpdate, onTogglePlay,
-    onRegisterAudioUnlock, companionAudioUrl, pausedFramingOverride, starPreviewNonce = 0, liveClock,
+    onRegisterAudioUnlock, companionAudioUrl, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
 }) => {
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
@@ -353,15 +388,23 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     });
 
     const {
-        enableLogo, motionWordmark, starCues, starMorphDuration, starHoldDuration,
+        enableMotion, enableLogo, motionWordmark, starCues, sheenCues, sheenDirection, outroSheen, outroSheenDirection, starMorphDuration, starHoldDuration,
         starScale, starSpinMode, starSequence, starHoldFeel,
     } = draft;
     const logoMotionConfig = useMemo<LogoMotionConfig>(() => ({
-        enableLogo: enableLogo !== false, enableWordmark: motionWordmark !== false, starCues,
+        enableLogo: enableLogo !== false, enableWordmark: motionWordmark !== false, starCues, sheenCues, sheenDirection,
         morphDuration: starMorphDuration, holdDuration: starHoldDuration, starScale,
-        spinMode: starSpinMode, sequence: starSequence, holdFeel: starHoldFeel, previewNonce: starPreviewNonce,
-    }), [enableLogo, motionWordmark, starCues, starMorphDuration, starHoldDuration, starScale, starSpinMode, starSequence, starHoldFeel, starPreviewNonce]);
-    const outroMotionConfig = useMemo<LogoMotionConfig>(() => ({ ...logoMotionConfig, starCues: [{ id: 'outro-star', time: 0 }] }), [logoMotionConfig]);
+        spinMode: starSpinMode, sequence: starSequence, holdFeel: starHoldFeel, previewNonce: starPreviewNonce, sheenPreviewNonce,
+    }), [enableLogo, motionWordmark, starCues, sheenCues, sheenDirection, starMorphDuration, starHoldDuration, starScale, starSpinMode, starSequence, starHoldFeel, starPreviewNonce, sheenPreviewNonce]);
+    const outroMotionConfig = useMemo<LogoMotionConfig>(() => {
+        const dir = outroSheenDirection ?? sheenDirection ?? 'ltr';
+        return {
+            ...logoMotionConfig,
+            sheenDirection: dir,
+            starCues: [{ id: 'outro-star', time: 0 }],
+            sheenCues: enableMotion !== false && outroSheen !== false ? [{ id: 'outro-sheen', time: getOutroSheenTime(logoMotionConfig), direction: dir }] : undefined,
+        };
+    }, [logoMotionConfig, enableMotion, outroSheen, outroSheenDirection, sheenDirection]);
 
     const textScene = isSharedReHookScene(draft.scenes, sceneIndex) ? (draft.scenes?.[0] ?? activeScene) : activeScene;
     const headlineText = isOutro ? (draft.outroCta || "") : (textScene?.title ?? draft.headline ?? "");
@@ -396,12 +439,14 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
             onClick={() => { if (!onRegisterAudioUnlock) unlockCompanionAudio(); onTogglePlay?.(); }}
         >
             {/* Ratio-Aware Progress Line */}
-            <div style={{ position: 'absolute', top: is916 ? 0 : 'auto', bottom: is916 ? 'auto' : 0, left: 0, right: 0, height: '4px', background: 'rgba(255, 255, 255, 0.12)', zIndex: 35, overflow: 'hidden' }}>
-                <div ref={progressBarRef} style={{ width: '100%', height: '100%', ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }), transformOrigin: 'left center', background: 'var(--ui-accent)', boxShadow: '0 0 12px var(--ui-accent)', transition: (isPlaying || isScrubbing) ? 'none' : 'transform 0.2s ease', willChange: 'transform' }} />
-            </div>
+            {draft.showProgressBar !== false && (
+                <div style={{ position: 'absolute', top: is916 ? 0 : 'auto', bottom: is916 ? 'auto' : 0, left: 0, right: 0, height: '4px', background: 'rgba(255, 255, 255, 0.12)', zIndex: 35, overflow: 'hidden' }}>
+                    <div ref={progressBarRef} style={{ width: '100%', height: '100%', ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }), transformOrigin: 'left center', background: 'var(--ui-accent)', boxShadow: '0 0 12px var(--ui-accent)', transition: (isPlaying || isScrubbing) ? 'none' : 'transform 0.2s ease', willChange: 'transform' }} />
+                </div>
+            )}
 
             {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
-            <div className="tpe-full-absolute tpe-flex-col" style={{ background: '#080808', visibility: isOutro ? 'hidden' : 'visible', pointerEvents: isOutro ? 'none' : undefined }}>
+            <div className="tpe-full-absolute tpe-flex-col" style={{ background: '#000000', visibility: isOutro ? 'hidden' : 'visible', pointerEvents: isOutro ? 'none' : undefined }}>
                 {hasMedia ? (
                     <>
                         {ambientBlurActive && (
@@ -428,7 +473,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             ...(isLiveMediaLoop ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
                             background: 'transparent', overflow: 'hidden', zIndex: 2, willChange: 'clip-path'
                         } : {
-                            position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', backgroundColor: is45 ? 'transparent' : '#050505', zIndex: 2
+                            position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', backgroundColor: is45 ? 'transparent' : '#000000', zIndex: 2
                         }}>
                             {isImage ? (
                                 <Image
@@ -470,7 +515,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                                 </div>
                             )}
                         </div>
-                        <div ref={fadeOverlayRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, backgroundColor: is45 ? '#080808' : '#050505', ...(isLiveMediaLoop ? {} : { opacity: hookFade, visibility: hookFade > 0.0005 ? 'visible' : 'hidden' }), pointerEvents: 'none', zIndex: 5 }} />
+                        <div ref={fadeOverlayRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, backgroundColor: '#000000', ...(isLiveMediaLoop ? {} : { opacity: hookFade, visibility: hookFade > 0.0005 ? 'visible' : 'hidden' }), pointerEvents: 'none', zIndex: 5 }} />
                     </>
                 ) : (
                     <div style={{ ...STATIC_STYLES.emptyStateBase, color: isLoadingStream ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}>
@@ -487,8 +532,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
                     topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
-                    animateWordmark={isPlaying && draft.enableMotion !== false}
-                    wordmarkStartTime={draft.enableMotion !== false ? currentTime : 0}
+                    animateWordmark={isPlaying && (draft.enableMotion !== false || Boolean(draft.sheenCues?.length))}
+                    wordmarkStartTime={draft.enableMotion !== false || Boolean(draft.sheenCues?.length) ? currentTime : 0}
                     logoMotionConfig={logoMotionConfig} logoWordmarkDriveRef={logoWordmarkDriveRef}
                 />
             </div>

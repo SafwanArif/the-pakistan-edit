@@ -6,11 +6,14 @@ import {
     ensureUniqueSceneIds,
     evaluateSceneTransition,
     getActiveSceneAtTime,
+    getBodyMediaSlices,
     getHookTransitionFade,
     getSceneBoundaries,
     getSceneRoleLabel,
     getTimelineStructure,
     isSharedReHookScene,
+    mapBodyTimelineToSourceOffset,
+    mapSourceOffsetToBodyTimeline,
     resolveAudioBoundaryModes,
     resolveSceneFade,
     setSceneClipStartOffset,
@@ -1321,5 +1324,121 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
             aLoopTrim: "",
         });
         expect(dynStage.filters.some((f) => f.includes("scale=w='ceil(1080*") && !f.includes("scale=1080:1350"))).toBe(true);
+    });
+});
+
+describe("Hook & Re-Hook body-span dragger mapping", () => {
+    const baseScenes = [
+        { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 30 },
+        { id: "rehook-1", title: "Re-Hook", duration: 4, clipStartOffset: 80 },
+        { id: "scene-2", title: "Story", duration: 40, clipStartOffset: 10 },
+        { id: "scene-3", title: "Angle", duration: 30, clipStartOffset: 65 },
+    ];
+
+    it("excludes 01 Hook and 02 Re-Hook and maps 03 Story & 04 Angle edits 1:1", () => {
+        const slices = getBodyMediaSlices(baseScenes, 120);
+        expect(slices).toEqual([
+            { timelineStart: 8, timelineEnd: 48, mediaStart: 10, mediaEnd: 50 },
+            { timelineStart: 48, timelineEnd: 78, mediaStart: 65, mediaEnd: 95 },
+        ]);
+
+        // Hook at media 30s -> timeline 8 + (30 - 10) = 28s inside 03 Story
+        expect(mapSourceOffsetToBodyTimeline(slices, 30, 4)).toEqual({
+            timelineStart: 28,
+            visibleDuration: 4,
+            inRange: true,
+        });
+        // Re-Hook at media 80s -> timeline 48 + (80 - 65) = 63s inside 04 Angle
+        expect(mapSourceOffsetToBodyTimeline(slices, 80, 4)).toEqual({
+            timelineStart: 63,
+            visibleDuration: 4,
+            inRange: true,
+        });
+
+        // Editing 03 Story clipStartOffset (10 -> 15) & duration (40 -> 25) immediately shifts Hook & Re-Hook positions
+        const editedStory = [
+            baseScenes[0]!,
+            baseScenes[1]!,
+            { ...baseScenes[2]!, clipStartOffset: 15, duration: 25 },
+            { ...baseScenes[3]!, clipStartOffset: 70, duration: 20 },
+        ];
+        const editedSlices = getBodyMediaSlices(editedStory, 120);
+        expect(mapSourceOffsetToBodyTimeline(editedSlices, 30, 4)).toEqual({
+            timelineStart: 23, // 8 + (30 - 15)
+            visibleDuration: 4,
+            inRange: true,
+        });
+        expect(mapSourceOffsetToBodyTimeline(editedSlices, 80, 4)).toEqual({
+            timelineStart: 43, // 33 + (80 - 70)
+            visibleDuration: 4,
+            inRange: true,
+        });
+    });
+
+    it("spans contiguous Story->Angle cuts seamlessly and stops highlight at jump-cut seams", () => {
+        const contiguous = [
+            { id: "scene-1", title: "Hook", duration: 4 },
+            { id: "rehook-1", title: "Re-Hook", duration: 4 },
+            { id: "scene-2", title: "Story", duration: 40, clipStartOffset: 10 },
+            { id: "scene-3", title: "Angle", duration: 30 }, // contiguous media 50..80
+        ];
+        const contSlices = getBodyMediaSlices(contiguous, 120);
+        expect(mapSourceOffsetToBodyTimeline(contSlices, 48, 4)).toEqual({
+            timelineStart: 46,
+            visibleDuration: 4, // 2s in Story + 2s in Angle
+            inRange: true,
+        });
+
+        // Jump cut (Story 10..50, Angle 65..95): highlight clips cleanly at the 03/04 seam
+        const jumpSlices = getBodyMediaSlices(baseScenes, 120);
+        expect(mapSourceOffsetToBodyTimeline(jumpSlices, 48, 4)).toEqual({
+            timelineStart: 46,
+            visibleDuration: 2,
+            inRange: true,
+        });
+    });
+
+    it("parks non-destructively at nearest body boundary when offset is outside trimmed body footage", () => {
+        const slices = getBodyMediaSlices(baseScenes, 120);
+        // Before 03 Story start (media 5 < 10) -> parks at left edge of 03 Story (t=8) with zero highlight
+        expect(mapSourceOffsetToBodyTimeline(slices, 5, 4)).toEqual({
+            timelineStart: 8,
+            visibleDuration: 0,
+            inRange: false,
+        });
+        // In cut gap between 03 Story (..50) and 04 Angle (65..) -> parks at 03/04 seam (t=48)
+        expect(mapSourceOffsetToBodyTimeline(slices, 58, 4)).toEqual({
+            timelineStart: 48,
+            visibleDuration: 0,
+            inRange: false,
+        });
+        // Past 04 Angle end (media 108 > 95) -> parks at right edge of 04 Angle (t=78)
+        expect(mapSourceOffsetToBodyTimeline(slices, 108, 4)).toEqual({
+            timelineStart: 78,
+            visibleDuration: 0,
+            inRange: false,
+        });
+    });
+
+    it("maps reverse handle drags 1:1 across body slices, skips photo B-roll gaps, and caps flush at tail", () => {
+        const withPhotoGap = [
+            { id: "scene-1", title: "Hook", duration: 4 },
+            { id: "rehook-1", title: "Re-Hook", duration: 4 },
+            { id: "scene-2", title: "Story", duration: 40, clipStartOffset: 10 },
+            { id: "scene-photo", title: "Photo", duration: 10, mediaType: "image" as const },
+            { id: "scene-3", title: "Angle", duration: 30, clipStartOffset: 65 },
+        ];
+        const slices = getBodyMediaSlices(withPhotoGap, 120);
+        // Dragging into 01/02 clamps cleanly to 03 Story start (media 10)
+        expect(mapBodyTimelineToSourceOffset(slices, 2, 116, 4)).toBe(10);
+        // Dragging inside 03 Story (t=28 -> 20s into Story -> media 30)
+        expect(mapBodyTimelineToSourceOffset(slices, 28, 116, 4)).toBe(30);
+        // Dragging over photo gap snaps to nearest master-video slice edge
+        expect(mapBodyTimelineToSourceOffset(slices, 51, 116, 4)).toBe(50);
+        expect(mapBodyTimelineToSourceOffset(slices, 56, 116, 4)).toBe(65);
+        // Dragging inside 04 Angle (t=73 -> 15s into Angle -> media 80)
+        expect(mapBodyTimelineToSourceOffset(slices, 73, 116, 4)).toBe(80);
+        // Dragging past end of 04 Angle caps flush so 4s highlight finishes at 95s (91..95)
+        expect(mapBodyTimelineToSourceOffset(slices, 88, 116, 4)).toBe(91);
     });
 });

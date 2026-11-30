@@ -1,26 +1,119 @@
 import JSZip from "jszip";
-import { VideoDraft, VideoAspectRatio, getSceneBoundaries, getVideoHeadingPreset, isSharedReHookScene, downloadBlob } from "@/types/news";
+import { VideoDraft, VideoAspectRatio, getSceneBoundaries, getVideoHeadingPreset, isSharedReHookScene, getOutroSheenTime, downloadBlob } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { VideoCard } from "@/components/templates/VideoCard/index";
+import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
 import { sanitize, getAnchorKeyword } from "./textUtils";
-import { assertNotAborted, createDomCaptureSession, isAbortError, setExportStatus } from "./exportEngine";
+import { assertNotAborted, createDomCaptureSession, isAbortError, setExportStatus, type ExportStatusCallback } from "./exportEngine";
+import { postFormDataNdjson } from "./ndjsonStream";
+import {
+    measureMotionAnchorsFromDom,
+    renderEmblemSpriteSheet,
+    renderSlashSprite,
+    renderWordmarkSpriteSheet,
+    resolveExportMotionFlags,
+    type ExportMotionManifest,
+    type MeasuredMotionAnchors,
+} from "./exportMotionSprites";
 
-const handleVideoExportCatch = (err: unknown, signal: AbortSignal | undefined, onStatus: (s: string | null) => void, tag: string) => {
+const handleVideoExportCatch = (err: unknown, signal: AbortSignal | undefined, onStatus: ExportStatusCallback, tag: string) => {
     if (signal?.aborted || isAbortError(err)) {
         setExportStatus(onStatus, null);
         return;
     }
     console.error(tag, err);
-    setExportStatus(onStatus, `Export Error: ${err instanceof Error ? err.message : "Unknown export error"}`);
+    setExportStatus(onStatus, { status: `Export Error: ${err instanceof Error ? err.message : "Unknown export error"}`, percent: null });
+};
+
+const formatMb = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+interface ExportStreamResult {
+    downloadUrl: string;
+    sizeBytes?: number;
+}
+
+/** Uploads export FormData via shared XHR NDJSON streamer and returns the finished MP4 download URL. */
+const postExportWithProgress = async (
+    formData: FormData,
+    onStatus: ExportStatusCallback,
+    signal?: AbortSignal
+): Promise<ExportStreamResult> => {
+    let result: ExportStreamResult | null = null;
+    await postFormDataNdjson<{
+        stage?: string; percent?: number; speed?: string; etaSec?: number;
+        downloadUrl?: string; sizeBytes?: number; error?: string;
+    }>("/api/video/export", formData, {
+        signal,
+        abortMessage: "Export cancelled",
+        networkErrorMessage: "Network error during MP4 export",
+        onUploadProgress: (loaded, total) => {
+            const pct = Math.min(20, Math.round(14 + (loaded / total) * 6));
+            setExportStatus(onStatus, {
+                status: "Uploading export assets to studio server...",
+                percent: pct,
+                detail: total > 1048576 ? `${formatMb(loaded)} / ${formatMb(total)}` : null,
+            });
+        },
+        onEvent: (evt) => {
+            if (evt.stage) {
+                const detail = [evt.speed, typeof evt.etaSec === "number" && evt.etaSec > 0 ? `~${evt.etaSec}s left` : ""].filter(Boolean).join(" · ") || null;
+                setExportStatus(onStatus, { status: evt.stage, percent: typeof evt.percent === "number" ? evt.percent : undefined, detail });
+            }
+            if (evt.downloadUrl) result = { downloadUrl: evt.downloadUrl, sizeBytes: evt.sizeBytes };
+        },
+    });
+    if (!result) throw new Error("Export completed without download URL");
+    return result;
+};
+
+/** Streams the finished MP4 with real byte-level download progress (crucial for mobile Wi-Fi downloads). */
+const downloadMp4WithProgress = async (
+    downloadUrl: string,
+    expectedBytes: number | undefined,
+    onStatus: ExportStatusCallback,
+    signal?: AbortSignal
+): Promise<Blob> => {
+    const res = await fetch(downloadUrl, { signal, cache: "no-store" });
+    if (!res.ok) throw new Error(`Failed to download finished MP4 (${res.status})`);
+    const totalBytes = Number(res.headers.get("content-length") || expectedBytes || 0);
+    if (!res.body || !Number.isFinite(totalBytes) || totalBytes <= 0) {
+        return res.blob();
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let received = 0;
+    let lastPct = -1;
+    try {
+        while (true) {
+            assertNotAborted(signal);
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+                chunks.push(new Uint8Array(value));
+                received += value.byteLength;
+                const dlPct = Math.min(99, Math.round(95 + (received / totalBytes) * 4));
+                if (dlPct !== lastPct) {
+                    lastPct = dlPct;
+                    setExportStatus(onStatus, {
+                        status: "Downloading broadcast MP4...",
+                        percent: dlPct,
+                        detail: `${formatMb(received)} / ${formatMb(totalBytes)}`,
+                    });
+                }
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    return new Blob(chunks, { type: "video/mp4" });
 };
 
 /** Exports transparent PNG overlays for TikTok 9:16, 4:5, and 16:9 canvases (`pixelRatio: 1`, cached fonts). */
 export const runVideoOverlayExport = async (
     draft: VideoDraft,
-    onStatus: (s: string | null) => void,
+    onStatus: ExportStatusCallback,
     signal?: AbortSignal
 ) => {
-    setExportStatus(onStatus, "Initializing Institutional Overlay Pipeline...");
+    setExportStatus(onStatus, { status: "Initializing Institutional Overlay Pipeline...", percent: 2 });
     const aspectRatios: VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
     const zip = new JSZip();
 
@@ -35,7 +128,11 @@ export const runVideoOverlayExport = async (
                 assertNotAborted(signal);
                 const aspectRatio = aspectRatios[i]!;
                 const format = VIDEO_FORMAT_CONFIGS[aspectRatio];
-                setExportStatus(onStatus, `[${i + 1}/${aspectRatios.length}] Rendering ${format.label} Overlay...`);
+                setExportStatus(onStatus, {
+                    status: `Rendering ${format.label} Overlay...`,
+                    percent: Math.round((i / aspectRatios.length) * 85) + 5,
+                    detail: `${i + 1} / ${aspectRatios.length} formats`,
+                });
 
                 const blob = await session.capture(
                     <VideoCard draft={{ ...draft, aspectRatio }} overlayOnly={true} />,
@@ -59,29 +156,31 @@ export const runVideoOverlayExport = async (
         }
 
         assertNotAborted(signal);
-        setExportStatus(onStatus, "Generating ZIP Archive...");
+        setExportStatus(onStatus, { status: "Generating ZIP Archive...", percent: 94 });
         const zipBlob = await zip.generateAsync({ type: "blob" });
         assertNotAborted(signal);
         downloadBlob(zipBlob, `tpe-video-overlays-${anchorKW}.zip`);
-        setExportStatus(onStatus, "Overlays exported successfully!", 1500);
+        setExportStatus(onStatus, { status: "Overlays exported successfully!", percent: 100 }, 1500);
     } catch (err: unknown) {
         handleVideoExportCatch(err, signal, onStatus, "VIDEO_OVERLAY_EXPORT_ERROR:");
     }
 };
 
-/** Exports a broadcast-grade H.264 / 48kHz AAC MP4 via native server-side FFmpeg compositing. */
+/** Exports a broadcast-grade H.264 / 48kHz AAC MP4 via native server-side FFmpeg compositing with live progress & brand motion. */
 export const runVideoMP4Export = async (
     draft: VideoDraft,
-    onStatus: (s: string | null) => void,
+    onStatus: ExportStatusCallback,
     signal?: AbortSignal
 ) => {
     const { width, height } = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS["9:16"];
     const scenes = draft.scenes?.length ? draft.scenes : [];
     const headingPreset = getVideoHeadingPreset(draft, draft.aspectRatio);
+    const motionFlags = resolveExportMotionFlags(draft);
+    const targetFps = Math.round(draft.sourceMediaInfo?.nominalFps || draft.sourceFps || 30);
 
     try {
         assertNotAborted(signal);
-        setExportStatus(onStatus, "Preparing broadcast MP4 export...");
+        setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
         if (!draft.videoUrl?.includes("/api/video/ingest")) {
             throw new Error(
                 draft.videoUrl?.startsWith("blob:")
@@ -97,13 +196,31 @@ export const runVideoMP4Export = async (
         const exportDraft = { ...draft, sourceFrameIndex: undefined, sourceKeyframeTimes: undefined };
         formData.append("draft", JSON.stringify(exportDraft));
 
+        const mainMask: VideoExportMotionMask | undefined =
+            motionFlags.animateEmblem || motionFlags.animateWordmark || motionFlags.animateSlashes
+                ? { hideDot: motionFlags.animateEmblem, hideWordmark: motionFlags.animateWordmark, hideSlashes: motionFlags.animateSlashes }
+                : undefined;
+        const outroMask: VideoExportMotionMask | undefined =
+            motionFlags.animateOutroEmblem || motionFlags.animateOutroWordmark
+                ? { hideDot: motionFlags.animateOutroEmblem, hideWordmark: motionFlags.animateOutroWordmark }
+                : undefined;
+
+        let mainAnchors: MeasuredMotionAnchors | null = null;
+        let outroAnchors: MeasuredMotionAnchors | null = null;
+
         const session = await createDomCaptureSession({ fallbackToBody: true, transparent: true, signal });
-        const captureOverlay = async (overrideDraft: VideoDraft, currentTime: number): Promise<Blob> => {
+        const captureOverlay = async (
+            overrideDraft: VideoDraft,
+            currentTime: number,
+            mask?: VideoExportMotionMask,
+            onAfterReady?: (rootEl: HTMLElement) => void
+        ): Promise<Blob> => {
             const blob = await session.capture(
-                <VideoCard draft={{ ...overrideDraft, showSubtitles: false }} overlayOnly={true} currentTime={currentTime} />,
+                <VideoCard draft={overrideDraft} overlayOnly={true} currentTime={currentTime} exportMotionMask={mask} />,
                 {
                     width, height, pixelRatio: 1, backgroundColor: "transparent",
                     skipAutoScale: true, timeoutMessage: "Scene overlay render timed out after 8s.",
+                    onAfterReady,
                 },
                 signal
             );
@@ -113,7 +230,10 @@ export const runVideoMP4Export = async (
         };
 
         try {
-            const overlayCache = new Map<string, Blob>();
+            const overlayIndexByKey = new Map<string, number>();
+            const overlayMap: number[] = [];
+            let uniqueOverlayCount = 0;
+            const totalStaticSteps = scenes.length + (draft.enableOutro ? 1 : 0);
             for (let i = 0; i < scenes.length; i++) {
                 assertNotAborted(signal);
                 const s = scenes[i]!;
@@ -123,19 +243,28 @@ export const runVideoMP4Export = async (
                 const sceneStart = sceneBounds[i]!.start;
                 const cacheKey = JSON.stringify([
                     textScene.title || "", textScene.subtitle || "", resolvedSource, resolvedCredit,
-                    draft.category || "", headingPreset, sceneStart < 1.8,
+                    draft.category || "", headingPreset,
                 ]);
-                let ovBlob = overlayCache.get(cacheKey);
-                if (!ovBlob) {
-                    setExportStatus(onStatus, `Rendering overlay ${i + 1}/${scenes.length}...`);
-                    ovBlob = await captureOverlay(
+                let uniqueIdx = overlayIndexByKey.get(cacheKey);
+                if (uniqueIdx === undefined) {
+                    const pct = Math.round(((i + 1) / Math.max(1, totalStaticSteps)) * 10) + 2;
+                    setExportStatus(onStatus, {
+                        status: "Rendering scene overlays...",
+                        percent: pct,
+                        detail: `Scene ${i + 1} / ${scenes.length}`,
+                    });
+                    const ovBlob = await captureOverlay(
                         { ...draft, headline: textScene.title, subtitle: textScene.subtitle, sourceName: resolvedSource, creditName: resolvedCredit },
-                        sceneStart
+                        sceneStart,
+                        mainMask,
+                        !mainAnchors && mainMask ? (el) => { mainAnchors = measureMotionAnchorsFromDom(el); } : undefined
                     );
-                    overlayCache.set(cacheKey, ovBlob);
+                    assertNotAborted(signal);
+                    uniqueIdx = uniqueOverlayCount++;
+                    overlayIndexByKey.set(cacheKey, uniqueIdx);
+                    formData.append(`overlay_u${uniqueIdx}`, ovBlob, `overlay_u${uniqueIdx}.png`);
                 }
-                assertNotAborted(signal);
-                formData.append(`overlay_${i}`, ovBlob, `overlay_${i}.png`);
+                overlayMap.push(uniqueIdx);
 
                 if (s.mediaUrl && (s.mediaUrl.startsWith("data:") || s.mediaUrl.startsWith("blob:"))) {
                     const mediaRes = await fetch(s.mediaUrl, { signal });
@@ -145,11 +274,17 @@ export const runVideoMP4Export = async (
                     formData.append(`sceneMedia_${i}`, mediaBlob, `scene_${i}`);
                 }
             }
+            formData.append("overlayMap", JSON.stringify(overlayMap));
 
             if (draft.enableOutro) {
                 assertNotAborted(signal);
-                setExportStatus(onStatus, "Rendering branded outro card...");
-                const outroBlob = await captureOverlay({ ...draft, scenes: [], enableOutro: true }, outroStart);
+                setExportStatus(onStatus, { status: "Rendering branded outro card...", percent: 12 });
+                const outroBlob = await captureOverlay(
+                    { ...draft, scenes: [], enableOutro: true },
+                    outroStart,
+                    outroMask,
+                    outroMask ? (el) => { outroAnchors = measureMotionAnchorsFromDom(el); } : undefined
+                );
                 assertNotAborted(signal);
                 formData.append("outroOverlay", outroBlob, "outro.png");
             }
@@ -157,18 +292,50 @@ export const runVideoMP4Export = async (
             session.dispose();
         }
 
-        assertNotAborted(signal);
-        setExportStatus(onStatus, "Rendering crisp H.264 + 48kHz AAC MP4 via FFmpeg...");
-        const response = await fetch("/api/video/export", { method: "POST", body: formData, signal });
-        if (!response.ok) {
-            const errPayload = await response.json().catch(() => ({})) as { error?: string };
-            throw new Error(errPayload.error || `Export failed (${response.status})`);
+        // Render compact GPU-canvas brand motion sprites (< 40 KB total, < 35ms)
+        const manifest: ExportMotionManifest = {};
+        const logoCfg = {
+            enableLogo: draft.enableLogo !== false,
+            enableWordmark: draft.motionWordmark !== false,
+            starCues: motionFlags.starCues,
+            sheenCues: motionFlags.sheenCues,
+            morphDuration: draft.starMorphDuration,
+            holdDuration: draft.starHoldDuration,
+            starScale: draft.starScale,
+            spinMode: draft.starSpinMode,
+            sequence: draft.starSequence,
+            holdFeel: draft.starHoldFeel,
+        };
+
+        if (mainAnchors || outroAnchors) {
+            setExportStatus(onStatus, { status: "Rendering brand motion sprites...", percent: 14 });
+            const outroSheenDir = draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr";
+            const outroSheenCues = draft.outroSheen !== false ? [{ id: "outro-sheen", time: getOutroSheenTime(logoCfg), direction: outroSheenDir }] : [];
+            const [emblemRes, wordmarkRes, slashRes, outroEmblemRes, outroWordmarkRes] = await Promise.all([
+                mainAnchors && motionFlags.animateEmblem ? renderEmblemSpriteSheet(logoCfg, mainAnchors, targetFps, motionFlags.starCues) : null,
+                mainAnchors && motionFlags.animateWordmark ? renderWordmarkSpriteSheet(mainAnchors, targetFps, { enableWipe: motionFlags.animateWipe, sheenCues: motionFlags.sheenCues, sheenDirection: draft.sheenDirection }) : null,
+                mainAnchors && motionFlags.animateSlashes ? renderSlashSprite(mainAnchors) : null,
+                outroAnchors && motionFlags.animateOutroEmblem ? renderEmblemSpriteSheet(logoCfg, outroAnchors, targetFps, [{ id: "outro-star", time: 0 }]) : null,
+                outroAnchors && motionFlags.animateOutroWordmark ? renderWordmarkSpriteSheet(outroAnchors, targetFps, { enableWipe: motionFlags.animateWipe, sheenCues: outroSheenCues, sheenDirection: outroSheenDir }) : null,
+            ]);
+            assertNotAborted(signal);
+
+            if (emblemRes) { manifest.emblem = emblemRes.meta; formData.append("emblemSprite", emblemRes.blob, "emblem.png"); }
+            if (wordmarkRes) { manifest.wordmark = wordmarkRes.meta; formData.append("wordmarkSprite", wordmarkRes.blob, "wordmark.png"); }
+            if (slashRes) { manifest.slashes = slashRes.meta; formData.append("slashSprite", slashRes.blob, "slash.png"); }
+            if (outroEmblemRes) { manifest.outroEmblem = outroEmblemRes.meta; formData.append("outroEmblemSprite", outroEmblemRes.blob, "outro-emblem.png"); }
+            if (outroWordmarkRes) { manifest.outroWordmark = outroWordmarkRes.meta; formData.append("outroWordmarkSprite", outroWordmarkRes.blob, "outro-wordmark.png"); }
+            if (Object.keys(manifest).length > 0) formData.append("motionManifest", JSON.stringify(manifest));
         }
 
-        const mp4Blob = await response.blob();
+        assertNotAborted(signal);
+        const { downloadUrl, sizeBytes } = await postExportWithProgress(formData, onStatus, signal);
+        assertNotAborted(signal);
+
+        const mp4Blob = await downloadMp4WithProgress(downloadUrl, sizeBytes, onStatus, signal);
         assertNotAborted(signal);
         downloadBlob(mp4Blob, `the-pakistan-edit-${getAnchorKeyword(draft.headline || draft.category || "video")}.mp4`);
-        setExportStatus(onStatus, "✅ Broadcast MP4 exported!", 2000);
+        setExportStatus(onStatus, { status: "✅ Broadcast MP4 exported!", percent: 100 }, 2000);
     } catch (err: unknown) {
         handleVideoExportCatch(err, signal, onStatus, "VIDEO_MP4_EXPORT_ERROR:");
     }

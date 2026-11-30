@@ -5,10 +5,14 @@ type EmblemShape = "dot" | "star" | "crescent";
 
 export const DEFAULT_STAR_CUES: readonly StarSpinCue[] = [{ id: "star-0", time: 0 }];
 
+export type SheenDirection = "ltr" | "rtl";
+
 export interface LogoMotionConfig {
     enableLogo?: boolean;
     enableWordmark?: boolean;
     starCues?: readonly StarSpinCue[];
+    sheenCues?: readonly StarSpinCue[];
+    sheenDirection?: SheenDirection;
     morphDuration?: number;
     holdDuration?: number;
     starScale?: number;
@@ -16,7 +20,52 @@ export interface LogoMotionConfig {
     sequence?: StarSequenceMode;
     holdFeel?: StarHoldFeel;
     previewNonce?: number;
+    sheenPreviewNonce?: number;
 }
+
+export const WORDMARK_WIPE_DURATION = 0.62;
+export const WORDMARK_SHEEN_DURATION = 0.70;
+
+/** Evaluates staggered horizontal wipe reveal progress (`0..1`) for `PAKISTAN` and `EDIT` wordmark lines. */
+export const evaluateWordmarkWipe = (elapsed: number): { p1: number; p2: number } => {
+    const safeT = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
+    if (safeT >= WORDMARK_WIPE_DURATION) return { p1: 1, p2: 1 };
+    return {
+        p1: easeOutQuart(clamp01((safeT - 0.18) / 0.30)),
+        p2: easeOutQuart(clamp01((safeT - 0.32) / 0.30)),
+    };
+};
+
+/** Returns the Outro timestamp right after the P. Star/Crescent animation completes (or after the wipe if Logo motion is off). */
+export const getOutroSheenTime = (
+    cfg?: Pick<LogoMotionConfig, "enableLogo" | "morphDuration" | "holdDuration" | "sequence">
+): number => {
+    if (cfg?.enableLogo === false) return WORDMARK_WIPE_DURATION;
+    const morphDur = clamp(finiteOr(cfg?.morphDuration, 0.45), 0.15, 2.0);
+    const holdDur = clamp(finiteOr(cfg?.holdDuration, 0.5), 0, 5.0);
+    return Math.round(getCueTotalDuration(morphDur, holdDur, cfg?.sequence ?? "star-crescent") * 100) / 100;
+};
+
+/** Evaluates active gold sheen sweep progress (`0..1`, or `-1` when at rest) and per-cue direction across `sheenCues`. */
+export const getWordmarkSheenState = (
+    elapsed: number,
+    sheenCues?: readonly StarSpinCue[],
+    fallbackDir: SheenDirection = "ltr"
+): { progress: number; direction: SheenDirection } => {
+    if (!Number.isFinite(elapsed) || !sheenCues?.length) return { progress: -1, direction: fallbackDir };
+    for (let i = 0; i < sheenCues.length; i++) {
+        const cue = sheenCues[i]!;
+        const local = elapsed - cue.time;
+        if (local >= 0 && local < WORDMARK_SHEEN_DURATION) {
+            return { progress: easeInOutCubic(local / WORDMARK_SHEEN_DURATION), direction: cue.direction ?? fallbackDir };
+        }
+    }
+    return { progress: -1, direction: fallbackDir };
+};
+
+/** Evaluates active gold sheen sweep progress (`0..1`, or `-1` when at rest) across scheduled `sheenCues`. */
+export const getWordmarkSheenProgress = (elapsed: number, sheenCues?: readonly StarSpinCue[]): number =>
+    getWordmarkSheenState(elapsed, sheenCues).progress;
 
 interface EmblemCueState {
     shapeA: EmblemShape;

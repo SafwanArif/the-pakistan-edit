@@ -6,9 +6,26 @@ import { clamp, type SourceMediaInfo } from "@/types/news";
 
 export const CACHE_DIR = path.join(process.cwd(), ".next", "cache", "tpe-videos");
 export const SAFE_MEDIA_ID_RE = /^media-[a-zA-Z0-9_-]+\.mp4$/;
+export const AUDIO_SIDECAR_SUFFIX = ".tpe-audio.m4a";
 const STALE_EXPORT_TEMP_RE = /^(exp|subs|filter|export|audio|raw)-/;
 const MAX_LINE_BUF_CHARS = 65_536;
 let lastSweepAt = 0;
+let filterScriptFlagPromise: Promise<"-/filter_complex" | "-filter_complex_script"> | null = null;
+
+/**
+ * Resolves the active FFmpeg filtergraph-from-file flag (`-/filter_complex` on FFmpeg 7.1+/8.x,
+ * `-filter_complex_script` on older FFmpeg builds) so Windows 32KB CreateProcess safety works everywhere.
+ */
+export const getFilterComplexScriptFlag = (): Promise<"-/filter_complex" | "-filter_complex_script"> => {
+    if (!filterScriptFlagPromise) {
+        filterScriptFlagPromise = spawnExec("ffmpeg", ["-h", "long"], { timeoutMs: 5000 })
+            .then(({ stdout, stderr }) =>
+                `${stdout}\n${stderr}`.includes("-filter_complex_script") ? "-filter_complex_script" : "-/filter_complex"
+            )
+            .catch(() => "-/filter_complex");
+    }
+    return filterScriptFlagPromise;
+};
 
 /** Returns a safe multi-core worker thread count leaving 2 threads free for UI & OS responsiveness. */
 export const getWorkerThreadCount = (): string => String(Math.max(2, os.cpus().length - 2));

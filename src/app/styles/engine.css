@@ -164,11 +164,6 @@
   display: none;
 }
 
-.tpe-subtitle-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 26px;
-}
-
 .tpe-storyboard-controls-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

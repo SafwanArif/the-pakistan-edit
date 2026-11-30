@@ -25,15 +25,17 @@ interface MotionControlDeckProps {
     onUpdateDraft: (draft: VideoDraft) => void;
     onSeekTo: (time: number) => void;
     onPreviewStar: () => void;
+    onPreviewSheen: () => void;
     onJumpCue: (dir: 'prev' | 'next') => void;
 }
 
-type MotionAssetTab = 'logo' | 'wordmark' | 'text';
+type MotionAssetTab = 'logo' | 'wordmark' | 'text' | 'progress';
 
 const ASSET_TABS: readonly { id: MotionAssetTab; label: string; title: string }[] = [
     { id: 'logo', label: 'LOGO', title: 'Configure P. logo spin cues and star motion' },
     { id: 'wordmark', label: 'WORDMARK', title: 'Toggle initial 0.6s PAKISTAN / EDIT wordmark wipe reveal' },
     { id: 'text', label: 'TEXT FX', title: 'Toggle kinetic headline slide-in and // slash pulse' },
+    { id: 'progress', label: 'PROGRESS', title: 'Toggle gold timeline progress bar on preview and export' },
 ];
 
 const SPIN_MODES: { mode: StarSpinMode; val: number; label: string; title: string }[] = [
@@ -55,8 +57,48 @@ const HOLD_FEEL_MODES: { mode: StarHoldFeel; val: number; label: string; title: 
 const SPIN_SNAP_OPTIONS = SPIN_MODES.map(({ label, val, title }) => ({ label, val, title }));
 const SEQUENCE_SNAP_OPTIONS = SEQUENCE_MODES.map(({ label, val, title }) => ({ label, val, title }));
 const HOLD_FEEL_SNAP_OPTIONS = HOLD_FEEL_MODES.map(({ label, val, title }) => ({ label, val, title }));
+const EMPTY_SHEEN_CUES: readonly StarSpinCue[] = [];
 
 const toCleanStepSeconds = (ms: number): number => Number(((Math.round(ms / 50) * 50) / 1000).toFixed(2));
+
+const MotionCuePills: React.FC<{
+    label: string;
+    glyph: string;
+    noun: string;
+    cues: readonly StarSpinCue[];
+    isPlaying: boolean;
+    activeDisplayTime: number;
+    defaultDirection?: "ltr" | "rtl";
+    onSeekTo: (t: number) => void;
+    onToggleDirection?: (id: string) => void;
+    onRemove: (id: string) => void;
+}> = ({ label, glyph, noun, cues, isPlaying, activeDisplayTime, defaultDirection = "ltr", onSeekTo, onToggleDirection, onRemove }) => (
+    <div className="tpe-flex-row tpe-motion-cue-bar">
+        <span className="tpe-motion-cues-label">{label}</span>
+        {cues.map((cue) => {
+            const tc = formatTimecode(cue.time);
+            const dir = cue.direction ?? defaultDirection;
+            return (
+                <div key={cue.id} className="tpe-flex-row tpe-tabular-nums tpe-motion-cue-pill" data-near={!isPlaying && Math.abs(cue.time - activeDisplayTime) <= 0.08}>
+                    <button type="button" onClick={() => { if (Math.abs(cue.time - activeDisplayTime) > 0.005) onSeekTo(cue.time); }} title={`Seek to ${noun} at ${tc}`} className="tpe-motion-cue-jump">
+                        {glyph} {tc}
+                    </button>
+                    {onToggleDirection && (
+                        <button
+                            type="button"
+                            onClick={() => onToggleDirection(cue.id)}
+                            title={`Flip ${noun} direction at ${tc} (${dir === "rtl" ? "Right → Left" : "Left → Right"})`}
+                            className="tpe-motion-cue-dir"
+                        >
+                            {dir === "rtl" ? "R→L" : "L→R"}
+                        </button>
+                    )}
+                    <button type="button" aria-label={`Delete ${noun} at ${tc}`} onClick={() => onRemove(cue.id)} title="Delete cue" className="tpe-motion-cue-del">×</button>
+                </div>
+            );
+        })}
+    </div>
+);
 
 /**
  * On-demand Motion & Flag-Star Control Deck allowing exact placement of P. dot -> 5-point star cues,
@@ -71,25 +113,38 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     onUpdateDraft,
     onSeekTo,
     onPreviewStar,
+    onPreviewSheen,
     onJumpCue,
 }) => {
     const masterMotionOn = draft.enableMotion !== false;
     const wordmarkOn = masterMotionOn && draft.motionWordmark !== false;
     const textOn = masterMotionOn && draft.motionText !== false;
     const logoOn = masterMotionOn && draft.enableLogo !== false;
+    const progressBarOn = draft.showProgressBar !== false;
     const [activeAsset, setActiveAsset] = useState<MotionAssetTab | null>(null);
     const addCueBtnRef = useRef<HTMLButtonElement>(null);
+    const addSheenBtnRef = useRef<HTMLButtonElement>(null);
 
     const rawCues = draft.starCues ?? DEFAULT_STAR_CUES;
+    const rawSheenCues = draft.sheenCues ?? EMPTY_SHEEN_CUES;
     const isLogoOpen = activeAsset === 'logo';
+    const isWordmarkOpen = activeAsset === 'wordmark';
     const sortedCues = useMemo(
         () => (isLogoOpen ? rawCues.toSorted((a, b) => a.time - b.time) : rawCues),
         [isLogoOpen, rawCues]
+    );
+    const sortedSheenCues = useMemo(
+        () => (isWordmarkOpen ? rawSheenCues.toSorted((a, b) => a.time - b.time) : rawSheenCues),
+        [isWordmarkOpen, rawSheenCues]
     );
 
     const parkedCue = useMemo(
         () => (isLogoOpen && !isPlaying ? sortedCues.find((c) => Math.abs(c.time - activeDisplayTime) <= 0.08) : undefined),
         [isLogoOpen, isPlaying, sortedCues, activeDisplayTime]
+    );
+    const parkedSheenCue = useMemo(
+        () => (isWordmarkOpen && !isPlaying ? sortedSheenCues.find((c) => Math.abs(c.time - activeDisplayTime) <= 0.08) : undefined),
+        [isWordmarkOpen, isPlaying, sortedSheenCues, activeDisplayTime]
     );
 
     const activeDisplayTimeRef = useRef(activeDisplayTime);
@@ -100,28 +155,34 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     });
 
     useEffect(() => {
-        if (!isPlaying || !isLogoOpen || !logoOn || !liveClock) return;
+        const trackStar = isLogoOpen && logoOn;
+        const trackSheen = isWordmarkOpen;
+        if (!isPlaying || (!trackStar && !trackSheen) || !liveClock) return;
         let lastStr = "";
-        const setBtnText = (label: string) => {
-            const btn = addCueBtnRef.current;
+        const starBtn = addCueBtnRef.current;
+        const sheenBtn = addSheenBtnRef.current;
+        const setBtnText = (btn: HTMLButtonElement | null, label: string) => {
             if (!btn) return;
             if (btn.firstChild) btn.firstChild.nodeValue = label;
             else btn.textContent = label;
         };
         const sync = (t: number) => {
-            const label = `+ ★ AT ${formatTimecode(t)}`;
-            if (label !== lastStr) {
-                lastStr = label;
-                setBtnText(label);
+            const tc = formatTimecode(t);
+            if (tc !== lastStr) {
+                lastStr = tc;
+                if (trackStar) setBtnText(addCueBtnRef.current ?? starBtn, `+ ★ AT ${tc}`);
+                if (trackSheen) setBtnText(addSheenBtnRef.current ?? sheenBtn, `+ ✦ AT ${tc}`);
             }
         };
         sync(liveClock.getTime());
         const unsub = liveClock.subscribe((frame) => sync(frame.time));
         return () => {
             unsub();
-            setBtnText(`+ ★ AT ${formatTimecode(activeDisplayTimeRef.current)}`);
+            const tc = formatTimecode(activeDisplayTimeRef.current);
+            if (trackStar) setBtnText(starBtn, `+ ★ AT ${tc}`);
+            if (trackSheen) setBtnText(sheenBtn, `+ ✦ AT ${tc}`);
         };
-    }, [isPlaying, isLogoOpen, logoOn, liveClock]);
+    }, [isPlaying, isLogoOpen, isWordmarkOpen, logoOn, liveClock]);
 
     const hasHookCue = useMemo(
         () => (isLogoOpen ? sortedCues.some((c) => c.time <= 0.15) : false),
@@ -130,6 +191,14 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     const hasStoryCue = useMemo(
         () => (isLogoOpen && storyStart > 0.2 ? sortedCues.some((c) => Math.abs(c.time - storyStart) <= 0.15) : false),
         [isLogoOpen, sortedCues, storyStart]
+    );
+    const hasHookSheen = useMemo(
+        () => (isWordmarkOpen ? sortedSheenCues.some((c) => c.time <= 0.15) : false),
+        [isWordmarkOpen, sortedSheenCues]
+    );
+    const hasStorySheen = useMemo(
+        () => (isWordmarkOpen && storyStart > 0.2 ? sortedSheenCues.some((c) => Math.abs(c.time - storyStart) <= 0.15) : false),
+        [isWordmarkOpen, sortedSheenCues, storyStart]
     );
 
     const spinMode: StarSpinMode = draft.starSpinMode ?? 'ccw';
@@ -192,7 +261,33 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
         onUpdateDraft({ ...draft, starCues: rawCues.filter((c) => c.id !== id) });
     };
 
-    const toggleChannel = (channel: MotionAssetTab) => {
+    const addSheenAtTime = (targetTime: number) => {
+        if (!Number.isFinite(targetTime)) return;
+        const rounded = Math.max(0, Math.round(targetTime * 100) / 100);
+        const existing = sortedSheenCues.find((c) => Math.abs(c.time - rounded) <= 0.08);
+        if (existing) {
+            if (Math.abs(existing.time - activeDisplayTime) > 0.005) onSeekTo(existing.time);
+            return;
+        }
+        const nextCue: StarSpinCue = { id: `sheen-${generateShortId()}`, time: rounded, direction: draft.sheenDirection ?? "ltr" };
+        const nextSheen = [...rawSheenCues, nextCue].toSorted((a, b) => a.time - b.time);
+        onUpdateDraft({ ...draft, sheenCues: nextSheen, enableMotion: true });
+    };
+
+    const toggleSheenCueDirection = (id: string) => {
+        const fallback = draft.sheenDirection ?? "ltr";
+        const nextSheen = rawSheenCues.map((c) => (
+            c.id === id ? { ...c, direction: (c.direction ?? fallback) === "rtl" ? ("ltr" as const) : ("rtl" as const) } : c
+        ));
+        onUpdateDraft({ ...draft, sheenCues: nextSheen });
+    };
+
+    const removeSheenCue = (id: string) => {
+        const nextSheen = rawSheenCues.filter((c) => c.id !== id);
+        onUpdateDraft({ ...draft, sheenCues: nextSheen.length ? nextSheen : undefined });
+    };
+
+    const toggleChannel = (channel: 'logo' | 'wordmark' | 'text') => {
         const nextWordmark = channel === 'wordmark' ? !wordmarkOn : wordmarkOn;
         const nextText = channel === 'text' ? !textOn : textOn;
         const nextLogo = channel === 'logo' ? !logoOn : logoOn;
@@ -201,15 +296,12 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
             motionWordmark: nextWordmark,
             motionText: nextText,
             enableLogo: nextLogo,
-            enableMotion: nextWordmark || nextText || nextLogo,
+            enableMotion: nextWordmark || nextText || nextLogo || rawSheenCues.length > 0,
         });
     };
 
-    const simpleChannel = activeAsset === 'wordmark'
-        ? { id: 'wordmark' as const, heading: 'WORDMARK MOTION', sub: '0.6s PAKISTAN / EDIT wipe reveal', enabled: wordmarkOn }
-        : activeAsset === 'text'
-            ? { id: 'text' as const, heading: 'TEXT MOTION', sub: 'Kinetic headline slide-in and // slash pulse', enabled: textOn }
-            : null;
+    const isTextOpen = activeAsset === 'text';
+    const isProgressOpen = activeAsset === 'progress';
 
     return (
         <div className="tpe-flex-col tpe-motion-deck">
@@ -232,22 +324,93 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
                 </div>
             </div>
 
-            {simpleChannel && (
+            {isTextOpen && (
                 <div className="tpe-flex-row tpe-motion-channel">
                     <div className="tpe-flex-col tpe-motion-channel-copy">
-                        <span className="tpe-motion-channel-title">{simpleChannel.heading}</span>
-                        <span className="tpe-motion-channel-sub">{simpleChannel.sub}</span>
+                        <span className="tpe-motion-channel-title">TEXT MOTION</span>
+                        <span className="tpe-motion-channel-sub">Kinetic headline slide-in and // slash pulse</span>
                     </div>
                     <button
                         type="button"
-                        aria-pressed={simpleChannel.enabled}
-                        onClick={() => toggleChannel(simpleChannel.id)}
+                        aria-pressed={textOn}
+                        onClick={() => toggleChannel('text')}
                         className="tpe-mode-btn tpe-motion-toggle"
-                        data-active={simpleChannel.enabled}
+                        data-active={textOn}
                     >
-                        {simpleChannel.enabled ? 'ON' : 'OFF'}
+                        {textOn ? 'ON' : 'OFF'}
                     </button>
                 </div>
+            )}
+
+            {isProgressOpen && (
+                <div className="tpe-flex-row tpe-motion-channel">
+                    <div className="tpe-flex-col tpe-motion-channel-copy">
+                        <span className="tpe-motion-channel-title">PROGRESS BAR</span>
+                        <span className="tpe-motion-channel-sub">Gold 4px timeline sweep on preview &amp; export (bottom on 4:5/16:9, top on 9:16)</span>
+                    </div>
+                    <button
+                        type="button"
+                        aria-pressed={progressBarOn}
+                        onClick={() => onUpdateDraft({ ...draft, showProgressBar: !progressBarOn })}
+                        className="tpe-mode-btn tpe-motion-toggle"
+                        data-active={progressBarOn}
+                    >
+                        {progressBarOn ? 'ON' : 'OFF'}
+                    </button>
+                </div>
+            )}
+
+            {isWordmarkOpen && (
+                <>
+                    <div className="tpe-flex-col tpe-motion-channel-stack">
+                        <div className="tpe-flex-row tpe-motion-channel-head">
+                            <div className="tpe-flex-col tpe-motion-channel-copy">
+                                <span className="tpe-motion-channel-title">INTRO WIPE</span>
+                                <span className="tpe-motion-channel-sub">0.62s PAKISTAN / EDIT type-reveal on entry</span>
+                            </div>
+                            <button
+                                type="button"
+                                aria-pressed={wordmarkOn}
+                                onClick={() => toggleChannel('wordmark')}
+                                className="tpe-mode-btn tpe-motion-toggle"
+                                data-active={wordmarkOn}
+                            >
+                                {wordmarkOn ? 'ON' : 'OFF'}
+                            </button>
+                        </div>
+                        <div className="tpe-flex-row tpe-motion-cue-bar">
+                            <span className="tpe-motion-cues-label">GOLD SHEEN:</span>
+                            {parkedSheenCue ? (
+                                <div className="tpe-flex-row tpe-tabular-nums tpe-motion-parked-pill">
+                                    <span>✦ AT {formatTimecode(parkedSheenCue.time)}</span>
+                                    <button type="button" onClick={() => toggleSheenCueDirection(parkedSheenCue.id)} className="tpe-motion-cue-dir" title="Flip this cue's sheen direction">
+                                        {(parkedSheenCue.direction ?? draft.sheenDirection ?? "ltr") === "rtl" ? "R→L" : "L→R"}
+                                    </button>
+                                    <button type="button" aria-label={`Remove gold sheen cue at ${formatTimecode(parkedSheenCue.time)}`} onClick={() => removeSheenCue(parkedSheenCue.id)} className="tpe-motion-parked-remove" title="Remove gold sheen cue at playhead">✕</button>
+                                </div>
+                            ) : (
+                                <button ref={addSheenBtnRef} type="button" onClick={() => addSheenAtTime(isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime)} className="tpe-mode-btn tpe-tabular-nums tpe-motion-add-cue" title="Trigger a gold specular sheen sweep across PAKISTAN EDIT at the current playhead timestamp">{`+ ✦ AT ${formatTimecode(activeDisplayTime)}`}</button>
+                            )}
+                            {!hasHookSheen && <button type="button" onClick={() => addSheenAtTime(0.7)} className="tpe-mode-btn tpe-motion-quick-cue" title="Add gold sheen cue right after intro (00:00.7)">+ 0.7s</button>}
+                            {storyStart > 0.2 && !hasStorySheen && <button type="button" onClick={() => addSheenAtTime(storyStart)} className="tpe-mode-btn tpe-tabular-nums tpe-motion-quick-cue" title={`Add gold sheen cue at Story start (${formatTimecode(storyStart)})`}>+ STORY</button>}
+                            <button
+                                type="button"
+                                aria-pressed={draft.sheenDirection === 'rtl'}
+                                onClick={() => onUpdateDraft({ ...draft, sheenDirection: draft.sheenDirection === 'rtl' ? 'ltr' : 'rtl' })}
+                                className="tpe-mode-btn tpe-motion-quick-cue"
+                                data-active={draft.sheenDirection === 'rtl'}
+                                title="Default direction for new sheen cues & Test Sheen (Left → Right vs 180° Right → Left)"
+                            >
+                                {draft.sheenDirection === 'rtl' ? 'R → L' : 'L → R'}
+                            </button>
+                            <button type="button" onClick={onPreviewSheen} className="tpe-mode-btn tpe-motion-preview-btn" title="Preview gold specular sheen sweep live on the monitor">▶ TEST SHEEN</button>
+                        </div>
+                    </div>
+
+                    {sortedSheenCues.length > 0 && (
+                        <MotionCuePills label="SHEEN CUES:" glyph="✦" noun="gold sheen cue" cues={sortedSheenCues} isPlaying={isPlaying} activeDisplayTime={activeDisplayTime} defaultDirection={draft.sheenDirection ?? "ltr"} onSeekTo={onSeekTo} onToggleDirection={toggleSheenCueDirection} onRemove={removeSheenCue} />
+                    )}
+                </>
             )}
 
             {isLogoOpen && (
@@ -291,35 +454,8 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
                         )}
                     </div>
 
-                    {/* Active Star Cue Pills (if any scheduled) */}
                     {logoOn && sortedCues.length > 0 && (
-                        <div className="tpe-flex-row tpe-motion-cue-bar">
-                            <span className="tpe-motion-cues-label">STAR CUES:</span>
-                            {sortedCues.map((cue) => {
-                                const isNear = !isPlaying && Math.abs(cue.time - activeDisplayTime) <= 0.08;
-                                return (
-                                    <div key={cue.id} className="tpe-flex-row tpe-tabular-nums tpe-motion-cue-pill" data-near={isNear}>
-                                        <button
-                                            type="button"
-                                            onClick={() => { if (Math.abs(cue.time - activeDisplayTime) > 0.005) onSeekTo(cue.time); }}
-                                            title={`Seek to star cue at ${formatTimecode(cue.time)}`}
-                                            className="tpe-motion-cue-jump"
-                                        >
-                                            ★ {formatTimecode(cue.time)}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            aria-label={`Delete star cue at ${formatTimecode(cue.time)}`}
-                                            onClick={() => removeCue(cue.id)}
-                                            title="Delete cue"
-                                            className="tpe-motion-cue-del"
-                                        >
-                                            ×
-                                        </button>
-                                    </div>
-                                );
-                            })}
-                        </div>
+                        <MotionCuePills label="STAR CUES:" glyph="★" noun="star cue" cues={sortedCues} isPlaying={isPlaying} activeDisplayTime={activeDisplayTime} onSeekTo={onSeekTo} onRemove={removeCue} />
                     )}
 
                     {/* Row 2: Sequence, Hold Feel, Spin Style, Morph Speed, Hold Time, Size (HOW) */}

@@ -3,7 +3,7 @@
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import { clamp, type Draft, type PostMode } from "@/types/news";
 import { useEditorialState } from "../hooks/useEditorialState";
-import { setExportStatus as setManagedExportStatus } from "../utils/exportEngine";
+import { setExportStatus as setManagedExportStatus, type ExportProgressState } from "../utils/exportEngine";
 import { DraftForm } from "./DraftForm";
 import { OmniPreviewGrid } from "./OmniPreviewGrid";
 import { FocalToolkit } from "./FocalToolkit";
@@ -36,7 +36,7 @@ CarouselProgressBar.displayName = "CarouselProgressBar";
 
 /** Isolated Carousel Studio root — hydrates Carousel state on demand and lazy-loads `exportEngine` on export. */
 export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode; onModeChange: (mode: PostMode) => void }) {
-    const [exportStatus, setExportStatus] = useState<string | null>(null);
+    const [exportStatus, setExportStatus] = useState<ExportProgressState | null>(null);
     const [isExporting, setIsExporting] = useState(false);
     const exportAbortRef = useRef<AbortController | null>(null);
     const { isMounted, currentStep, setCurrentStep, activeDraft, updateDraft, resetState, undo, redo, canUndo, canRedo } = useEditorialState();
@@ -69,13 +69,13 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
     const handleExportBatch = useCallback(async (draft: Draft) => {
         if (exportAbortRef.current) return;
         if (!draft.category.trim() || !draft.headline.trim() || !draft.image) {
-            setExportStatus("ERROR: Complete Slide 1 (category, headline, and hero photo) before exporting.");
+            setExportStatus({ status: "ERROR: Complete Slide 1 (category, headline, and hero photo) before exporting." });
             return;
         }
         const controller = new AbortController();
         exportAbortRef.current = controller;
         setIsExporting(true);
-        const onStatus = (msg: string | null) => { if (!controller.signal.aborted) setExportStatus(msg); };
+        const onStatus = (msg: ExportProgressState | null) => { if (!controller.signal.aborted) setExportStatus(msg); };
         try {
             const { runExportEngine } = await import("../utils/exportEngine");
             await runExportEngine(draft, onStatus, controller.signal);
@@ -107,7 +107,7 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
 
             <CarouselProgressBar totalSteps={totalSteps} safeStep={safeStep} inert={isModalOpen} onSelectStep={handleSelectStep} />
 
-            {exportStatus && <ExportOverlay status={exportStatus} onClose={handleCloseExport} onCancel={handleCloseExport} />}
+            {exportStatus && <ExportOverlay status={exportStatus.status} percent={exportStatus.percent} detail={exportStatus.detail} onClose={handleCloseExport} onCancel={handleCloseExport} />}
 
             <main className="sandbox-grid" inert={isModalOpen}>
                 <OmniPreviewGrid draft={activeDraft} currentStep={safeStep} />

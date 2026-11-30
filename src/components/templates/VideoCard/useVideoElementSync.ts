@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, type SyntheticEvent } from "react";
-import { VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getTimelineStructure, type PlaybackSyncProfile } from "@/types/news";
+import { VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, type PlaybackSyncProfile } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportEngine";
 import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
 import { clampMediaTarget, getNextCutMediaTarget, isStandbyReadyAt, preParkStandbyDeck } from "./dualDeckHelpers";
@@ -485,7 +485,7 @@ export const useVideoElementSync = ({
         }
 
         if (action === 'noop') return;
-        if (action === 'scrub' || action === 'pause-seek' || isExplicitSeek || wasScrubbing) currentTimeRef.current = currentTime;
+        if (action === 'scrub' || action === 'pause-seek' || action === 'start-play' || isExplicitSeek || wasScrubbing) currentTimeRef.current = currentTime;
 
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
 
@@ -632,9 +632,10 @@ export const useVideoElementSync = ({
     const handleEnded = useCallback((e?: SyntheticEvent<HTMLVideoElement>) => {
         const video = getActiveVideo();
         if (!video || (e && e.currentTarget !== video) || ctxRef.current.isOutro) return;
-        const { hasReHook, hookDur, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(ctxRef.current.draft.scenes || []);
         const t = currentTimeRef.current;
-        const rawTarget = t < hookDur ? hookOffset : (hasReHook && t < preStoryDur ? rehookOffset : storyOffset);
+        const spans = getSceneMediaSpans(ctxRef.current.draft.scenes || []);
+        const curSpan = spans.find((sp, idx) => t < sp.end || idx === spans.length - 1);
+        const rawTarget = curSpan ? curSpan.loopAnchorStart : 0;
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
         const target = vDur !== null && rawTarget >= vDur - 0.05 ? (rawTarget % vDur >= vDur - 0.05 ? 0 : rawTarget % vDur) : rawTarget;
         seekAndSync(video, target, ctxRef.current.isPlaying);

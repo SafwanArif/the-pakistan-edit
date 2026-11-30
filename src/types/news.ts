@@ -45,8 +45,8 @@ export type StarSequenceMode = "star-crescent" | "star-only" | "crescent-only";
 export type StarHoldFeel = "drift" | "still";
 
 export interface VideoFraming { zoom: number; posX: number; posY: number; }
-export interface SubtitleSegment { id: string; start: number; end: number; text: string; }
-export interface StarSpinCue { id: string; time: number; }
+export interface SubtitleSegment { id: string; start: number; end: number; text: string; speaker?: 1 | 2; }
+export interface StarSpinCue { id: string; time: number; direction?: "ltr" | "rtl"; }
 export interface VideoKeyframeState { time?: number; zoom: number; posX: number; posY?: number; }
 export interface VideoKeyframeBase { id: string; time: number; zoom: number; posX: number; posY?: number; }
 export type SmoothVideoKeyframe = VideoKeyframeBase & { easing?: "smooth"; pre?: never };
@@ -87,12 +87,12 @@ export interface VideoDraft {
     headingPresets?: Partial<Record<VideoAspectRatio, VideoHeadlinePreset>>;
     defaultFramingByRatio?: Partial<Record<VideoAspectRatio, VideoFraming>>;
     zoom?: number; posX?: number; posY?: number; volume?: number; isMuted?: boolean; normalizeAudio?: boolean;
-    enableOutro: boolean; outroDuration: number; outroCta?: string;
+    enableOutro: boolean; outroDuration: number; outroCta?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl";
     scenes: TimelineScene[]; keyframes?: VideoKeyframe[]; subtitles?: SubtitleSegment[];
     showSubtitles?: boolean; subtitlePosition?: "bottom" | "middle" | "high";
-    subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId;
-    enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean;
-    starCues?: StarSpinCue[]; starMorphDuration?: number; starHoldDuration?: number; starScale?: number;
+    subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleSpeakerColor?: boolean;
+    enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean; showProgressBar?: boolean;
+    starCues?: StarSpinCue[]; sheenCues?: StarSpinCue[]; sheenDirection?: "ltr" | "rtl"; starMorphDuration?: number; starHoldDuration?: number; starScale?: number;
     starSpinMode?: StarSpinMode; starSequence?: StarSequenceMode; starHoldFeel?: StarHoldFeel;
     enableAmbientBlur?: boolean;
 }
@@ -166,6 +166,12 @@ export const switchVideoAspectRatio = (draft: VideoDraft, nextRatio: VideoAspect
 
 export const getDefaultSubtitleFontSize = (aspectRatio?: VideoAspectRatio): number => (aspectRatio === "9:16" ? 48 : 42);
 
+/** Resolves a finite, positive subtitle CSS font size with aspect-ratio default fallback. */
+export const resolveSubtitleFontSize = (draft: Pick<VideoDraft, "aspectRatio" | "subtitleFontSize">): number => {
+    const raw = draft.subtitleFontSize;
+    return raw !== undefined && Number.isFinite(raw) && raw > 0 ? raw : getDefaultSubtitleFontSize(draft.aspectRatio);
+};
+
 /** Computes 4:5 vertical top offset in px from `posY` (`100` = top of canvas, `50` = vertical center, `0` = bottom). */
 export const getTopBoxOffsetY = (posY: number | undefined, canvasHeight: number, boxHeight: number): number => {
     const maxTop = Math.max(0, finiteOr(canvasHeight, 0) - finiteOr(boxHeight, 0));
@@ -180,15 +186,16 @@ export const SUBTITLE_BACKDROP_OPTIONS = {
 } as const satisfies Record<SubtitleBackdropId, { label: string }>;
 
 export const SUBTITLE_FONT_OPTIONS = {
-    "plus-jakarta": { label: "Plus Jakarta Sans", cssFamily: "var(--font-plus-jakarta), sans-serif", assName: "Plus Jakarta Sans" },
-    onest: { label: "Onest", cssFamily: "var(--font-onest), sans-serif", assName: "Onest" },
-    "dm-sans": { label: "DM Sans", cssFamily: "var(--font-dm-sans), sans-serif", assName: "DM Sans" },
-    geist: { label: "Geist", cssFamily: "var(--font-geist-sans), sans-serif", assName: "Geist" },
-} as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string }>;
+    "plus-jakarta": { label: "Plus Jakarta Sans", cssFamily: "var(--font-plus-jakarta), sans-serif", assName: "Plus Jakarta Sans", assScale: 1.26 },
+    onest: { label: "Onest", cssFamily: "var(--font-onest), sans-serif", assName: "Onest", assScale: 1.275 },
+    "dm-sans": { label: "DM Sans", cssFamily: "var(--font-dm-sans), sans-serif", assName: "DM Sans", assScale: 1.302 },
+    geist: { label: "Geist", cssFamily: "var(--font-geist-sans), sans-serif", assName: "Geist", assScale: 1.3 },
+} as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assScale: number }>;
 
 export * from "../utils/sceneTimeline";
 export * from "../utils/videoTimeline";
 export * from "../utils/subtitleTimeline";
+export * from "../utils/subtitleEditorial";
 export * from "../utils/starMorphMath";
 
 export const createDefaultDraft = (): Draft => ({

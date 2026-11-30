@@ -8,6 +8,7 @@ import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import { CONTAIN_ZOOM_OPTIONS, PAN_SNAP_OPTIONS, POS_Y_SNAP_OPTIONS, SnapCap } from "./FramingToolbarPrimitives";
 import { SubtitleEditorTray } from "./SubtitleEditorTray";
+import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
 import { MotionControlDeck } from "./MotionControlDeck";
 import { KeyframeEditorCapsule } from "./KeyframeEditorCapsule";
 
@@ -63,6 +64,7 @@ interface StudioFramingControlsProps {
     onJumpSubtitle: (dir: 'prev' | 'next') => void;
     onJumpStarCue: (dir: 'prev' | 'next') => void;
     onPreviewStar: () => void;
+    onPreviewSheen: () => void;
     activeSubtitleCount: number;
     onAddOrUpdateKeyframe: (kind: 'smooth' | 'snap') => void;
     onRemoveKeyframe: () => void;
@@ -72,6 +74,7 @@ interface StudioFramingControlsProps {
     onClearAllKeyframes: () => void;
     onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
     onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
+    transcribe: WhisperTranscribeController;
 }
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
@@ -79,8 +82,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     draft, sourceFps, sourceFrameIndex, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
-    onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
-    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange,
+    onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
+    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
     const latestRef = useRef({ activeToolTab, onCloseToolTab, onDefaultFramingChange });
@@ -379,7 +382,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
             {/* Nested Subtitles Drawer */}
             {isSubtitlesOpen && (
                 <div className="tpe-framing-subs-wrap">
-                    <SubtitleEditorTray draft={draft} onChange={onUpdateDraft} seekTo={seekTo} />
+                    <SubtitleEditorTray draft={draft} onChange={onUpdateDraft} seekTo={seekTo} transcribe={transcribe} />
                 </div>
             )}
 
@@ -394,6 +397,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                     onUpdateDraft={onUpdateDraft}
                     onSeekTo={seekTo}
                     onPreviewStar={onPreviewStar}
+                    onPreviewSheen={onPreviewSheen}
                     onJumpCue={onJumpStarCue}
                 />
             )}
@@ -442,7 +446,11 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     }
     if (next.activeToolTab === 'subtitles') {
         return prev.draft === next.draft
-            && prev.activeSubtitleCount === next.activeSubtitleCount;
+            && prev.activeSubtitleCount === next.activeSubtitleCount
+            && prev.transcribe.isTranscribing === next.transcribe.isTranscribing
+            && prev.transcribe.progress === next.transcribe.progress
+            && prev.transcribe.errorMsg === next.transcribe.errorMsg
+            && prev.transcribe.generation === next.transcribe.generation;
     }
     if (next.activeToolTab === 'motion') {
         return prev.draft === next.draft

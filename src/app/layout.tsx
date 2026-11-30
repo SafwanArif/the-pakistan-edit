@@ -36,10 +36,6 @@ export const metadata: Metadata = {
   metadataBase: resolveMetadataBase(),
   title: "TPE | Institutional Engine",
   description: "The Pakistan Edit Institutional Content Engine v2027",
-  icons: {
-    icon: [{ url: '/assets/logos/icon.svg', type: 'image/svg+xml' }],
-    apple: '/assets/logos/icon.svg',
-  },
   openGraph: {
     title: "The Pakistan Edit",
     description: "Institutional Content Engine v2027",

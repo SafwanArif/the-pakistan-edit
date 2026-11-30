@@ -8,12 +8,24 @@ import {
     getSceneBoundaries,
     getTimelineStructure,
     getTotalVideoDuration,
+    shouldShowSceneSubtitles,
     wrapMediaTime,
     type VideoDraft,
 } from "@/types/news";
 import { createLivePlaybackClock } from "../utils/livePlaybackClock";
 
 export type VideoPlaybackMode = "play-all" | "loop-angle";
+
+const resolveActiveSubtitleId = (
+    draft: VideoDraft,
+    timelineTime: number,
+    sceneState: ReturnType<typeof getActiveSceneAtTime>
+): string => {
+    if (sceneState.isOutro || !draft.subtitles?.length || !shouldShowSceneSubtitles(sceneState.scene, draft.showSubtitles !== false)) {
+        return "";
+    }
+    return findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, timelineTime, draft.videoDuration || 0))?.id ?? "";
+};
 
 interface UseVideoPlaybackClockOptions {
     videoDraft: VideoDraft;
@@ -53,11 +65,14 @@ export function useVideoPlaybackClock({
 
     useLayoutEffect(() => {
         sceneBoundsRef.current = getSceneBoundaries(videoDraft.scenes);
-        currentTimeRef.current = currentTime;
         isPlayingRef.current = isPlaying;
         playbackModeRef.current = playbackMode;
         totalDurationRef.current = totalDuration;
     });
+
+    useLayoutEffect(() => {
+        currentTimeRef.current = currentTime;
+    }, [currentTime]);
 
     const resetPlaybackState = useCallback(() => {
         isPlayingRef.current = false;
@@ -87,13 +102,15 @@ export function useVideoPlaybackClock({
 
         let animId = 0;
         let lastNow = performance.now();
-        let liveT = currentTimeRef.current;
-        let lastSceneIdx = getActiveSceneAtTime(videoDraftRef.current, liveT).sceneIndex;
+        const initTime = currentTimeRef.current;
+        const initScene = getActiveSceneAtTime(videoDraftRef.current, initTime);
+        let lastSceneIdx = initScene.sceneIndex;
+        let lastSubId = resolveActiveSubtitleId(videoDraftRef.current, initTime, initScene);
 
         const tick = (now: number) => {
             const dt = clamp((now - lastNow) / 1000, 0, 0.05);
             lastNow = now;
-            const prev = liveT;
+            const prev = currentTimeRef.current;
             const next = prev + dt;
             const curTotal = totalDurationRef.current;
             let resolved = next;
@@ -108,7 +125,8 @@ export function useVideoPlaybackClock({
                     resolved = active.start;
                     wrapped = true;
                 } else if (curTotal > 0 && next >= curTotal) {
-                    resolved = 0;
+                    const lastEnd = sceneBoundsRef.current[sceneBoundsRef.current.length - 1]?.end ?? 0;
+                    resolved = !active && lastEnd > 0 && prev >= lastEnd ? lastEnd : 0;
                     wrapped = true;
                 }
             } else if (curTotal > 0 && next >= curTotal) {
@@ -116,13 +134,19 @@ export function useVideoPlaybackClock({
                 wrapped = true;
             }
 
-            liveT = resolved;
             currentTimeRef.current = resolved;
             liveClock.emit(resolved);
 
-            const nextScene = getActiveSceneAtTime(videoDraftRef.current, resolved);
-            if (wrapped || nextScene.sceneIndex !== lastSceneIdx) {
+            const curDraft = videoDraftRef.current;
+            const nextScene = getActiveSceneAtTime(curDraft, resolved);
+            const nextSubId = resolveActiveSubtitleId(curDraft, resolved, nextScene);
+            if (wrapped || nextScene.sceneIndex !== lastSceneIdx || nextSubId !== lastSubId) {
                 lastSceneIdx = nextScene.sceneIndex;
+                lastSubId = nextSubId;
+                if (wrapped) {
+                    rVfcAnchorRef.current = { time: resolved, perfNow: performance.now() };
+                    setSeekNonce((n) => n + 1);
+                }
                 setCurrentTime(resolved);
             }
             animId = requestAnimationFrame(tick);
@@ -200,10 +224,7 @@ export function useVideoPlaybackClock({
 
         const curDraft = videoDraftRef.current;
         const sceneState = getActiveSceneAtTime(curDraft, safeTime);
-        const captionsOn = sceneState.scene?.showSubtitles ?? (curDraft.showSubtitles !== false);
-        const activeSubId = captionsOn && curDraft.subtitles?.length
-            ? (findSubtitleAtMediaTime(curDraft.subtitles, wrapMediaTime(curDraft, safeTime, curDraft.videoDuration || 0))?.id ?? "")
-            : "";
+        const activeSubId = resolveActiveSubtitleId(curDraft, safeTime, sceneState);
         const discreteKey = `${sceneState.sceneIndex}:${sceneState.isOutro ? 1 : 0}:${activeSubId}:${safeTime < 1.8 ? 1 : 0}`;
 
         if (isJump || discreteKey !== lastDiscreteKeyRef.current) {

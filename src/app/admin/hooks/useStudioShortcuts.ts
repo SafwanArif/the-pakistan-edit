@@ -60,7 +60,6 @@ export const useStudioShortcuts = (ctx: StudioShortcutContext) => {
         if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
 
         if (e.code === "Space") {
-            if (target?.closest('button, [role="button"], [role="slider"], [role="tab"]')) return;
             e.preventDefault();
             if (!e.repeat) ctx.togglePlay();
             return;

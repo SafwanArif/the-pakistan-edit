@@ -15,9 +15,13 @@ interface TimelineOutroCardProps {
     sceneCount: number;
     outroDuration?: number;
     outroCta?: string;
+    outroSheen?: boolean;
+    outroSheenDirection?: "ltr" | "rtl";
     outroStart: number;
     isOutroActive: boolean;
     onSeekOutro: (t: number) => void;
+    onToggleOutroSheen?: () => void;
+    onToggleOutroSheenDirection?: () => void;
     onRemoveOutro: () => void;
 }
 
@@ -52,9 +56,13 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
     sceneCount,
     outroDuration = 5,
     outroCta,
+    outroSheen = true,
+    outroSheenDirection = "ltr",
     outroStart,
     isOutroActive,
     onSeekOutro,
+    onToggleOutroSheen,
+    onToggleOutroSheenDirection,
     onRemoveOutro,
 }) => (
     <div
@@ -97,6 +105,35 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
             </div>
             {isOutroActive && <div className="tpe-outro-edit-hint">✎ EDITING IN TOP BAR</div>}
         </div>
+        {onToggleOutroSheen && (
+            <div className="tpe-flex-row tpe-outro-sheen-tile" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
+                <span className="tpe-outro-sheen-label">✦ OUTRO SHEEN</span>
+                <div className="tpe-flex-row tpe-outro-sheen-actions">
+                    {outroSheen && onToggleOutroSheenDirection && (
+                        <button
+                            type="button"
+                            aria-pressed={outroSheenDirection === "rtl"}
+                            onClick={onToggleOutroSheenDirection}
+                            className="tpe-mode-btn tpe-scene-pill-btn"
+                            data-active={outroSheenDirection === "rtl"}
+                            title="Flip Outro gold sheen sweep direction 180°"
+                        >
+                            {outroSheenDirection === "rtl" ? "R → L" : "L → R"}
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        aria-pressed={outroSheen}
+                        onClick={onToggleOutroSheen}
+                        className="tpe-mode-btn tpe-scene-pill-btn"
+                        data-active={outroSheen}
+                        title="Toggle Gold Sheen sweep after the Outro Star & Crescent animation"
+                    >
+                        {outroSheen ? "ON" : "OFF"}
+                    </button>
+                </div>
+            </div>
+        )}
     </div>
 ));
 TimelineOutroCard.displayName = "TimelineOutroCard";

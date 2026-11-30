@@ -37,6 +37,84 @@ export const getTimelineStructure = (scenes: TimelineScene[] = []) => {
 
 type TimelineStruct = ReturnType<typeof getTimelineStructure>;
 
+export interface SceneMediaSpan {
+    idx: number;
+    start: number;
+    end: number;
+    duration: number;
+    mediaStart: number;
+    hasExplicitOffset: boolean;
+    /** Loop anchor media timestamp for this scene (nearest explicit offset <= idx down to Story, else Story offset). */
+    loopAnchorStart: number;
+    /** Timeline start of that loop anchor scene. */
+    loopAnchorTimelineStart: number;
+}
+
+/** Single-source timeline-to-media span resolver supporting Hook, Re-Hook, Story, and any custom-offset Angle cuts. */
+export const getSceneMediaSpans = (scenes: TimelineScene[] = []): SceneMediaSpan[] => {
+    if (!scenes.length) return [];
+    const { hasReHook, storyIdx, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
+    const hasPreStoryCut = hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook;
+    const spans: SceneMediaSpan[] = [];
+    let elapsed = 0;
+    let prevMediaEnd = 0;
+    let activeLoopAnchor = hasPreStoryCut ? storyOffset : 0;
+    let activeLoopTimelineStart = hasPreStoryCut ? preStoryDur : 0;
+
+    for (let i = 0; i < scenes.length; i++) {
+        const sc = scenes[i]!;
+        const duration = safeNonNeg(sc.duration);
+        const start = elapsed;
+        const end = start + duration;
+        elapsed = end;
+
+        const hasExplicitOffset = typeof sc.clipStartOffset === "number" && Number.isFinite(sc.clipStartOffset) && sc.clipStartOffset >= 0;
+        let mediaStart: number;
+        if (i === 0) {
+            mediaStart = hookOffset;
+        } else if (hasReHook && i === 1) {
+            mediaStart = rehookOffset;
+        } else if (storyIdx >= 0 && i === storyIdx) {
+            mediaStart = hasPreStoryCut ? storyOffset : prevMediaEnd;
+            if (hasPreStoryCut) {
+                activeLoopAnchor = storyOffset;
+                activeLoopTimelineStart = start;
+            }
+        } else if (hasExplicitOffset) {
+            mediaStart = sc.clipStartOffset!;
+            activeLoopAnchor = mediaStart;
+            activeLoopTimelineStart = start;
+        } else {
+            mediaStart = prevMediaEnd;
+        }
+
+        const isPreStory = storyIdx >= 0 ? i < storyIdx : (i === 0 || (hasReHook && i === 1));
+        spans.push({
+            idx: i,
+            start,
+            end,
+            duration,
+            mediaStart,
+            hasExplicitOffset,
+            loopAnchorStart: isPreStory ? mediaStart : activeLoopAnchor,
+            loopAnchorTimelineStart: isPreStory ? start : activeLoopTimelineStart,
+        });
+        prevMediaEnd = mediaStart + duration;
+    }
+    return spans;
+};
+
+/** Returns true if any scene after Story has an explicit custom `clipStartOffset` jump cut. */
+export const hasCustomAngleOffsets = (scenes: TimelineScene[] = []): boolean => {
+    const { storyIdx } = getTimelineStructure(scenes);
+    const minIdx = storyIdx >= 0 ? storyIdx + 1 : scenes.length;
+    for (let i = minIdx; i < scenes.length; i++) {
+        const off = scenes[i]?.clipStartOffset;
+        if (typeof off === "number" && Number.isFinite(off) && off >= 0) return true;
+    }
+    return false;
+};
+
 /** Returns true when `scene` is a Re-Hook anchored to share 01. The Hook's headline/subheading. */
 export const isSharedReHookScene = (scenes: TimelineScene[] | undefined, idx: number): boolean => {
     const s = scenes?.[idx];
@@ -268,4 +346,163 @@ export const getSceneBoundaries = (scenes: TimelineScene[] = []): SceneBoundary[
         elapsed = end;
         return { id: s.id, idx, start, end, mediaType: s.mediaType || "video", mediaUrl: s.mediaUrl };
     });
+};
+
+export interface BodyMediaSlice {
+    timelineStart: number;
+    timelineEnd: number;
+    mediaStart: number;
+    mediaEnd: number;
+}
+
+export interface MappedHookSpan {
+    timelineStart: number;
+    visibleDuration: number;
+    inRange: boolean;
+}
+
+const areSlicesContiguous = (prev: BodyMediaSlice, next: BodyMediaSlice): boolean =>
+    Math.abs(next.timelineStart - prev.timelineEnd) <= 0.05 && Math.abs(next.mediaStart - prev.mediaEnd) <= 0.05;
+
+/** Builds master-video timeline-to-media slices for body scenes (`03. STORY`, `04. ANGLE`, ...), excluding Hook & Re-Hook. */
+export const getBodyMediaSlices = (scenes: TimelineScene[] = [], clipDuration = 0): BodyMediaSlice[] => {
+    const { storyIdx, preStoryDur } = getTimelineStructure(scenes);
+    if (storyIdx < 0) return [];
+    const spans = getSceneMediaSpans(scenes);
+    const masterDur = safeNonNeg(clipDuration);
+    const slices: BodyMediaSlice[] = [];
+
+    for (let i = storyIdx; i < scenes.length; i++) {
+        const sc = scenes[i]!;
+        const sp = spans[i];
+        if (!sp || sp.duration <= 0 || sc.mediaUrl || (sc.mediaType || "video") !== "video") continue;
+        if (masterDur <= 0) {
+            slices.push({
+                timelineStart: sp.start,
+                timelineEnd: sp.end,
+                mediaStart: sp.mediaStart,
+                mediaEnd: sp.mediaStart + sp.duration,
+            });
+            continue;
+        }
+        const loopStart = sp.start >= preStoryDur && sp.loopAnchorStart > 0 && sp.loopAnchorStart < masterDur - 0.5
+            ? sp.loopAnchorStart
+            : 0;
+        let curMedia = loopStart > 0
+            ? loopStart + (Math.max(0, sp.mediaStart - loopStart) % Math.max(0.5, masterDur - loopStart))
+            : Math.max(0, sp.mediaStart) % masterDur;
+        let cursorT = sp.start;
+        let remaining = sp.duration;
+        let guard = 0;
+        while (remaining > 0.0005 && ++guard <= 256) {
+            const take = Math.min(remaining, Math.max(0.001, masterDur - curMedia));
+            slices.push({
+                timelineStart: cursorT,
+                timelineEnd: cursorT + take,
+                mediaStart: curMedia,
+                mediaEnd: curMedia + take,
+            });
+            cursorT += take;
+            remaining -= take;
+            curMedia = loopStart;
+        }
+    }
+    return slices;
+};
+
+/** Maps a Hook/Re-Hook source offset onto body timeline coordinates; parks non-destructively at nearest edge if outside trimmed body. */
+export const mapSourceOffsetToBodyTimeline = (
+    slices: readonly BodyMediaSlice[],
+    sourceOffset: number,
+    spanDuration: number
+): MappedHookSpan | null => {
+    if (!slices.length) return null;
+    const safeOffset = safeNonNeg(sourceOffset);
+    const safeSpan = safeNonNeg(spanDuration);
+
+    let matchIdx = -1;
+    for (let i = 0; i < slices.length; i++) {
+        const sl = slices[i]!;
+        if (safeOffset >= sl.mediaStart - 0.001 && safeOffset < sl.mediaEnd - 0.001) {
+            matchIdx = i;
+            break;
+        }
+    }
+    if (matchIdx < 0) {
+        for (let i = 0; i < slices.length; i++) {
+            const sl = slices[i]!;
+            if (safeOffset >= sl.mediaStart - 0.001 && safeOffset <= sl.mediaEnd + 0.001) {
+                matchIdx = i;
+                break;
+            }
+        }
+    }
+
+    if (matchIdx >= 0) {
+        const sl = slices[matchIdx]!;
+        const clampedMedia = clamp(safeOffset, sl.mediaStart, sl.mediaEnd);
+        const timelineStart = sl.timelineStart + (clampedMedia - sl.mediaStart);
+        let visibleDuration = Math.min(safeSpan, Math.max(0, sl.mediaEnd - clampedMedia));
+        let prev = sl;
+        for (let i = matchIdx + 1; i < slices.length && visibleDuration < safeSpan - 0.0005; i++) {
+            const next = slices[i]!;
+            if (!areSlicesContiguous(prev, next)) break;
+            visibleDuration += Math.min(safeSpan - visibleDuration, next.mediaEnd - next.mediaStart);
+            prev = next;
+        }
+        return { timelineStart, visibleDuration, inRange: true };
+    }
+
+    let bestDist = Infinity;
+    let bestTimeline = slices[0]!.timelineStart;
+    for (let i = 0; i < slices.length; i++) {
+        const sl = slices[i]!;
+        const dStart = Math.abs(safeOffset - sl.mediaStart);
+        if (dStart < bestDist) {
+            bestDist = dStart;
+            bestTimeline = sl.timelineStart;
+        }
+        const dEnd = Math.abs(safeOffset - sl.mediaEnd);
+        if (dEnd < bestDist) {
+            bestDist = dEnd;
+            bestTimeline = sl.timelineEnd;
+        }
+    }
+    return { timelineStart: bestTimeline, visibleDuration: 0, inRange: false };
+};
+
+/** Maps a master-timeline drag coordinate onto the live source-media offset playing at that body position. */
+export const mapBodyTimelineToSourceOffset = (
+    slices: readonly BodyMediaSlice[],
+    timelineTime: number,
+    maxOffset: number,
+    spanDuration = 0
+): number | null => {
+    if (!slices.length) return null;
+    const safeMax = safeNonNeg(maxOffset);
+    const safeSpan = safeNonNeg(spanDuration);
+    const first = slices[0]!;
+    const last = slices[slices.length - 1]!;
+
+    let tailStartIdx = slices.length - 1;
+    while (tailStartIdx > 0 && areSlicesContiguous(slices[tailStartIdx - 1]!, slices[tailStartIdx]!)) {
+        tailStartIdx--;
+    }
+    const maxDragTimeline = Math.max(slices[tailStartIdx]!.timelineStart, last.timelineEnd - safeSpan);
+    const clampedT = clamp(finiteOr(timelineTime, first.timelineStart), first.timelineStart, maxDragTimeline);
+
+    let rawMedia = first.mediaStart;
+    for (let i = 0; i < slices.length; i++) {
+        const sl = slices[i]!;
+        if (clampedT >= sl.timelineStart && clampedT <= sl.timelineEnd) {
+            rawMedia = sl.mediaStart + (clampedT - sl.timelineStart);
+            break;
+        }
+        const next = slices[i + 1];
+        if (next && clampedT > sl.timelineEnd && clampedT < next.timelineStart) {
+            rawMedia = clampedT - sl.timelineEnd <= next.timelineStart - clampedT ? sl.mediaEnd : next.mediaStart;
+            break;
+        }
+    }
+    return clamp(Math.round(rawMedia * 10) / 10, 0, safeMax);
 };

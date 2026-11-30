@@ -1,14 +1,15 @@
-import { VideoDraft, getTimelineStructure } from "@/types/news";
+import { VideoDraft, getSceneMediaSpans, getTimelineStructure, hasCustomAngleOffsets } from "@/types/news";
 import { safeSetMediaTime } from "./mediaAsyncHelpers";
 
 /**
- * Enables the pre-parked standby deck on desktop for non-contiguous Hook/Re-Hook/Story cuts while keeping
+ * Enables the pre-parked standby deck on desktop for non-contiguous Hook/Re-Hook/Story/Angle cuts while keeping
  * mobile/touch devices on a single warm `<video>` decoder so the mobile OS audio sink avoids cold-unmute swap delay.
  */
 export const shouldUseStandbyDeck = (draft: VideoDraft, isCompactOrTouch: boolean): boolean => {
     if (isCompactOrTouch) return false;
-    const { hasReHook, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(draft.scenes || []);
-    return hasReHook || hookOffset > 0 || rehookOffset > 0 || storyOffset > 0;
+    const scenes = draft.scenes || [];
+    const { hasReHook, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
+    return hasReHook || hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasCustomAngleOffsets(scenes);
 };
 
 /** Safely clamps/wraps a source-media seek timestamp inside `[0, duration - 0.01]`. */
@@ -25,10 +26,23 @@ export const getNextCutMediaTarget = (
     isLoopAngle: boolean
 ): number => {
     const safeActiveTime = Number.isFinite(activeTime) ? Math.max(0, activeTime) : 0;
-    const { hasReHook, hookDur, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(draft.scenes || []);
-    if (safeActiveTime < hookDur) return isLoopAngle ? hookOffset : (hasReHook ? rehookOffset : storyOffset);
-    if (hasReHook && safeActiveTime < preStoryDur) return isLoopAngle ? rehookOffset : storyOffset;
-    return hookOffset;
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    if (!spans.length) return 0;
+
+    let curIdx = spans.length - 1;
+    for (let i = 0; i < spans.length; i++) {
+        if (safeActiveTime < spans[i]!.end) { curIdx = i; break; }
+    }
+    if (isLoopAngle) return spans[curIdx]!.mediaStart;
+
+    for (let i = curIdx; i < spans.length - 1; i++) {
+        const cur = spans[i]!;
+        const next = spans[i + 1]!;
+        if (Math.abs(next.mediaStart - (cur.mediaStart + cur.duration)) > 0.05) {
+            return next.mediaStart;
+        }
+    }
+    return spans[0]!.mediaStart;
 };
 
 /** Pre-parks a paused, muted standby `<video>` at `targetMediaTime` so the upcoming cut swaps with 0ms seek latency. */

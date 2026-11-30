@@ -2,7 +2,7 @@
 
 import React from "react";
 import { DEFAULT_OUTRO_CTA } from "@/types/news";
-import { TPEVectorLogo, type LogoMotionConfig } from "../TPEVectorLogo";
+import { TPEVectorLogo, type LogoExportMask, type LogoMotionConfig } from "../TPEVectorLogo";
 import { HighlightedText } from "../NewsCard/HighlightedText";
 
 interface VideoOutroCardProps {
@@ -10,10 +10,11 @@ interface VideoOutroCardProps {
     is916: boolean;
     enableMotion?: boolean;
     motionConfig?: LogoMotionConfig;
+    exportMask?: LogoExportMask;
 }
 
 const OUTRO_CONTAINER_STYLE: React.CSSProperties = {
-    background: 'radial-gradient(circle at center, #141414 0%, #050505 100%)',
+    background: '#000000',
     zIndex: 25,
     alignItems: 'center',
     justifyContent: 'center',
@@ -46,28 +47,17 @@ const HANDLE_STYLE: React.CSSProperties = {
     textTransform: 'uppercase',
 };
 
-const BADGE_STYLE: React.CSSProperties = {
-    position: 'absolute',
-    bottom: '80px',
-    fontSize: '14px',
-    fontWeight: 600,
-    letterSpacing: '0.15em',
-    color: 'oklch(from var(--ui-text) l c h / 0.3)',
-    textTransform: 'uppercase',
-};
-
 /** Branded 5-second outro end-card rendered at the end of a video timeline. */
-export const VideoOutroCard: React.FC<VideoOutroCardProps> = React.memo(({ outroCta, is916, enableMotion = true, motionConfig }) => (
+export const VideoOutroCard: React.FC<VideoOutroCardProps> = React.memo(({ outroCta, is916, enableMotion = true, motionConfig, exportMask }) => (
     <div className={`tpe-full-absolute tpe-flex-col${enableMotion ? ' tpe-kinetic-in' : ''}`} style={OUTRO_CONTAINER_STYLE}>
         <div translate="no" style={LOGO_WRAP_STYLE}>
-            <TPEVectorLogo scale={2.5} showWordmark={true} animateWordmark={enableMotion} motionConfig={motionConfig} />
+            <TPEVectorLogo scale={2.5} showWordmark={true} animateWordmark={enableMotion} motionConfig={motionConfig} exportMask={exportMask} />
         </div>
         <div aria-hidden="true" style={DIVIDER_STYLE} />
         <div dir="auto" style={is916 ? CTA_STYLE_916 : CTA_STYLE_STD}>
             <HighlightedText text={outroCta || DEFAULT_OUTRO_CTA} />
         </div>
         <div translate="no" style={HANDLE_STYLE}>@THEPAKISTANEDIT</div>
-        <div translate="no" style={BADGE_STYLE}>INSTITUTIONAL CONTENT ENGINE // VERIFIED</div>
     </div>
 ));
 

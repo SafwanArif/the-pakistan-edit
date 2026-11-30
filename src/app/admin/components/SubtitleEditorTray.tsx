@@ -1,216 +1,145 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SubtitleSegment, SubtitleFontId, SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, VideoDraft, clamp, formatTimecode, downloadSrtFile, timelineTimeToMediaTime, wrapMediaTime, getDefaultSubtitleFontSize, getMediaSubtitleTimelineTime, getTimelineStructure } from "@/types/news";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { SubtitleSegment, SubtitleFontId, SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, VideoDraft, clamp, downloadSrtFile, resolveSubtitleFontSize, getMediaSubtitleTimelineTime, joinConsecutiveCues, splitCueToDualSpeaker, createAdjacentSubtitle, mergeDualSpeakerCues, scanSubtitleFillers, round2, type FillerSuggestion } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { ScrubPillSlider } from "./ScrubPillSlider";
-import { consumeNdjsonStream } from "../utils/ndjsonStream";
+import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
+import { SubtitleRowList, type SubtitleDeletedNotice } from "./SubtitleRowList";
+import { SubtitleCleanupCard } from "./SubtitleCleanupCard";
+
+type SubtitleSubPanel = 'style' | 'lines' | 'cleanup' | null;
+
+interface SubtitleUndoEntry {
+    subtitles: SubtitleSegment[];
+    skippedIds: string[];
+    reviewIdx: number;
+}
+
+interface TraySessionCache {
+    undoStack: SubtitleUndoEntry[];
+    rowSplitHistory: Record<string, SubtitleSegment[][]>;
+    deletedNotice: SubtitleDeletedNotice | null;
+}
+
+const MAX_SESSION_CACHE_ENTRIES = 5;
+
+/** Bounded LRU in-memory session cache keyed by videoUrl so closing & reopening Subtitles preserves inline undo state. */
+const traySessionCache = new Map<string, TraySessionCache>();
+
+const readSessionCache = (videoUrl: string): TraySessionCache =>
+    traySessionCache.get(videoUrl) ?? { undoStack: [], rowSplitHistory: {}, deletedNotice: null };
+
+const writeSessionCache = (videoUrl: string, entry: TraySessionCache): void => {
+    traySessionCache.delete(videoUrl);
+    traySessionCache.set(videoUrl, entry);
+    while (traySessionCache.size > MAX_SESSION_CACHE_ENTRIES) {
+        const oldestKey = traySessionCache.keys().next().value;
+        if (oldestKey !== undefined) traySessionCache.delete(oldestKey);
+        else break;
+    }
+};
+
+/** Clears cached subtitle undo/split state for a clip (called when a fresh Whisper run completes). */
+export const clearSubtitleTraySessionCache = (videoUrl?: string): void => {
+    if (videoUrl) traySessionCache.delete(videoUrl);
+    else traySessionCache.clear();
+};
 
 const POSITION_OPTIONS = [['bottom', 'LOW'], ['middle', 'MID'], ['high', 'HIGH']] as const;
 const SUBTITLE_FONT_ENTRIES = Object.entries(SUBTITLE_FONT_OPTIONS) as [SubtitleFontId, { label: string }][];
 const SUBTITLE_BACKDROP_ENTRIES = Object.entries(SUBTITLE_BACKDROP_OPTIONS) as [SubtitleBackdropId, { label: string }][];
 
-/** O(N) interval-overlap resolver returning subtitles whose media window intersects `[startSec, endSec)`. */
-export const getSceneSubtitles = (draft: VideoDraft, startSec: number, endSec: number): SubtitleSegment[] => {
-    const subs = draft.subtitles || [];
-    if (!subs.length || endSec <= startSec) return [];
-    const dur = endSec - startSec;
-    const clipDur = draft.videoDuration || 0;
-    const intervals: [number, number][] = [];
-
-    if (clipDur > 0) {
-        const mStart = wrapMediaTime(draft, startSec, clipDur);
-        const { preStoryDur, storyOffset } = getTimelineStructure(draft.scenes || []);
-        const loopStart = startSec >= preStoryDur && storyOffset > 0 && storyOffset < clipDur - 0.5 ? storyOffset : 0;
-        const loopSpan = Math.max(0.5, clipDur - loopStart);
-        if (dur >= loopSpan) {
-            intervals.push([loopStart, clipDur]);
-        } else if (mStart + dur <= clipDur) {
-            intervals.push([mStart, mStart + dur]);
-        } else {
-            intervals.push([mStart, clipDur]);
-            intervals.push([loopStart, loopStart + (mStart + dur - clipDur)]);
-        }
-    } else {
-        const mStart = timelineTimeToMediaTime(draft, startSec);
-        intervals.push([mStart, mStart + dur]);
-    }
-
-    return subs.filter((seg) => intervals.some(([a, b]) => seg.end > a && seg.start < b));
-};
-
-interface SubtitleRowListProps {
-    segments: SubtitleSegment[];
-    onUpdateText: (id: string, text: string) => void;
-    onRemoveSeg: (id: string) => void;
-    onSeekMedia: (mediaStart: number) => void;
-}
-
-export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
-    segments, onUpdateText, onRemoveSeg, onSeekMedia,
-}) => (
-    <div onClick={stopEventPropagation} className="tpe-sub-list">
-        {segments.map((seg) => (
-            <div key={seg.id} className="tpe-flex-row tpe-subtitle-row tpe-sub-row">
-                <button
-                    type="button"
-                    onClick={() => onSeekMedia(seg.start)}
-                    className="tpe-tabular-nums tpe-sub-time-btn"
-                    title={`Jump to ${formatTimecode(seg.start)}`}
-                >
-                    {formatTimecode(seg.start)}
-                </button>
-                <input
-                    type="text"
-                    dir="auto"
-                    enterKeyHint="done"
-                    autoCapitalize="sentences"
-                    spellCheck={true}
-                    aria-label={`Subtitle text at ${formatTimecode(seg.start)}`}
-                    value={seg.text}
-                    onChange={(e) => onUpdateText(seg.id, e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                    className="tpe-sub-text-input"
-                />
-                <button
-                    type="button"
-                    aria-label="Delete subtitle line"
-                    onClick={() => onRemoveSeg(seg.id)}
-                    className="tpe-asset-btn tpe-asset-btn-danger tpe-sub-del-btn"
-                    title="Delete subtitle line"
-                >
-                    ×
-                </button>
-            </div>
-        ))}
-    </div>
-));
-SubtitleRowList.displayName = "SubtitleRowList";
-
 interface SubtitleEditorTrayProps {
     draft: VideoDraft;
     onChange: (d: VideoDraft) => void;
     seekTo: (time: number) => void;
+    transcribe: WhisperTranscribeController;
 }
 
 /** Inline speech-to-text subtitle generator and live per-line editor. */
 export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(({
-    draft, onChange, seekTo,
+    draft, onChange, seekTo, transcribe,
 }) => {
-    const [isTranscribing, setIsTranscribing] = useState(false);
-    const [transcribeProgress, setTranscribeProgress] = useState<{ stage: string; percent: number } | null>(null);
-    const [elapsedSec, setElapsedSec] = useState(0);
-    const [errorMsg, setErrorMsg] = useState<string | null>(null);
-    const subtitles = draft.subtitles || [];
+    const [activeSubPanel, setActiveSubPanel] = useState<SubtitleSubPanel>(null);
+    const [reviewIdx, setReviewIdx] = useState(0);
+    const [skippedIds, setSkippedIds] = useState<string[]>([]);
+    const [undoStack, setUndoStack] = useState<SubtitleUndoEntry[]>(() => readSessionCache(draft.videoUrl).undoStack);
+    const [rowSplitHistory, setRowSplitHistory] = useState<Record<string, SubtitleSegment[][]>>(() => readSessionCache(draft.videoUrl).rowSplitHistory);
+    const [deletedNotice, setDeletedNotice] = useState<SubtitleDeletedNotice | null>(() => readSessionCache(draft.videoUrl).deletedNotice);
+    const [cleanupEdit, setCleanupEdit] = useState<{ segmentId: string; text: string } | null>(null);
+    const [focusRowId, setFocusRowId] = useState<string | null>(null);
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState("");
+    const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+    const [searchScrollNonce, setSearchScrollNonce] = useState(0);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const subtitles = useMemo(() => draft.subtitles ?? [], [draft.subtitles]);
+    const alteredRowIds = useMemo(() => new Set(Object.keys(rowSplitHistory)), [rowSplitHistory]);
     const showSubtitles = draft.showSubtitles !== false;
+    const speakerColorOn = draft.subtitleSpeakerColor !== false;
 
-    const transcribeAbortRef = useRef<AbortController | null>(null);
-    const latestRef = useRef({ draft, onChange, seekTo });
+    const allFillerSuggestions = useMemo(() => scanSubtitleFillers(subtitles), [subtitles]);
+    const pendingSuggestions = useMemo(
+        () => allFillerSuggestions.filter((s) => !skippedIds.includes(s.segmentId)),
+        [allFillerSuggestions, skippedIds]
+    );
+    const effectiveSubPanel: SubtitleSubPanel = activeSubPanel === 'cleanup' && pendingSuggestions.length === 0 ? null : activeSubPanel;
+    const isReviewingFillers = effectiveSubPanel === 'cleanup';
+    const clampedReviewIdx = pendingSuggestions.length > 0 ? Math.min(reviewIdx, pendingSuggestions.length - 1) : 0;
+    const activeSuggestion = isReviewingFillers && pendingSuggestions.length > 0
+        ? pendingSuggestions[clampedReviewIdx]
+        : undefined;
+
+    const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase();
+    const searchMatches = useMemo(() => {
+        if (!normalizedSearchQuery) return [];
+        return subtitles.filter((seg) => seg.text.toLocaleLowerCase().includes(normalizedSearchQuery));
+    }, [subtitles, normalizedSearchQuery]);
+    const searchMatchIds = useMemo(() => new Set(searchMatches.map((m) => m.id)), [searchMatches]);
+    const clampedSearchIdx = searchMatches.length > 0 ? Math.min(searchMatchIdx, searchMatches.length - 1) : 0;
+    const activeSearchMatch = searchOpen && effectiveSubPanel === 'lines' && searchMatches.length > 0
+        ? searchMatches[clampedSearchIdx]
+        : undefined;
+
+    const [sessionKey, setSessionKey] = useState(`${draft.videoUrl}::${transcribe.generation}`);
+    const [trackedCleanupSubs, setTrackedCleanupSubs] = useState<SubtitleSegment[] | undefined>(draft.subtitles);
+    const nextSessionKey = `${draft.videoUrl}::${transcribe.generation}`;
+    if (sessionKey !== nextSessionKey) {
+        const isVideoSwitch = !sessionKey.startsWith(`${draft.videoUrl}::`);
+        const cached = isVideoSwitch ? readSessionCache(draft.videoUrl) : { undoStack: [], rowSplitHistory: {}, deletedNotice: null };
+        setSessionKey(nextSessionKey);
+        setTrackedCleanupSubs(draft.subtitles);
+        setUndoStack(cached.undoStack);
+        setRowSplitHistory(cached.rowSplitHistory);
+        setDeletedNotice(cached.deletedNotice);
+        setSkippedIds([]);
+        setReviewIdx(0);
+        setCleanupEdit(null);
+        setSearchOpen(false);
+        setSearchQuery("");
+        setSearchMatchIdx(0);
+    } else if (draft.subtitles !== trackedCleanupSubs) {
+        setTrackedCleanupSubs(draft.subtitles);
+        if (undoStack.length > 0) setUndoStack([]);
+        const liveIds = new Set((draft.subtitles || []).map((s) => s.id));
+        const histKeys = Object.keys(rowSplitHistory);
+        if (histKeys.some((k) => !liveIds.has(k) && k !== deletedNotice?.segment.id)) {
+            const pruned: Record<string, SubtitleSegment[][]> = {};
+            for (const k of histKeys) if (liveIds.has(k) || k === deletedNotice?.segment.id) pruned[k] = rowSplitHistory[k]!;
+            setRowSplitHistory(pruned);
+        }
+    }
+
+    const latestRef = useRef({ draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice });
     useLayoutEffect(() => {
-        latestRef.current = { draft, onChange, seekTo };
+        latestRef.current = { draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice };
     });
 
-    useEffect(() => () => {
-        transcribeAbortRef.current?.abort();
-    }, []);
-
     useEffect(() => {
-        if (!transcribeAbortRef.current) return;
-        transcribeAbortRef.current.abort();
-        transcribeAbortRef.current = null;
-    }, [draft.videoUrl]);
-
-    useEffect(() => {
-        if (!isTranscribing) return;
-        const startedAt = Date.now();
-        const timer = setInterval(() => {
-            setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-        }, 500);
-        return () => clearInterval(timer);
-    }, [isTranscribing]);
-
-    const handleCancelTranscribe = () => {
-        transcribeAbortRef.current?.abort();
-        transcribeAbortRef.current = null;
-        setIsTranscribing(false);
-        setTranscribeProgress(null);
-        setElapsedSec(0);
-    };
-
-    const handleTranscribe = async () => {
-        const requestedVideoUrl = draft.videoUrl;
-        if (!requestedVideoUrl || isTranscribing) return;
-        transcribeAbortRef.current?.abort();
-        const controller = new AbortController();
-        transcribeAbortRef.current = controller;
-        setElapsedSec(0);
-        setIsTranscribing(true);
-        setTranscribeProgress({ stage: "STARTING WHISPER ENGINE...", percent: 2 });
-        setErrorMsg(null);
-        try {
-            const res = await fetch("/api/video/transcribe", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Accept": "application/x-ndjson",
-                },
-                body: JSON.stringify({ videoUrl: requestedVideoUrl }),
-                signal: controller.signal,
-            });
-            const contentType = res.headers.get("content-type") || "";
-            if (!res.ok) {
-                const errData = await res.json().catch(() => ({})) as { error?: string };
-                throw new Error(errData.error || `Transcription failed (${res.status})`);
-            }
-
-            let resolvedSegments: SubtitleSegment[] = [];
-            if (contentType.includes("application/x-ndjson") && res.body) {
-                let finalSegments: SubtitleSegment[] | null = null;
-                await consumeNdjsonStream<{ stage?: string; percent?: number; segments?: SubtitleSegment[]; error?: string }>(
-                    res,
-                    (evt) => {
-                        if (controller.signal.aborted) return;
-                        if (evt.error) throw new Error(evt.error);
-                        if (evt.stage) {
-                            setTranscribeProgress((prev) => ({
-                                stage: evt.stage!,
-                                percent: typeof evt.percent === "number" ? evt.percent : (prev?.percent ?? 0),
-                            }));
-                        }
-                        if (evt.segments) finalSegments = evt.segments;
-                    },
-                    controller.signal
-                );
-                if (controller.signal.aborted) return;
-                if (finalSegments === null) throw new Error("Transcription ended without subtitle output.");
-                resolvedSegments = finalSegments;
-            } else {
-                const data = await res.json() as { segments?: SubtitleSegment[]; error?: string };
-                if (controller.signal.aborted) return;
-                if (data.error) throw new Error(data.error);
-                resolvedSegments = data.segments || [];
-            }
-
-            const { draft: latestDraft, onChange: commit } = latestRef.current;
-            if (controller.signal.aborted || latestDraft.videoUrl !== requestedVideoUrl) return;
-            commit({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true });
-            if (resolvedSegments.length === 0) {
-                setErrorMsg("No speech detected in audio track.");
-            }
-        } catch (err) {
-            if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
-            setErrorMsg(err instanceof Error ? err.message : "Transcription failed");
-        } finally {
-            if (transcribeAbortRef.current === controller) {
-                transcribeAbortRef.current = null;
-                if (!controller.signal.aborted) {
-                    setIsTranscribing(false);
-                    setTranscribeProgress(null);
-                    setElapsedSec(0);
-                }
-            }
-        }
-    };
+        if (!draft.videoUrl) return;
+        writeSessionCache(draft.videoUrl, { undoStack, rowSplitHistory, deletedNotice });
+    }, [draft.videoUrl, undoStack, rowSplitHistory, deletedNotice]);
 
     const seekToMediaTime = useCallback((mediaStart: number) => {
         const { draft: latestDraft, seekTo: seek } = latestRef.current;
@@ -223,41 +152,340 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         commit({ ...latestDraft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, text } : s)) });
     }, []);
 
+    const handleUpdateTiming = useCallback((id: string, field: 'start' | 'end', nextSec: number) => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        const maxDur = latestDraft.videoDuration && latestDraft.videoDuration > 0 ? latestDraft.videoDuration : undefined;
+        let changed = false;
+        const updated = allSubs.map((s) => {
+            if (s.id !== id) return s;
+            if (field === 'start') {
+                const startCap = maxDur ? Math.max(0, maxDur - 0.1) : undefined;
+                const start = round2(startCap !== undefined ? clamp(nextSec, 0, startCap) : Math.max(0, nextSec));
+                const rawEnd = Math.max(start + 0.1, s.end);
+                const end = round2(maxDur ? Math.min(maxDur, rawEnd) : rawEnd);
+                if (start === s.start && end === s.end) return s;
+                changed = true;
+                return { ...s, start, end };
+            }
+            const safeEnd = maxDur ? clamp(nextSec, 0, maxDur) : Math.max(0, nextSec);
+            const end = round2(Math.max(s.start + 0.1, safeEnd));
+            if (end === s.end) return s;
+            changed = true;
+            return { ...s, end };
+        });
+        if (!changed) return;
+        commit({ ...latestDraft, subtitles: updated.toSorted((a, b) => a.start - b.start) });
+    }, []);
+
+    const handleInsertAdjacent = useCallback((id: string, position: 'above' | 'below') => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        const idx = allSubs.findIndex((s) => s.id === id);
+        if (idx < 0) return;
+        const inserted = createAdjacentSubtitle(allSubs, idx, position, latestDraft.videoDuration);
+        const insertAt = position === 'above' ? idx : idx + 1;
+        setFocusRowId(inserted.id);
+        const nextSubs = [...allSubs.slice(0, insertAt), inserted, ...allSubs.slice(insertAt)]
+            .toSorted((a, b) => a.start - b.start);
+        commit({ ...latestDraft, subtitles: nextSubs });
+    }, []);
+
+    const handleSplitDual = useCallback((id: string) => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        const idx = allSubs.findIndex((s) => s.id === id);
+        if (idx < 0) return;
+        const original = allSubs[idx]!;
+        setRowSplitHistory((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), [original]] }));
+        const split = splitCueToDualSpeaker(original);
+        setFocusRowId(id);
+        commit({ ...latestDraft, subtitles: [...allSubs.slice(0, idx), split, ...allSubs.slice(idx + 1)] });
+    }, []);
+
+    const handleDidFocusRow = useCallback(() => setFocusRowId(null), []);
+
+    const pushUndo = useCallback((subs: SubtitleSegment[]) => {
+        const { skippedIds: sk, clampedReviewIdx: idx } = latestRef.current;
+        setUndoStack((prev) => [...prev.slice(-9), { subtitles: subs, skippedIds: sk, reviewIdx: idx }]);
+    }, []);
+
     const handleRemoveSubtitle = useCallback((id: string) => {
         const { draft: latestDraft, onChange: commit } = latestRef.current;
         const allSubs = latestDraft.subtitles || [];
+        const idx = allSubs.findIndex((s) => s.id === id);
+        if (idx < 0) return;
+        setDeletedNotice({ index: idx, segment: allSubs[idx]! });
         commit({ ...latestDraft, subtitles: allSubs.filter((s) => s.id !== id) });
     }, []);
 
-    const handleFontSizeChange = useCallback((v: number) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const currentSize = latestDraft.subtitleFontSize ?? getDefaultSubtitleFontSize(latestDraft.aspectRatio);
-        if (v !== currentSize) commit({ ...latestDraft, subtitleFontSize: v });
+    const handleUndoDelete = useCallback(() => {
+        const { draft: latestDraft, onChange: commit, deletedNotice: notice } = latestRef.current;
+        if (!notice) return;
+        const allSubs = latestDraft.subtitles || [];
+        setDeletedNotice(null);
+        if (allSubs.some((s) => s.id === notice.segment.id)) return;
+        const at = clamp(notice.index, 0, allSubs.length);
+        const nextSubs = [...allSubs.slice(0, at), notice.segment, ...allSubs.slice(at)]
+            .toSorted((a, b) => a.start - b.start);
+        commit({ ...latestDraft, subtitles: nextSubs });
     }, []);
 
-    const ccSize = draft.subtitleFontSize ?? getDefaultSubtitleFontSize(draft.aspectRatio);
+    const handleDismissDelete = useCallback(() => setDeletedNotice(null), []);
+
+    const handleToggleSpeaker = useCallback((id: string) => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        commit({ ...latestDraft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, speaker: s.speaker === 2 ? 1 : 2 } : s)) });
+    }, []);
+
+    const combineWithNext = useCallback((id: string, combine: (a: SubtitleSegment, b: SubtitleSegment) => SubtitleSegment) => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        const idx = allSubs.findIndex((s) => s.id === id);
+        if (idx < 0 || idx + 1 >= allSubs.length) return;
+        const first = allSubs[idx]!;
+        const second = allSubs[idx + 1]!;
+        setRowSplitHistory((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), [first, second]] }));
+        commit({ ...latestDraft, subtitles: [...allSubs.slice(0, idx), combine(first, second), ...allSubs.slice(idx + 2)] });
+    }, []);
+
+    const handleJoinNext = useCallback((id: string) => combineWithNext(id, joinConsecutiveCues), [combineWithNext]);
+    const handleMergeDual = useCallback((id: string) => combineWithNext(id, mergeDualSpeakerCues), [combineWithNext]);
+
+    const handleUndoRow = useCallback((id: string) => {
+        const { draft: latestDraft, onChange: commit, rowSplitHistory: hist } = latestRef.current;
+        const stack = hist[id];
+        if (!stack?.length) return;
+        const allSubs = latestDraft.subtitles || [];
+        const idx = allSubs.findIndex((s) => s.id === id);
+        if (idx < 0) return;
+        const restored = stack[stack.length - 1]!;
+        const remaining = stack.slice(0, -1);
+        setRowSplitHistory((prev) => {
+            const next = { ...prev };
+            if (remaining.length) next[id] = remaining;
+            else delete next[id];
+            return next;
+        });
+        const nextSubs = [...allSubs.slice(0, idx), ...restored, ...allSubs.slice(idx + 1)]
+            .toSorted((a, b) => a.start - b.start);
+        commit({ ...latestDraft, subtitles: nextSubs });
+    }, []);
+
+    const dropRowHistoryKey = (id: string) =>
+        setRowSplitHistory((prev) => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        });
+
+    const handleUndo = useCallback(() => {
+        const { draft: latestDraft, onChange: commit, undoStack: stack } = latestRef.current;
+        if (!stack.length) return;
+        const entry = stack[stack.length - 1]!;
+        setTrackedCleanupSubs(entry.subtitles);
+        setUndoStack(stack.slice(0, -1));
+        setSkippedIds(entry.skippedIds);
+        setReviewIdx(entry.reviewIdx);
+        setCleanupEdit(null);
+        setDeletedNotice(null);
+        setRowSplitHistory({});
+        commit({ ...latestDraft, subtitles: entry.subtitles });
+    }, []);
+
+    const openFillerReview = () => {
+        if (!allFillerSuggestions.length) return;
+        setSkippedIds([]);
+        setReviewIdx(0);
+        setCleanupEdit(null);
+        setActiveSubPanel('cleanup');
+        seekToMediaTime(allFillerSuggestions[0]!.start);
+    };
+
+    const advanceReview = (nextList: FillerSuggestion[], nextIndex: number) => {
+        setCleanupEdit(null);
+        if (!nextList.length) { setActiveSubPanel(null); return; }
+        const clamped = ((nextIndex % nextList.length) + nextList.length) % nextList.length;
+        setReviewIdx(clamped);
+        seekToMediaTime(nextList[clamped]!.start);
+    };
+
+    const handleAcceptSuggestion = (s: FillerSuggestion) => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        pushUndo(allSubs);
+        const nextSubs = s.afterText
+            ? allSubs.map((seg) => (seg.id === s.segmentId ? { ...seg, text: s.afterText } : seg))
+            : allSubs.filter((seg) => seg.id !== s.segmentId);
+        setTrackedCleanupSubs(nextSubs);
+        setDeletedNotice(null);
+        dropRowHistoryKey(s.segmentId);
+        commit({ ...latestDraft, subtitles: nextSubs });
+        const remaining = pendingSuggestions.filter((item) => item.segmentId !== s.segmentId);
+        advanceReview(remaining, Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1)));
+    };
+
+    const handleKeepSuggestion = (s: FillerSuggestion) => {
+        const allSubs = latestRef.current.draft.subtitles || [];
+        pushUndo(allSubs);
+        setSkippedIds((prev) => [...prev, s.segmentId]);
+        const remaining = pendingSuggestions.filter((item) => item.segmentId !== s.segmentId);
+        advanceReview(remaining, Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1)));
+    };
+
+    const handleSaveCleanupEdit = (s: FillerSuggestion) => {
+        if (!cleanupEdit || cleanupEdit.segmentId !== s.segmentId) return;
+        const trimmed = cleanupEdit.text.trim();
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        pushUndo(allSubs);
+        const nextSubs = trimmed
+            ? allSubs.map((seg) => (seg.id === s.segmentId ? { ...seg, text: trimmed } : seg))
+            : allSubs.filter((seg) => seg.id !== s.segmentId);
+        setTrackedCleanupSubs(nextSubs);
+        setDeletedNotice(null);
+        dropRowHistoryKey(s.segmentId);
+        commit({ ...latestDraft, subtitles: nextSubs });
+        setSkippedIds((prev) => (prev.includes(s.segmentId) ? prev : [...prev, s.segmentId]));
+        const remaining = pendingSuggestions.filter((item) => item.segmentId !== s.segmentId);
+        advanceReview(remaining, Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1)));
+    };
+
+    const handleRemoveAllFillers = () => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        const allSubs = latestDraft.subtitles || [];
+        pushUndo(allSubs);
+        const byId = new Map(pendingSuggestions.map((s) => [s.segmentId, s.afterText]));
+        const nextSubs = allSubs
+            .map((seg) => (byId.has(seg.id) ? { ...seg, text: byId.get(seg.id)! } : seg))
+            .filter((seg) => seg.text.trim().length > 0);
+        setTrackedCleanupSubs(nextSubs);
+        setDeletedNotice(null);
+        setRowSplitHistory({});
+        commit({ ...latestDraft, subtitles: nextSubs });
+        setCleanupEdit(null);
+        setActiveSubPanel(null);
+    };
+
+    const handleFontSizeChange = useCallback((v: number) => {
+        const { draft: latestDraft, onChange: commit } = latestRef.current;
+        if (v !== resolveSubtitleFontSize(latestDraft)) commit({ ...latestDraft, subtitleFontSize: v });
+    }, []);
+
+    const closeSearch = () => {
+        setSearchOpen(false);
+        setSearchQuery("");
+        setSearchMatchIdx(0);
+    };
+
+    const handleToggleSearch = () => {
+        if (searchOpen && effectiveSubPanel === 'lines') {
+            closeSearch();
+            return;
+        }
+        setActiveSubPanel('lines');
+        setSearchOpen(true);
+        requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
+    };
+
+    const handleSearchQueryChange = (nextVal: string) => {
+        setSearchQuery(nextVal);
+        setSearchMatchIdx(0);
+        const q = nextVal.trim().toLocaleLowerCase();
+        if (!q) return;
+        const first = subtitles.find((seg) => seg.text.toLocaleLowerCase().includes(q));
+        if (first) {
+            setSearchScrollNonce((n) => n + 1);
+            seekToMediaTime(first.start);
+        }
+    };
+
+    const cycleSearchMatch = (delta: 1 | -1) => {
+        if (!searchMatches.length) return;
+        const nextIdx = (clampedSearchIdx + delta + searchMatches.length) % searchMatches.length;
+        setSearchMatchIdx(nextIdx);
+        setSearchScrollNonce((n) => n + 1);
+        seekToMediaTime(searchMatches[nextIdx]!.start);
+    };
+
+    const ccSize = resolveSubtitleFontSize(draft);
 
     return (
         <div className="tpe-flex-col tpe-sub-tray">
-            {/* Compact Studio Capsule Strip matching Keyframes toolbar */}
+            {/* Compact 1-Row Sub-Tab Bar matching MotionControlDeck */}
             <div className="tpe-flex-row tpe-sub-strip">
-                <div className="tpe-nested-action-row tpe-nested-capsule">
-                    <button
-                        type="button"
-                        disabled={!draft.videoUrl || isTranscribing}
-                        onClick={() => void handleTranscribe()}
-                        className="tpe-mode-btn tpe-nested-action tpe-tabular-nums tpe-sub-gen-btn"
-                        data-busy={isTranscribing}
-                        title="Detect speech with local Whisper and generate editable subtitles"
-                    >
-                        {isTranscribing
-                            ? `TRANSCRIBING ${transcribeProgress ? `${transcribeProgress.percent}%` : ""}...`
-                            : (subtitles.length > 0 ? "RE-TRANSCRIBE" : "AUTO-GENERATE SUBTITLES")}
-                    </button>
-                </div>
+                {subtitles.length === 0 ? (
+                    <div className="tpe-nested-action-row tpe-nested-capsule">
+                        <button
+                            type="button"
+                            disabled={!draft.videoUrl || transcribe.isTranscribing}
+                            onClick={transcribe.startTranscribe}
+                            className="tpe-mode-btn tpe-nested-action tpe-tabular-nums tpe-sub-gen-btn"
+                            data-busy={transcribe.isTranscribing}
+                            title="Detect speech with local Whisper and generate editable subtitles"
+                        >
+                            {transcribe.isTranscribing
+                                ? `TRANSCRIBING ${transcribe.progress ? `${transcribe.progress.percent}%` : ""}...`
+                                : "AUTO-GENERATE SUBTITLES"}
+                        </button>
+                    </div>
+                ) : (
+                    <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Subtitle sections">
+                        <button
+                            type="button"
+                            aria-expanded={effectiveSubPanel === 'style'}
+                            onClick={() => setActiveSubPanel((p) => (p === 'style' ? null : 'style'))}
+                            className="tpe-mode-btn tpe-nested-action"
+                            data-active={effectiveSubPanel === 'style'}
+                            title="Caption on/off, placement, font, backdrop, size, speaker color & transcript export"
+                        >
+                            {showSubtitles ? "STYLE" : "STYLE · OFF"}
+                        </button>
+                        <button
+                            type="button"
+                            aria-expanded={effectiveSubPanel === 'lines'}
+                            onClick={() => setActiveSubPanel((p) => (p === 'lines' ? null : 'lines'))}
+                            className="tpe-mode-btn tpe-nested-action tpe-tabular-nums"
+                            data-active={effectiveSubPanel === 'lines'}
+                            title="Edit subtitle text, speaker tags, quick-join or dual-speaker pair"
+                        >
+                            LINES ({subtitles.length})
+                        </button>
+                        {allFillerSuggestions.length > 0 && (
+                            <button
+                                type="button"
+                                aria-expanded={isReviewingFillers}
+                                onClick={() => (isReviewingFillers ? setActiveSubPanel(null) : openFillerReview())}
+                                className="tpe-mode-btn tpe-nested-action tpe-tabular-nums"
+                                data-active={isReviewingFillers}
+                                title="Step through detected fillers/adlibs (erm, uh, you know, stutters) and approve or keep each one"
+                            >
+                                CLEANUP ({allFillerSuggestions.length})
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            aria-expanded={searchOpen && effectiveSubPanel === 'lines'}
+                            onClick={handleToggleSearch}
+                            className="tpe-mode-btn tpe-nested-action tpe-sub-find-btn"
+                            data-active={searchOpen && effectiveSubPanel === 'lines'}
+                            title="Search subtitles for a word and cycle through every match"
+                        >
+                            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <circle cx="7" cy="7" r="4.8" />
+                                <line x1="10.7" y1="10.7" x2="14.5" y2="14.5" />
+                            </svg>
+                            FIND
+                        </button>
+                    </div>
+                )}
+            </div>
 
-                {subtitles.length > 0 && (
-                    <>
+            {effectiveSubPanel === 'style' && subtitles.length > 0 && (
+                <div className="tpe-deck-surface tpe-flex-col tpe-sub-style-deck" role="region" aria-label="Subtitle style options">
+                    <div className="tpe-flex-row tpe-sub-style-row">
                         <div role="group" aria-label="Subtitle vertical position" className="tpe-mode-cluster tpe-sub-cluster" title="Lower-third vertical placement">
                             {POSITION_OPTIONS.map(([pos, lbl]) => {
                                 const active = (draft.subtitlePosition || 'bottom') === pos;
@@ -312,86 +540,170 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                             title="Drag or click to set caption font size (18–56px)"
                             onChange={handleFontSizeChange}
                         />
-
-                        <div className="tpe-mode-cluster tpe-sub-action-cluster">
-                            <button
-                                type="button"
-                                aria-pressed={showSubtitles}
-                                onClick={() => onChange({ ...draft, showSubtitles: !showSubtitles })}
-                                className="tpe-mode-btn tpe-sub-cc-btn"
-                                data-active={showSubtitles}
-                                title="Toggle captions on/off globally"
-                            >
-                                CC: {showSubtitles ? "ON" : "OFF"}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    try {
-                                        void navigator.clipboard?.writeText(subtitles.map((s) => s.text).join(' '))?.catch(() => {});
-                                    } catch { /* clipboard unavailable on insecure LAN origins */ }
-                                }}
-                                className="tpe-mode-btn tpe-sub-util-btn"
-                                title="Copy full transcript text"
-                            >
-                                COPY
-                            </button>
-                            <button type="button" onClick={() => downloadSrtFile(draft)} className="tpe-mode-btn tpe-sub-util-btn" title="Download .SRT file">
-                                .SRT
-                            </button>
-                        </div>
-                    </>
-                )}
-            </div>
-
-            {isTranscribing && transcribeProgress && (
-                <div role="status" aria-live="polite" className="tpe-deck-surface tpe-flex-col tpe-sub-progress-card">
-                    <div className="tpe-flex-row tpe-sub-progress-head">
-                        <span className="tpe-sub-progress-stage">{transcribeProgress.stage}</span>
-                        <div className="tpe-flex-row tpe-tabular-nums tpe-sub-progress-meta">
-                            <span className="tpe-sub-progress-pct">{transcribeProgress.percent}%</span>
-                            <span className="tpe-sub-progress-elapsed">
-                                {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')}
-                            </span>
-                            <button
-                                type="button"
-                                onClick={handleCancelTranscribe}
-                                className="tpe-mode-btn tpe-sub-cancel-btn"
-                                title="Cancel transcription"
-                            >
-                                CANCEL
-                            </button>
-                        </div>
                     </div>
-                    <div
-                        role="progressbar"
-                        aria-label="Transcription progress"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={transcribeProgress.percent}
-                        aria-valuetext={`${transcribeProgress.percent}% — ${transcribeProgress.stage}`}
-                        className="tpe-sub-progress-track"
-                    >
-                        <div
-                            className="tpe-sub-progress-fill"
-                            style={{ transform: `scaleX(${clamp(transcribeProgress.percent / 100, 0.02, 1)})` }}
-                        />
+
+                    <div className="tpe-mode-cluster tpe-sub-action-cluster">
+                        <button
+                            type="button"
+                            aria-pressed={speakerColorOn}
+                            onClick={() => onChange({ ...draft, subtitleSpeakerColor: !speakerColorOn })}
+                            className="tpe-mode-btn tpe-sub-cc-btn"
+                            data-active={speakerColorOn}
+                            title="Toggle Speaker 2 accent color (Gold vs Monochrome White)"
+                        >
+                            S2: {speakerColorOn ? "GOLD" : "MONO"}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={!draft.videoUrl || transcribe.isTranscribing}
+                            onClick={transcribe.startTranscribe}
+                            className="tpe-mode-btn tpe-sub-util-btn"
+                            title="Re-run Whisper transcription"
+                        >
+                            RE-RUN
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                try {
+                                    void navigator.clipboard?.writeText(subtitles.map((s) => s.text).join(' '))?.catch(() => {});
+                                } catch { /* clipboard unavailable on insecure LAN origins */ }
+                            }}
+                            className="tpe-mode-btn tpe-sub-util-btn"
+                            title="Copy full transcript text"
+                        >
+                            COPY
+                        </button>
+                        <button type="button" onClick={() => downloadSrtFile(draft)} className="tpe-mode-btn tpe-sub-util-btn" title="Download .SRT file">
+                            .SRT
+                        </button>
+                        <button
+                            type="button"
+                            aria-pressed={showSubtitles}
+                            onClick={() => onChange({ ...draft, showSubtitles: !showSubtitles })}
+                            className="tpe-mode-btn tpe-sub-cc-btn"
+                            data-active={showSubtitles}
+                            title="Toggle captions on/off globally"
+                        >
+                            CC: {showSubtitles ? "ON" : "OFF"}
+                        </button>
                     </div>
                 </div>
             )}
 
-            {errorMsg && (
+            {transcribe.errorMsg && (
                 <div role="alert" className="tpe-sub-error">
-                    {errorMsg}
+                    {transcribe.errorMsg}
                 </div>
             )}
 
-            {subtitles.length > 0 && (
+            {activeSuggestion && (
+                <SubtitleCleanupCard
+                    suggestion={activeSuggestion}
+                    reviewIdx={clampedReviewIdx}
+                    pendingCount={pendingSuggestions.length}
+                    cleanupEdit={cleanupEdit}
+                    canUndo={undoStack.length > 0}
+                    onSeek={seekToMediaTime}
+                    onPrev={() => advanceReview(pendingSuggestions, clampedReviewIdx - 1)}
+                    onNext={() => advanceReview(pendingSuggestions, clampedReviewIdx + 1)}
+                    onDone={() => { setCleanupEdit(null); setActiveSubPanel(null); }}
+                    onChangeEdit={setCleanupEdit}
+                    onSaveEdit={handleSaveCleanupEdit}
+                    onAccept={handleAcceptSuggestion}
+                    onKeep={handleKeepSuggestion}
+                    onUndo={handleUndo}
+                    onRemoveAll={handleRemoveAllFillers}
+                />
+            )}
+
+            {effectiveSubPanel === 'lines' && searchOpen && subtitles.length > 0 && (
+                <div className="tpe-deck-surface tpe-flex-row tpe-sub-search-bar" role="search" aria-label="Search subtitles" onClick={stopEventPropagation}>
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="tpe-sub-search-icon" aria-hidden="true">
+                        <circle cx="7" cy="7" r="4.8" />
+                        <line x1="10.7" y1="10.7" x2="14.5" y2="14.5" />
+                    </svg>
+                    <input
+                        ref={searchInputRef}
+                        type="text"
+                        dir="auto"
+                        enterKeyHint="search"
+                        spellCheck={false}
+                        aria-label="Search subtitle text"
+                        placeholder="Search word in subtitles..."
+                        value={searchQuery}
+                        onChange={(e) => handleSearchQueryChange(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                e.preventDefault();
+                                cycleSearchMatch(e.shiftKey ? -1 : 1);
+                            } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.nativeEvent.stopImmediatePropagation();
+                                closeSearch();
+                            }
+                        }}
+                        className="tpe-sub-search-input"
+                    />
+                    {normalizedSearchQuery && (
+                        <span className="tpe-tabular-nums tpe-sub-search-count" data-empty={searchMatches.length === 0}>
+                            {searchMatches.length > 0 ? `${clampedSearchIdx + 1} / ${searchMatches.length}` : "0 / 0"}
+                        </span>
+                    )}
+                    <button
+                        type="button"
+                        disabled={searchMatches.length === 0}
+                        onClick={() => cycleSearchMatch(-1)}
+                        className="tpe-mode-btn tpe-sub-search-nav"
+                        aria-label="Previous subtitle match"
+                        title="Previous match (Shift+Enter)"
+                    >
+                        ‹
+                    </button>
+                    <button
+                        type="button"
+                        disabled={searchMatches.length === 0}
+                        onClick={() => cycleSearchMatch(1)}
+                        className="tpe-mode-btn tpe-sub-search-nav"
+                        aria-label="Next subtitle match"
+                        title="Next match (Enter)"
+                    >
+                        ›
+                    </button>
+                    <button
+                        type="button"
+                        onClick={closeSearch}
+                        className="tpe-mode-btn tpe-sub-search-nav"
+                        aria-label="Close subtitle search"
+                        title="Close search (Esc)"
+                    >
+                        ×
+                    </button>
+                </div>
+            )}
+
+            {effectiveSubPanel === 'lines' && (subtitles.length > 0 || deletedNotice) && (
                 <SubtitleRowList
                     segments={subtitles}
                     onUpdateText={handleUpdateSubtitleText}
+                    onUpdateTiming={handleUpdateTiming}
                     onRemoveSeg={handleRemoveSubtitle}
                     onSeekMedia={seekToMediaTime}
+                    onToggleSpeaker={handleToggleSpeaker}
+                    onJoinNext={handleJoinNext}
+                    onInsertAdjacent={handleInsertAdjacent}
+                    onSplitDual={handleSplitDual}
+                    onMergeDual={handleMergeDual}
+                    alteredIds={alteredRowIds}
+                    onUndoRow={handleUndoRow}
+                    deletedNotice={deletedNotice}
+                    onUndoDelete={handleUndoDelete}
+                    onDismissDelete={handleDismissDelete}
+                    focusRowId={focusRowId}
+                    onDidFocusRow={handleDidFocusRow}
+                    searchMatchIds={searchOpen && normalizedSearchQuery ? searchMatchIds : undefined}
+                    activeSearchRowId={activeSearchMatch?.id ?? null}
+                    searchScrollNonce={searchScrollNonce}
                 />
             )}
         </div>

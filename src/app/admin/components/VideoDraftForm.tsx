@@ -10,7 +10,7 @@ import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { probeVideoMetadata, resetClipBoundFields } from "../hooks/useVideoDraftState";
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
-import { VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar } from "./EditorialTools";
+import { VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar } from "./EditorialTools";
 import { CommandRibbonMenu } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
@@ -33,6 +33,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false,
 }) => {
     const [focusedField, setFocusedField] = useState<string | null>(null);
+    const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
     const [isAssetTrayOpen, setIsAssetTrayOpen] = useState(false);
     const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
     const [showLinkInput, setShowLinkInput] = useState(false);
@@ -286,13 +287,18 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
 
                             <div className="tpe-flex-col tpe-asset-tray-meta">
                                 <div className="tpe-source-row-wrapper">
-                                    <VideoCreditToolbar fieldId="video-creditName" value={draft.creditName || ""} prefix={draft.creditPrefix || "FOOTAGE:"} onPrefixChange={(p: string) => onChange({ ...draft, creditPrefix: p })} onUpdate={(v: string) => onChange({ ...draft, creditName: v })} />
-                                    <input id="input-video-creditName" aria-label="Footage credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="FOOTAGE CREDIT" value={draft.creditName || ""} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+                                    <VideoCreditToolbar prefix={draft.creditPrefix || "FOOTAGE:"} onPrefixChange={(p: string) => onChange({ ...draft, creditPrefix: p })} />
+                                    <input id="input-video-creditName" aria-label="Footage credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="FOOTAGE CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
                                 </div>
                                 <div className="tpe-source-row-wrapper">
-                                    <SourcePrefixToolbar fieldId="video-sourceName" value={draft.sourceName || ""} prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p: string) => onChange({ ...draft, sourcePrefix: p })} onUpdate={(v: string) => onChange({ ...draft, sourceName: v })} />
-                                    <input id="input-video-sourceName" aria-label="Source name" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="SOURCE" value={draft.sourceName || ""} onChange={(e) => onChange({ ...draft, sourceName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+                                    <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p: string) => onChange({ ...draft, sourcePrefix: p })} />
+                                    <input id="input-video-sourceName" aria-label="Source name" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="SOURCE" value={draft.sourceName || ""} onFocus={() => setActiveMetaField("source")} onChange={(e) => onChange({ ...draft, sourceName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
                                 </div>
+                                <SocialIconBar
+                                    fieldId={activeMetaField === "source" ? "video-sourceName" : "video-creditName"}
+                                    value={activeMetaField === "source" ? (draft.sourceName || "") : (draft.creditName || "")}
+                                    onUpdate={(v) => onChange(activeMetaField === "source" ? { ...draft, sourceName: v } : { ...draft, creditName: v })}
+                                />
                             </div>
                         </div>
                     )}
@@ -340,7 +346,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                                 disabled={!draft.subtitles?.length}
                                 onClick={() => { setIsExportMenuOpen(false); downloadSrtFile(draft); }}
                                 className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
-                                title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Storyboard"}
+                                title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Subtitles drawer"}
                             >
                                 📝 SUBTITLES (.SRT)
                             </button>

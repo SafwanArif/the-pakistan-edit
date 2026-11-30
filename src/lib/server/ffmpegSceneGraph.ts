@@ -1,5 +1,6 @@
-import { clamp, getDefaultVideoFraming, interpolateKeyframe, isSharedReHookScene, resolveAudioBoundaryModes, resolveSceneFade, type TimelineScene, type VideoDraft } from "@/types/news";
+import { clamp, getDefaultVideoFraming, interpolateKeyframe, resolveAudioBoundaryModes, resolveSceneFade, type TimelineScene, type VideoDraft } from "@/types/news";
 import { build45BoxHExpr, build45ScaleExpr, buildAudioFadeFilters, buildPosXNormExpr, buildTopOffsetYExpr, buildZoomFactorExpr } from "./ffmpegFilters";
+import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
 interface SceneFilterContext {
     index: number;
@@ -17,14 +18,15 @@ interface SceneFilterContext {
     srcHasAudio: boolean;
     srcIsHdr?: boolean;
     mediaIdx: number;
-    overlayIdx: number;
+    overlayIdx?: number;
+    overlayLabel?: string;
     customLoopVideoSource: string | null;
     customLoopAudioSource: string | null;
     loopTrim: string;
     aLoopTrim: string;
 }
 
-const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
+export const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
 const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/90000";
 const HDR_TONEMAP = ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
 
@@ -38,23 +40,167 @@ const buildAmbientSpillFilter = (
     return `[${inputPad}]${preScale}crop=${W}:${cropH}:0:${cropY},vflip,scale=${blurW}:${blurH}:flags=bilinear,boxblur=${radius}:2,scale=${W}:${spillH}:flags=bilinear,eq=brightness=-0.22:saturation=1.35[${outputPad}]`;
 };
 
-/** Returns true only when scene `i` needs a multi-frame PNG fade-in animation (`fade=t=in:st=0:d=0.22:alpha=1`). */
-export const isAnimatedSceneOverlay = (draft: VideoDraft, scenes: TimelineScene[], index: number): boolean =>
-    draft.enableMotion !== false && index === 0 && !isSharedReHookScene(scenes, index);
+const buildSpriteCropFilter = (inputIdx: number, meta: SpriteTrackMeta, idxExpr: string, outLabel: string): string => {
+    const { cellW, cellH, cols, frameCount } = meta;
+    const cropExpr = cols >= frameCount
+        ? `crop=${cellW}:${cellH}:x='(${idxExpr})*${cellW}':y=0`
+        : `crop=${cellW}:${cellH}:x='mod(${idxExpr},${cols})*${cellW}':y='floor((${idxExpr})/${cols})*${cellH}'`;
+    return `[${inputIdx}:v]format=rgba,${cropExpr}[${outLabel}]`;
+};
+
+const buildEmblemIndexExpr = (meta: EmblemSpriteMeta): string => {
+    const maxActive = Math.max(1, meta.frameCount - 1);
+    let expr = "0";
+    for (let i = meta.cues.length - 1; i >= 0; i--) {
+        const start = Math.max(0, meta.cues[i]!);
+        const end = start + meta.cueDuration;
+        const frameIdx = `min(${maxActive},max(1,floor((t-${start.toFixed(3)})*${meta.fps})+1))`;
+        expr = `if(between(t,${start.toFixed(3)},${end.toFixed(3)}),${frameIdx},${expr})`;
+    }
+    return expr;
+};
+
+const buildWordmarkIndexExpr = (meta: WordmarkSpriteMeta): string => {
+    let expr = String(meta.restIndex);
+    const applySheenTrack = (cues: readonly number[] | undefined, startIdx: number | undefined) => {
+        if (meta.sheenFrames <= 0 || !cues?.length || startIdx === undefined) return;
+        const sheenMax = startIdx + meta.sheenFrames - 1;
+        for (let i = cues.length - 1; i >= 0; i--) {
+            const start = Math.max(0, cues[i]!);
+            const end = start + meta.sheenDuration;
+            const sIdx = `min(${sheenMax},max(${startIdx},${startIdx}+floor((t-${start.toFixed(3)})*${meta.fps})))`;
+            expr = `if(between(t,${start.toFixed(3)},${end.toFixed(3)}),${sIdx},${expr})`;
+        }
+    };
+    applySheenTrack(meta.rtlSheenCues, meta.rtlSheenStartIndex);
+    applySheenTrack(meta.sheenCues, meta.sheenStartIndex);
+    if (meta.enableWipe && meta.wipeFrames > 0) {
+        const wipeDur = (meta.wipeFrames / meta.fps).toFixed(3);
+        const wipeMax = meta.wipeFrames - 1;
+        const wIdx = `min(${wipeMax},max(0,floor(t*${meta.fps})))`;
+        expr = `if(lt(t,${wipeDur}),${wIdx},${expr})`;
+    }
+    return expr;
+};
+
+export interface GlobalMotionOverlayInputs {
+    emblem?: { inputIdx: number; meta: EmblemSpriteMeta };
+    wordmark?: { inputIdx: number; meta: WordmarkSpriteMeta };
+    slashes?: { inputIdx: number; meta: SlashMotionMeta };
+    mainDuration: number;
+    hasOutro: boolean;
+}
+
+/**
+ * Composites global animated brand sprites (`P.` emblem cues, Wordmark wipe/sheen cues, and `//` slash pulse)
+ * across all scenes seamlessly, terminating in BT.709 TV `yuv420p` (`AGENTS.md` color invariant).
+ */
+export const buildGlobalMotionFilters = (
+    inputLabel: string,
+    motion: GlobalMotionOverlayInputs
+): { filters: string[]; outputLabel: string } => {
+    const filters: string[] = [];
+    let cur = inputLabel;
+    const enableArg = motion.hasOutro ? `:eof_action=pass:enable='lt(t,${motion.mainDuration.toFixed(3)})'` : "";
+
+    if (motion.emblem) {
+        const { inputIdx, meta } = motion.emblem;
+        filters.push(
+            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), "ov_emblem"),
+            `[${cur}][ov_emblem]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[v_mot_emb]`,
+        );
+        cur = "v_mot_emb";
+    }
+
+    if (motion.wordmark) {
+        const { inputIdx, meta } = motion.wordmark;
+        filters.push(
+            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), "ov_wordmark"),
+            `[${cur}][ov_wordmark]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[v_mot_wm]`,
+        );
+        cur = "v_mot_wm";
+    }
+
+    if (motion.slashes) {
+        const { inputIdx, meta } = motion.slashes;
+        filters.push(
+            `[${inputIdx}:v]format=rgba,split=2[sl1_in][sl2_in]`,
+            `[sl1_in]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(0.71+0.29*cos(2*PI*T/2.4))'[sl1_out]`,
+            `[sl2_in]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*if(lt(T,0.16),1,0.71+0.29*cos(2*PI*(T-0.16)/2.4))'[sl2_out]`,
+            `[${cur}][sl1_out]overlay=${Math.round(meta.x1)}:${Math.round(meta.y1)}:format=auto:alpha=straight${enableArg}[v_mot_sl1]`,
+            `[v_mot_sl1][sl2_out]overlay=${Math.round(meta.x2)}:${Math.round(meta.y2)}:format=auto:alpha=straight${enableArg}[v_mot_sl2]`,
+        );
+        cur = "v_mot_sl2";
+    }
+
+    if (cur !== inputLabel) {
+        filters.push(`[${cur}]${OVERLAY_OUTPUT_TAIL}[v_mot_fin]`);
+        cur = "v_mot_fin";
+    }
+    return { filters, outputLabel: cur };
+};
+
+/** Composites animated Outro logo & wordmark sprites onto the Outro video stream before its fade-in. */
+export const buildOutroMotionFilters = (
+    inputLabel: string,
+    motion: {
+        emblem?: { inputIdx: number; meta: EmblemSpriteMeta };
+        wordmark?: { inputIdx: number; meta: WordmarkSpriteMeta };
+    }
+): { filters: string[]; outputLabel: string } => {
+    const filters: string[] = [];
+    let cur = inputLabel;
+    if (motion.emblem) {
+        const { inputIdx, meta } = motion.emblem;
+        filters.push(
+            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), "ov_outro_emb"),
+            `[${cur}][ov_outro_emb]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight[v_outro_emb]`,
+        );
+        cur = "v_outro_emb";
+    }
+    if (motion.wordmark) {
+        const { inputIdx, meta } = motion.wordmark;
+        filters.push(
+            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), "ov_outro_wm"),
+            `[${cur}][ov_outro_wm]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight[v_outro_wm]`,
+        );
+        cur = "v_outro_wm";
+    }
+    return { filters, outputLabel: cur };
+};
+
+/** Renders the ratio-aware 4px gold timeline progress bar (top on 9:16, bottom on 4:5/16:9) in native YUV420P. */
+export const buildProgressBarFilters = (
+    inputLabel: string,
+    opts: { width: number; height: number; totalDuration: number; targetFps: number; is916: boolean }
+): { filters: string[]; outputLabel: string } => {
+    const dur = Math.max(0.1, Number.isFinite(opts.totalDuration) ? opts.totalDuration : 0.1);
+    const barH = 4;
+    const barY = opts.is916 ? 0 : Math.max(0, opts.height - barH);
+    const durStr = dur.toFixed(3);
+    return {
+        filters: [
+            `[${inputLabel}]drawbox=x=0:y=${barY}:w=${opts.width}:h=${barH}:color=white@0.12:t=fill[v_pbar_bg]`,
+            `color=c=#d1a84b:s=${opts.width}x${barH}:r=${opts.targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v_pbar_fg]`,
+            `[v_pbar_bg][v_pbar_fg]overlay=x='-W+round(W*min(1,t/${durStr}))':y=${barY}:shortest=1,${OVERLAY_OUTPUT_TAIL}[v_pbar]`,
+        ],
+        outputLabel: "v_pbar",
+    };
+};
 
 /** Builds the FFmpeg filtergraph stages for a single scene (4:5 ambient spill or 9:16/16:9 full bleed, fade, overlay, audio). */
 export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: string[]; vMap: string; aMap: string } {
     const {
         index: i, scenes, draft, start, duration, width: W, height: H, targetFps,
         is45, isImage, srcWidth, srcHeight, srcHasAudio, srcIsHdr,
-        mediaIdx, overlayIdx: ovIdx, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
+        mediaIdx, overlayIdx: ovIdx, overlayLabel, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
     } = ctx;
 
     const dur = Math.max(0.05, Number.isFinite(duration) ? duration : 0.05);
     const durStr = dur.toFixed(3);
     const safeSrcW = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W;
     const safeSrcH = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H;
-    const matte = `color=c=#080808:s=${W}x${H}:d=${durStr}:r=${targetFps}`;
+    const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps}`;
 
     const filters: string[] = [];
     const posXExpr = buildPosXNormExpr(draft, start, dur);
@@ -157,17 +303,17 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     }
 
     const { inDur, outDur } = resolveSceneFade(scenes, i);
-    const fadeColor = is45 ? "#080808" : "#050505";
+    const fadeColor = "#000000";
     const fadeParts: string[] = [];
     if (inDur > 0.01) fadeParts.push(`fade=t=in:st=0:d=${inDur.toFixed(3)}:color=${fadeColor}`);
     if (outDur > 0.01) fadeParts.push(`fade=t=out:st=${Math.max(0, dur - outDur).toFixed(3)}:d=${outDur.toFixed(3)}:color=${fadeColor}`);
     const vFaded = fadeParts.length ? `v_fad_${i}` : vLabel;
     if (fadeParts.length) filters.push(`[${vLabel}]${fadeParts.join(",")}[${vFaded}]`);
 
-    if (isAnimatedSceneOverlay(draft, scenes, i)) {
+    // Lock all scene branding & editorial overlays at 100% opacity from Frame 0 (zero whole-overlay fade-in)
+    if (overlayLabel) {
         filters.push(
-            `[${ovIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba,fade=t=in:st=0:d=0.22:alpha=1[ov_anim_${i}]`,
-            `[${vFaded}][ov_anim_${i}]overlay=0:0:format=auto:alpha=straight,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
+            `[${vFaded}][${overlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
         );
     } else {
         filters.push(

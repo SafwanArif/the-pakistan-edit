@@ -3,7 +3,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
-import { setExportStatus } from "../utils/exportEngine";
+import { setExportStatus, type ExportProgressState } from "../utils/exportEngine";
 import { VideoDraftForm } from "./VideoDraftForm";
 import { StudioVideoMonitor } from "./StudioVideoMonitor";
 import { TimelineStoryboard } from "./TimelineStoryboard";
@@ -20,7 +20,7 @@ interface VideoStudioProps {
  * playback when Video mode is active, and loads `videoExportEngine` strictly on export click.
  */
 export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
-    const [exportStatus, setExportStatusState] = useState<string | null>(null);
+    const [exportStatus, setExportStatusState] = useState<ExportProgressState | null>(null);
     const [isExporting, setIsExporting] = useState(false);
     const [isMobileScenesOpen, setIsMobileScenesOpen] = useState(false);
     const [isCardScrubbing, setIsCardScrubbing] = useState(false);
@@ -112,7 +112,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         const controller = new AbortController();
         exportAbortRef.current = controller;
         setIsExporting(true);
-        const onStatus = (msg: string | null) => {
+        const onStatus = (msg: ExportProgressState | null) => {
             if (!controller.signal.aborted) setExportStatusState(msg);
         };
         try {
@@ -197,7 +197,9 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
 
             {exportStatus && (
                 <ExportOverlay
-                    status={exportStatus}
+                    status={exportStatus.status}
+                    percent={exportStatus.percent}
+                    detail={exportStatus.detail}
                     onClose={handleCloseExport}
                     onCancel={handleCancelExport}
                 />

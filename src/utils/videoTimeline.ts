@@ -1,5 +1,5 @@
 import type { SourceFrameIndex, VideoDraft, VideoKeyframe } from "../types/news";
-import { clamp, finiteOr, getTimelineStructure } from "./sceneTimeline";
+import { clamp, finiteOr, getSceneMediaSpans, getTimelineStructure, type SceneMediaSpan } from "./sceneTimeline";
 
 /** Parses `HH:MM:SS(.frac)`, `MM:SS(.frac)`, or raw seconds into a non-negative number of seconds. */
 export const parseTimeInput = (raw: string): number | null => {
@@ -235,33 +235,38 @@ export const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number,
     return Math.max(0, (safeDelta > 0 ? Math.floor(scaled + 1e-7) + safeDelta : Math.ceil(scaled - 1e-7) + safeDelta) / safeFps);
 };
 
-/** Maps timeline timecode (seconds) to the underlying video clip timestamp. */
-export const timelineTimeToMediaTime = (draft: VideoDraft, timelineTime: number): number => {
-    const safeT = Math.max(0, finiteOr(timelineTime, 0));
-    const scenes = draft.scenes?.length ? draft.scenes : [];
-    if (!scenes.length) return safeT;
-    const { hasReHook, hookDur, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
-    if (hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook) {
-        if (safeT < hookDur) return hookOffset + safeT;
-        if (hasReHook && safeT < preStoryDur) return rehookOffset + (safeT - hookDur);
-        return storyOffset + (safeT - preStoryDur);
+const findSpanAtTime = (spans: readonly SceneMediaSpan[], t: number): SceneMediaSpan | undefined => {
+    for (let i = 0; i < spans.length; i++) {
+        const sp = spans[i]!;
+        if (t < sp.end || i === spans.length - 1) return sp;
     }
-    return safeT;
+    return undefined;
 };
 
-/** Wraps timeline-mapped media time within [storyOffset, clipDuration] for Story+ so pre-Story footage never replays. */
+/** Maps timeline timecode (seconds) to the underlying video clip timestamp across Hook, Re-Hook, Story, and custom-offset Angles. */
+export const timelineTimeToMediaTime = (draft: VideoDraft, timelineTime: number): number => {
+    const safeT = Math.max(0, finiteOr(timelineTime, 0));
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    const sp = findSpanAtTime(spans, safeT);
+    return sp ? sp.mediaStart + (safeT - sp.start) : safeT;
+};
+
+/** Wraps timeline-mapped media time within the active scene's loop anchor `[anchor, clipDuration]` so excised footage never replays. */
 export const wrapMediaTime = (draft: VideoDraft, timelineTime: number, clipDuration: number): number => {
     const safeT = Math.max(0, finiteOr(timelineTime, 0));
-    const raw = timelineTimeToMediaTime(draft, safeT);
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    const sp = findSpanAtTime(spans, safeT);
+    const raw = sp ? sp.mediaStart + (safeT - sp.start) : safeT;
     if (!Number.isFinite(clipDuration) || clipDuration <= 0) return raw;
-    const { preStoryDur, storyOffset } = getTimelineStructure(draft.scenes || []);
-    if (safeT >= preStoryDur && storyOffset > 0 && storyOffset < clipDuration - 0.5) {
-        return storyOffset + (Math.max(0, raw - storyOffset) % Math.max(0.5, clipDuration - storyOffset));
+    const { preStoryDur } = getTimelineStructure(draft.scenes || []);
+    const anchor = sp ? sp.loopAnchorStart : 0;
+    if (safeT >= preStoryDur && anchor > 0 && anchor < clipDuration - 0.5) {
+        return anchor + (Math.max(0, raw - anchor) % Math.max(0.5, clipDuration - anchor));
     }
     return Math.max(0, raw) % clipDuration;
 };
 
-/** Maps a native video media timestamp back to timeline currentTime, tracking loop iterations on shorter clips. */
+/** Maps a native video media timestamp back to timeline currentTime, tracking boundary jump cuts and loop iterations. */
 export const mediaTimeToTimelineTime = (
     draft: VideoDraft, mediaTime: number, currentTimelineTime: number, actualClipDuration?: number
 ): number => {
@@ -270,37 +275,49 @@ export const mediaTimeToTimelineTime = (
     const scenes = draft.scenes?.length ? draft.scenes : [];
     if (!scenes.length) return safeMedia;
 
-    const { hasReHook, hookDur, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
-    const hasCustomJump = hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook;
+    const spans = getSceneMediaSpans(scenes);
+    const cur = findSpanAtTime(spans, safeCurrent);
+    if (!cur) return safeMedia;
 
-    if (hasCustomJump && safeCurrent < hookDur) {
-        if (Math.abs(safeCurrent - hookDur) < 0.25) {
-            const nextOffset = hasReHook ? rehookOffset : storyOffset;
-            if (Math.abs(safeMedia - nextOffset) < 0.35 && Math.abs(safeMedia - (hookOffset + hookDur)) > 0.4) {
-                return hookDur + Math.max(0, safeMedia - nextOffset);
+    const { hasReHook, storyIdx, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
+    const hasCustomJump = hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook;
+    const prev = cur.idx > 0 ? spans[cur.idx - 1] : undefined;
+    const next = cur.idx + 1 < spans.length ? spans[cur.idx + 1] : undefined;
+
+    // Boundary handoff right at the end of a discontinuous scene cut (e.g. Hook->Re-Hook, Re-Hook->Story, Story->Angle)
+    if (next) {
+        const curMediaEnd = cur.mediaStart + cur.duration;
+        const isCutToNext = Math.abs(next.mediaStart - curMediaEnd) > 0.05;
+        if (isCutToNext && Math.abs(safeCurrent - cur.end) < 0.25) {
+            if (Math.abs(safeMedia - next.mediaStart) < 0.35 && Math.abs(safeMedia - curMediaEnd) > 0.4) {
+                return next.start + Math.max(0, safeMedia - next.mediaStart);
             }
         }
-        return clamp(safeMedia - hookOffset, 0, hookDur);
     }
-    if (hasReHook && safeCurrent >= hookDur && safeCurrent < preStoryDur) {
-        if (Math.abs(safeCurrent - hookDur) < 0.25 && Math.abs(safeMedia - (hookOffset + hookDur)) < 0.35 && Math.abs(safeMedia - rehookOffset) > 0.4) return hookDur;
-        if (Math.abs(safeCurrent - preStoryDur) < 0.25 && Math.abs(safeMedia - storyOffset) < 0.35 && Math.abs(safeMedia - (rehookOffset + (preStoryDur - hookDur))) > 0.4) {
-            return preStoryDur + Math.max(0, safeMedia - storyOffset);
+    // Boundary hold right at the start of a discontinuous scene so stale pre-cut frames don't snap playhead backward
+    if (prev) {
+        const prevMediaEnd = prev.mediaStart + prev.duration;
+        const isCutFromPrev = Math.abs(cur.mediaStart - prevMediaEnd) > 0.05;
+        if (isCutFromPrev && Math.abs(safeCurrent - cur.start) < 0.25) {
+            if (Math.abs(safeMedia - prevMediaEnd) < 0.5 && Math.abs(safeMedia - cur.mediaStart) > 0.5) {
+                return cur.start;
+            }
         }
-        return clamp(hookDur + Math.max(0, safeMedia - rehookOffset), hookDur, preStoryDur);
-    }
-    if (hasCustomJump && Math.abs(safeCurrent - preStoryDur) < 0.25) {
-        const prevEndMedia = hasReHook ? (rehookOffset + (preStoryDur - hookDur)) : (hookOffset + hookDur);
-        if (Math.abs(safeMedia - prevEndMedia) < 0.5 && Math.abs(safeMedia - storyOffset) > 0.5) return preStoryDur;
     }
 
-    const baseOffset = hasCustomJump ? preStoryDur : 0;
-    const relMedia = hasCustomJump && storyOffset > 0 ? Math.max(0, safeMedia - storyOffset) : safeMedia;
+    const isPreStory = storyIdx >= 0 ? cur.idx < storyIdx : (cur.idx === 0 || (hasReHook && cur.idx === 1));
+    if (hasCustomJump && isPreStory) {
+        return clamp(cur.start + Math.max(0, safeMedia - cur.mediaStart), cur.start, cur.end);
+    }
+
+    const baseOffset = cur.loopAnchorTimelineStart;
+    const mediaAnchor = cur.loopAnchorStart;
+    const relMedia = mediaAnchor > 0 ? Math.max(0, safeMedia - mediaAnchor) : safeMedia;
     const prevNarrativeTime = Math.max(0, safeCurrent - baseOffset);
     const liveDur = actualClipDuration && Number.isFinite(actualClipDuration) && actualClipDuration > 1 ? actualClipDuration : 0;
     const draftDur = draft.videoDuration && Number.isFinite(draft.videoDuration) && draft.videoDuration > 1 ? draft.videoDuration : 0;
     const rawClipDur = liveDur || draftDur;
-    const clipDur = rawClipDur > 0 ? Math.max(1, rawClipDur - (hasCustomJump ? storyOffset : 0)) : 0;
+    const clipDur = rawClipDur > 0 ? Math.max(1, rawClipDur - mediaAnchor) : 0;
 
     if (clipDur > 0) {
         let loopIndex = Math.floor(prevNarrativeTime / clipDur);

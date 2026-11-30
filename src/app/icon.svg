@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 38" fill="none">
+  <style>
+    .bar { fill: #ecf4ef; }
+    @media (prefers-color-scheme: light) {
+      .bar { fill: #111c19; }
+    }
+  </style>
+  <g transform="translate(-2 -5)">
+    <rect class="bar" x="6" y="22" width="12" height="6" />
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M 18 6 H 24 A 11 11 0 0 1 24 28 V 42 H 18 V 6 Z M 24 12 V 22 A 5 5 0 0 0 24 12 Z" fill="#33854a" />
+    <circle cx="32" cy="39" r="3" fill="#d1a84b" />
+  </g>
+</svg>

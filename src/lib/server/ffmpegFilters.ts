@@ -1,8 +1,9 @@
 import {
     AudioBoundaryFadeMode, clamp, VideoDraft, TimelineScene, SUBTITLE_FONT_OPTIONS,
-    getTopBoxOffsetY, interpolateKeyframe, resolveKeyframeSpan, getDefaultSubtitleFontSize, getDefaultVideoFraming,
+    getTopBoxOffsetY, interpolateKeyframe, resolveKeyframeSpan, resolveSubtitleFontSize, getDefaultVideoFraming,
 } from "@/types/news";
-import { projectSubtitlesToTimeline } from "@/utils/subtitleTimeline";
+import { getSubtitleHorizontalMargins, getSubtitleVerticalLayout, MIN_PROJECTED_CUE_SEC, projectSubtitlesToTimeline } from "@/utils/subtitleTimeline";
+import { getDualSpeakerLines, SPEAKER_2_ASS_BGR } from "@/utils/subtitleEditorial";
 
 const formatAssTime = (sec: number): string => {
     const csTotal = Math.round((Number.isFinite(sec) ? Math.max(0, sec) : 0) * 100);
@@ -130,17 +131,11 @@ export const buildTopOffsetYExpr = (draft: VideoDraft, sceneStart: number, dur: 
     return { isConstant: res.isConstant, expr: res.expr, minY: res.minV, maxY: res.maxV };
 };
 
-const ASS_MARGIN_V = {
-    "4:5": { bottom: 115, middle: 185, high: 255 },
-    "9:16": { bottom: 245, middle: 340, high: 435 },
-    "16:9": { bottom: 150, middle: 215, high: 280 },
-} as const;
-
 const ASS_BACKDROP_PRESETS: Record<string, readonly [string, string, number, number, number]> = {
-    none: ["&H80000000", "&H00000000", 1, 1, 0.5],
+    none: ["&H80000000", "&H66000000", 1, 1, 0.5],
     shadow: ["&H20000000", "&H90000000", 1, 2.6, 2.2],
-    glass: ["&H78080808", "&H78080808", 3, 14, 0],
-    pill: ["&H24080808", "&HC8080808", 3, 14, 0],
+    glass: ["&H78000000", "&H78000000", 3, 14, 0],
+    pill: ["&H24000000", "&HC8000000", 3, 14, 0],
 };
 
 /** Generates an `.ass` subtitle script aligned to exported timeline scene boundaries. */
@@ -149,36 +144,49 @@ export const buildAssSubtitles = (
     W: number, H: number, is45: boolean, is916: boolean, masterDuration: number
 ): string | null => {
     if (!draft.subtitles?.length) return null;
-    const projected = projectSubtitlesToTimeline(draft, { scenes, bounds, masterDuration, minCueDuration: 0.08 });
+    const projected = projectSubtitlesToTimeline(draft, { scenes, bounds, masterDuration, minCueDuration: MIN_PROJECTED_CUE_SEC });
     if (!projected.length) return null;
 
-    const ccPos = draft.subtitlePosition === "high" || draft.subtitlePosition === "middle" ? draft.subtitlePosition : "bottom";
-    const marginV = ASS_MARGIN_V[is45 ? "4:5" : is916 ? "9:16" : "16:9"][ccPos];
-    const rawFontSize = draft.subtitleFontSize;
-    const fontSize = rawFontSize !== undefined && Number.isFinite(rawFontSize) && rawFontSize > 0
-        ? Math.round(rawFontSize)
-        : getDefaultSubtitleFontSize(draft.aspectRatio);
-    const fontName = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"]?.assName || "Plus Jakarta Sans";
+    const ratioKey = is45 ? "4:5" : is916 ? "9:16" : "16:9";
+    const { marginPx: marginV, assAlignment } = getSubtitleVerticalLayout(ratioKey, draft.subtitlePosition);
+    const { left: marginL, right: marginR } = getSubtitleHorizontalMargins(ratioKey);
+    const fontOpt = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"] ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
+    const cssFontSize = resolveSubtitleFontSize(draft);
+    // Calibrate CSS em-square px -> libass (usWinAscent + usWinDescent) metric for 1:1 visual parity
+    const fontSize = Math.round(cssFontSize * fontOpt.assScale);
+    const fontName = fontOpt.assName;
     const [outlineColor, backColor, borderStyle, outline, shadow] =
         ASS_BACKDROP_PRESETS[draft.subtitleBackdrop || "pill"] ?? ASS_BACKDROP_PRESETS.pill!;
     const playResX = Number.isFinite(W) && W > 0 ? Math.round(W) : 1080;
     const playResY = Number.isFinite(H) && H > 0 ? Math.round(H) : 1920;
+
+    const speakerColorOn = draft.subtitleSpeakerColor !== false;
+    const formatCueText = (text: string, speaker?: 1 | 2): string => {
+        const dualLines = getDualSpeakerLines(text);
+        if (dualLines) {
+            return dualLines.map((line, idx) =>
+                speakerColorOn && idx > 0 ? `{\\c${SPEAKER_2_ASS_BGR}}${escapeAssText(line)}` : escapeAssText(line)
+            ).join("\\N");
+        }
+        const escaped = escapeAssText(text);
+        return speakerColorOn && speaker === 2 ? `{\\c${SPEAKER_2_ASS_BGR}}${escaped}` : escaped;
+    };
 
     return [
         "[Script Info]",
         "ScriptType: v4.00+",
         `PlayResX: ${playResX}`,
         `PlayResY: ${playResY}`,
-        "WrapStyle: 2",
+        "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        `Style: Default,${fontName},${fontSize},&H00FFFFFF,&H00FFFFFF,${outlineColor},${backColor},-1,0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},2,60,140,${marginV},1`,
+        `Style: Default,${fontName},${fontSize},&H00FFFFFF,&H00FFFFFF,${outlineColor},${backColor},-1,0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${assAlignment},${marginL},${marginR},${marginV},1`,
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-        ...projected.map((cue) => `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${escapeAssText(cue.text)}`),
+        ...projected.map((cue) => `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${formatCueText(cue.text, cue.speaker)}`),
         "",
     ].join("\n");
 };

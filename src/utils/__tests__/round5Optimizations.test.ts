@@ -1,9 +1,9 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { createDefaultVideoDraft } from "../../types/news";
 import { VideoDraftResolver } from "../../app/admin/utils/dataAccessors";
-import { buildSceneFilterStages, isAnimatedSceneOverlay } from "../../lib/server/ffmpegSceneGraph";
+import { buildGlobalMotionFilters, buildOutroMotionFilters, buildSceneFilterStages } from "../../lib/server/ffmpegSceneGraph";
 import { insertTextAtCursor, wrapSelectionWithSyntax } from "../../app/admin/utils/domUtils";
-import { POST as exportPost } from "../../app/api/video/export/route";
+import { GET as exportGet, POST as exportPost, SAFE_EXPORT_ID_RE } from "../../app/api/video/export/route";
 import { POST as transcribePost } from "../../app/api/video/transcribe/route";
 
 describe("Round 5 regression tests", () => {
@@ -38,13 +38,9 @@ describe("Round 5 regression tests", () => {
         expect(updated.sourceName).toBe("Global Source");
     });
 
-    it("ffmpegSceneGraph uses eof_action=repeat for static overlays and keeps 0.22s fade-in on animated Scene 01", () => {
+    it("ffmpegSceneGraph locks Frame 0 branding solid with zero alpha fade-in and builds global & outro motion filters", () => {
         const draft = createDefaultVideoDraft();
         draft.enableMotion = true;
-
-        expect(isAnimatedSceneOverlay(draft, draft.scenes, 0)).toBe(true);
-        expect(isAnimatedSceneOverlay(draft, draft.scenes, 1)).toBe(false);
-        expect(isAnimatedSceneOverlay({ ...draft, enableMotion: false }, draft.scenes, 0)).toBe(false);
 
         const baseCtx = {
             scenes: draft.scenes,
@@ -68,12 +64,40 @@ describe("Round 5 regression tests", () => {
         };
 
         const scene0 = buildSceneFilterStages({ ...baseCtx, index: 0 });
-        expect(scene0.filters.some((f) => f.includes("fade=t=in:st=0:d=0.22:alpha=1"))).toBe(true);
-        expect(scene0.filters.some((f) => f.includes("overlay=0:0:format=auto:alpha=straight,scale=out_color_matrix=bt709:out_range=tv"))).toBe(true);
+        expect(scene0.filters.some((f) => f.includes("fade=t=in:st=0:d=0.22:alpha=1"))).toBe(false);
+        expect(scene0.filters.some((f) => f.includes("overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,scale=out_color_matrix=bt709:out_range=tv"))).toBe(true);
 
         const scene1 = buildSceneFilterStages({ ...baseCtx, index: 1, start: 4 });
         expect(scene1.filters.some((f) => f.includes("fade=t=in:st=0:d=0.22:alpha=1"))).toBe(false);
         expect(scene1.filters.some((f) => f.includes("overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,scale=out_color_matrix=bt709:out_range=tv"))).toBe(true);
+
+        const globalMotion = buildGlobalMotionFilters("v_cat", {
+            emblem: { inputIdx: 5, meta: { x: 107, y: 178, cellW: 64, cellH: 64, cols: 72, frameCount: 72, fps: 30, cueDuration: 2.35, cues: [0, 12] } },
+            wordmark: { inputIdx: 6, meta: { x: 48, y: 202, cellW: 152, cellH: 72, cols: 41, frameCount: 41, fps: 30, enableWipe: true, wipeFrames: 19, restIndex: 19, sheenStartIndex: 20, sheenFrames: 21, sheenDuration: 0.7, sheenCues: [5.5] } },
+            slashes: { inputIdx: 7, meta: { x1: 800, y1: 150, x2: 812, y2: 150, w: 16, h: 28 } },
+            mainDuration: 20,
+            hasOutro: true,
+        });
+        expect(globalMotion.outputLabel).toBe("v_mot_fin");
+        expect(globalMotion.filters.some((f) => f.includes("crop=64:64") && f.includes("between(t,12.000,14.350)"))).toBe(true);
+        expect(globalMotion.filters.some((f) => f.includes("crop=152:72") && f.includes("between(t,5.500,6.200)"))).toBe(true);
+        expect(globalMotion.filters.some((f) => f.includes("cos(2*PI*T/2.4)"))).toBe(true);
+        expect(globalMotion.filters.some((f) => f.includes("eof_action=pass:enable='lt(t,20.000)'"))).toBe(true);
+        expect(globalMotion.filters.at(-1)).toContain("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p");
+
+        const outroMotion = buildOutroMotionFilters("v_outro_base", {
+            emblem: { inputIdx: 8, meta: { x: 500, y: 700, cellW: 128, cellH: 128, cols: 64, frameCount: 72, fps: 30, cueDuration: 2.35, cues: [0] } },
+        });
+        expect(outroMotion.outputLabel).toBe("v_outro_emb");
+        expect(outroMotion.filters[0]).toContain("mod(");
+
+        expect(SAFE_EXPORT_ID_RE.test("export-1795732785618-a1b2c3d4.mp4")).toBe(true);
+        expect(SAFE_EXPORT_ID_RE.test("../media-123.mp4")).toBe(false);
+    });
+
+    it("GET /api/video/export rejects malformed export ids with 400", async () => {
+        const res = await exportGet(new Request("http://localhost/api/video/export?id=../../etc/passwd"));
+        expect(res.status).toBe(400);
     });
 
     it("POST /api/video/export and /api/video/transcribe short-circuit with 501 on VERCEL=1", async () => {

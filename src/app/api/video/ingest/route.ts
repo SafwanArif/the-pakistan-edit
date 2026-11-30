@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { assertDiskHeadroom, CACHE_DIR, classifyFrameTimestamps, createFileWebStream, createNdjsonResponse, parseFfmpegProgressPercent, probeMediaFile, SAFE_MEDIA_ID_RE, spawnExec } from "@/lib/server/videoMedia";
+import { assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFileWebStream, createNdjsonResponse, parseFfmpegProgressPercent, probeMediaFile, SAFE_MEDIA_ID_RE, spawnExec } from "@/lib/server/videoMedia";
 import type { SourceFrameIndex, SourceMediaInfo } from "@/types/news";
 
 export const runtime = "nodejs";
@@ -15,7 +15,6 @@ const MAX_CACHED_VIDEOS = 8;
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
 const STALE_TEMP_AGE_MS = 60 * 60 * 1000;
 const FRAME_LOG_SUFFIX = ".tpe-frame-index.json";
-const AUDIO_SIDECAR_SUFFIX = ".tpe-audio.m4a";
 const IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable";
 
 const unlinkMediaWithSidecars = async (baseName: string): Promise<void> => {
@@ -127,12 +126,15 @@ const runLosslessVideoIngest = async (
 
     let lastPct = -1;
     let latestSpeed = "";
+    const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
+    const inlineAudioSidecar = mediaInfo.hasAudio && copyAudio;
     await spawnExec("ffmpeg", [
         "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
         ...(stripEditList && !copyAudio ? ["-ignore_editlist", "1"] : []),
         "-i", inputPath, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-c:v", "copy",
         ...(copyAudio ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]),
         "-movflags", "+faststart", outputPath,
+        ...(inlineAudioSidecar ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", sidecarPath] : []),
     ], {
         signal,
         timeoutMs: 180_000,
@@ -153,10 +155,10 @@ const runLosslessVideoIngest = async (
         } : undefined,
     });
 
-    onStage?.("INDEXING SOURCE FRAMES & AUDIO RAIL...");
+    onStage?.(inlineAudioSidecar ? "INDEXING SOURCE FRAMES..." : "INDEXING SOURCE FRAMES & AUDIO RAIL...");
     const [frameIndex] = await Promise.all([
         probeSourceFrameIndex(outputPath, "", fps, mediaInfo.exactFps, signal),
-        mediaInfo.hasAudio ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
+        mediaInfo.hasAudio && !inlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
     ]);
     const resolvedDuration = durationSec > 0 ? durationSec : (frameIndex?.duration ?? 0);
     return {

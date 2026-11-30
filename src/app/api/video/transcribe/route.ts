@@ -3,7 +3,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import type { SubtitleSegment } from "@/types/news";
-import { assertDiskHeadroom, CACHE_DIR, createNdjsonResponse, fileExists, getWorkerThreadCount, parseFfmpegProgressPercent, parseWhisperProgressLine, probeMediaFile, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot } from "@/lib/server/videoMedia";
+import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/utils/subtitleEditorial";
+import { assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, createNdjsonResponse, fileExists, getWorkerThreadCount, parseFfmpegProgressPercent, parseWhisperProgressLine, probeMediaFile, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +12,15 @@ export const maxDuration = 300;
 
 const WHISPER_DIR = path.join(process.cwd(), "tools", "whisper");
 const WHISPER_BINS = ["whisper-cli.exe", "main.exe", "whisper-cli", "main"] as const;
-const WHISPER_MODELS = ["ggml-large-v3-turbo.bin", "ggml-medium.bin", "ggml-small.bin", "ggml-base.bin", "ggml-tiny.bin"] as const;
+const WHISPER_MODELS = [
+    "ggml-large-v3-turbo.bin",
+    "ggml-large-v3-turbo-q8_0.bin",
+    "ggml-large-v3-turbo-q5_0.bin",
+    "ggml-medium.bin",
+    "ggml-small.bin",
+    "ggml-base.bin",
+    "ggml-tiny.bin",
+] as const;
 let cachedWhisperSetup: { bin: string; model: string; modelLabel: string } | null = null;
 
 const findWhisperSetup = async (): Promise<{ bin: string; model: string; modelLabel: string } | null> => {
@@ -34,7 +43,7 @@ const findWhisperSetup = async (): Promise<{ bin: string; model: string; modelLa
 };
 
 interface WhisperCppJson {
-    transcription?: { offsets?: { from?: number; to?: number }; text?: string }[];
+    transcription?: WhisperJsonSegment[];
 }
 
 const runTranscriptionPipeline = async (
@@ -50,15 +59,25 @@ const runTranscriptionPipeline = async (
     const jsonPrefix = path.join(CACHE_DIR, `subs-${uid}`);
 
     try {
+        // Reuse the pre-extracted `.tpe-audio.m4a` sidecar from ingest when available to avoid demuxing the full MP4
+        const sidecarPath = `${videoPath}${AUDIO_SIDECAR_SUFFIX}`;
+        const sidecarStat = await fs.promises.stat(sidecarPath).catch(() => null);
+        let audioSourcePath = sidecarStat?.isFile() && sidecarStat.size > 0 ? sidecarPath : videoPath;
+
         onProgress?.("PROBING AUDIO TRACK...", 5);
-        const { durationSec, hasAudio } = await probeMediaFile(videoPath, { signal, timeoutMs: 15_000 });
+        let probe = await probeMediaFile(audioSourcePath, { signal, timeoutMs: 15_000 });
+        if (!probe.hasAudio && audioSourcePath !== videoPath) {
+            audioSourcePath = videoPath;
+            probe = await probeMediaFile(videoPath, { signal, timeoutMs: 15_000 });
+        }
+        const { durationSec, hasAudio } = probe;
         if (!hasAudio) throw new Error("This video has no audio track to transcribe.");
 
-        onProgress?.("EXTRACTING 16KHZ MONO AUDIO...", 10);
+        onProgress?.("DECODING 16KHZ MONO AUDIO...", 10);
         let lastExtractPct = -1;
         await spawnExec("ffmpeg", [
             "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-            "-i", videoPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
+            "-i", audioSourcePath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
         ], {
             signal,
             timeoutMs: 120_000,
@@ -89,15 +108,7 @@ const runTranscriptionPipeline = async (
         onProgress?.("BUILDING SUBTITLE TIMELINE...", 98);
         const parsed = JSON.parse(await fs.promises.readFile(`${jsonPrefix}.json`, "utf8")) as WhisperCppJson;
         const items = Array.isArray(parsed.transcription) ? parsed.transcription : [];
-        return items
-            .map((item, idx) => {
-                const rawFrom = Number(item?.offsets?.from);
-                const rawTo = Number(item?.offsets?.to);
-                const start = Number.isFinite(rawFrom) ? Math.max(0, Math.round((rawFrom / 1000) * 100) / 100) : 0;
-                const end = Number.isFinite(rawTo) ? Math.max(0, Math.round((rawTo / 1000) * 100) / 100) : 0;
-                return { id: `sub-${idx + 1}`, start, end, text: typeof item?.text === "string" ? item.text.trim() : "" };
-            })
-            .filter((s) => s.text.length > 0 && s.end > s.start);
+        return rechunkWhisperTranscript(items);
     } finally {
         await Promise.all([
             fs.promises.unlink(wavPath).catch(() => {}),

@@ -3,7 +3,7 @@
  * Keeps the single-coordinator state machine, boundary cuts, keyframe scrubbing,
  * and audio-master video-follower lock math directly unit-testable.
  */
-import { clamp, getTimelineStructure, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
+import { clamp, getSceneMediaSpans, getTimelineStructure, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
 import { findNearestKeyframe } from "@/app/admin/utils/clientMediaInspector";
 
 /** Explicit single-source playback engine state shared across `useVideoElementSync`, `useCompanionAudioLock`, and `useSmoothFramingLoop`. */
@@ -35,25 +35,39 @@ export type BoundaryCutDecision =
     | { kind: 'realign'; targetMediaTime: number }
     | null;
 
-/** Evaluates Hook / Re-Hook / Story non-contiguous boundary transitions & Story underflow guards. */
+/** Evaluates non-contiguous boundary transitions (Hook, Re-Hook, Story, and custom-offset Angles) & underflow guards. */
 export const resolveBoundaryCut = (
     draft: VideoDraft,
     activeTime: number,
     mediaTime: number,
     isLoop: boolean
 ): BoundaryCutDecision => {
-    const { hasReHook, hookDur, rehookDur, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(draft.scenes || []);
-    if (hasReHook && activeTime < hookDur && mediaTime >= hookOffset + hookDur - 0.022) {
-        return { kind: 'transition', nextTimelineTime: isLoop ? 0 : hookDur, targetMediaTime: isLoop ? hookOffset : rehookOffset };
+    const scenes = draft.scenes || [];
+    const spans = getSceneMediaSpans(scenes);
+    if (!spans.length) return null;
+    const { hasReHook, storyIdx } = getTimelineStructure(scenes);
+
+    let cur = spans[spans.length - 1]!;
+    for (let i = 0; i < spans.length; i++) {
+        if (activeTime < spans[i]!.end) { cur = spans[i]!; break; }
     }
-    if (hasReHook && activeTime >= hookDur && activeTime < preStoryDur && mediaTime >= rehookOffset + rehookDur - 0.022) {
-        return { kind: 'transition', nextTimelineTime: isLoop ? hookDur : preStoryDur, targetMediaTime: isLoop ? rehookOffset : storyOffset };
+
+    const next = spans[cur.idx + 1];
+    const curMediaEnd = cur.mediaStart + cur.duration;
+    const isPreStory = storyIdx >= 0 ? cur.idx < storyIdx : (cur.idx === 0 || (hasReHook && cur.idx === 1));
+    const isDiscontinuousNext = Boolean(next && Math.abs(next.mediaStart - curMediaEnd) > 0.05);
+
+    if ((isDiscontinuousNext || (isPreStory && isLoop)) && mediaTime >= curMediaEnd - 0.022) {
+        if (isLoop) {
+            return { kind: 'transition', nextTimelineTime: cur.start, targetMediaTime: cur.mediaStart };
+        }
+        if (next && isDiscontinuousNext) {
+            return { kind: 'transition', nextTimelineTime: next.start, targetMediaTime: next.mediaStart };
+        }
     }
-    if (!hasReHook && (hookOffset > 0 || storyOffset > 0) && activeTime < hookDur && mediaTime >= hookOffset + hookDur - 0.022) {
-        return { kind: 'transition', nextTimelineTime: isLoop ? 0 : hookDur, targetMediaTime: isLoop ? hookOffset : storyOffset };
-    }
-    if (storyOffset > 0 && activeTime >= preStoryDur && mediaTime < storyOffset - 0.15) {
-        return { kind: 'realign', targetMediaTime: storyOffset };
+
+    if (!isPreStory && cur.loopAnchorStart > 0 && mediaTime < cur.loopAnchorStart - 0.15) {
+        return { kind: 'realign', targetMediaTime: cur.loopAnchorStart };
     }
     return null;
 };
@@ -76,7 +90,7 @@ export const resolveScrubSeekTarget = (
 
 const VIDEO_FOLLOW_DEADBAND_SEC = 0.05;
 const VIDEO_FOLLOW_HARD_SNAP_SEC = 0.5;
-export const AUDIO_MASTER_GRACE_MS = 350;
+export const AUDIO_MASTER_GRACE_MS = 150;
 export const VIDEO_FOLLOW_RATE_INTERVAL_MS = 180;
 export const VIDEO_FOLLOW_SNAP_COOLDOWN_MS = 1500;
 

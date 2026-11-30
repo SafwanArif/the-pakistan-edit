@@ -6,6 +6,14 @@ import React from "react";
 import { NewsCard } from "@/components/templates/NewsCard/index";
 import { sanitize, getAnchorKeyword } from "./textUtils";
 
+export interface ExportProgressState {
+    status: string;
+    percent?: number | null;
+    detail?: string | null;
+}
+
+export type ExportStatusCallback = (state: ExportProgressState | null) => void;
+
 let statusClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Clears any pending export status auto-clear timeout. */
@@ -26,11 +34,16 @@ export const assertNotAborted = (signal?: AbortSignal) => {
     if (signal?.aborted) throw new DOMException("Export cancelled", "AbortError");
 };
 
-/** Updates an export status banner and cancels any previously scheduled auto-clear timer. */
-export const setExportStatus = (onStatus: (s: string | null) => void, msg: string | null, autoClearMs?: number) => {
+/** Updates an export status banner/progress bar and cancels any previously scheduled auto-clear timer. */
+export const setExportStatus = (
+    onStatus: ExportStatusCallback,
+    msg: string | ExportProgressState | null,
+    autoClearMs?: number
+) => {
     clearExportStatusTimer();
-    onStatus(msg);
-    if (autoClearMs && msg !== null) {
+    const next = typeof msg === "string" ? { status: msg } : msg;
+    onStatus(next);
+    if (autoClearMs && next !== null) {
         statusClearTimer = setTimeout(() => {
             statusClearTimer = null;
             onStatus(null);
@@ -126,6 +139,7 @@ interface DomCaptureSession {
             quality?: number;
             skipAutoScale?: boolean;
             style?: Record<string, string>;
+            onAfterReady?: (rootEl: HTMLElement) => void;
         },
         signal?: AbortSignal
     ) => Promise<Blob | null>;
@@ -167,6 +181,7 @@ export const createDomCaptureSession = async (
                 </div>
             );
             await waitForCaptureReady(temp, signal);
+            config.onAfterReady?.(temp);
             if (cachedFontEmbedCSS === undefined) {
                 cachedFontEmbedCSS = await getFontEmbedCSS(temp, { cacheBust: false }).catch(() => "");
                 assertNotAborted(signal);
@@ -196,9 +211,9 @@ export const createDomCaptureSession = async (
 };
 
 /** Deterministic multi-platform Carousel PNG bundle exporter (`pixelRatio: 2`, cached fonts). */
-export const runExportEngine = async (draft: Draft, onStatus: (s: string | null) => void, signal?: AbortSignal) => {
+export const runExportEngine = async (draft: Draft, onStatus: ExportStatusCallback, signal?: AbortSignal) => {
     assertNotAborted(signal);
-    setExportStatus(onStatus, "Initializing Institutional Pipeline...");
+    setExportStatus(onStatus, { status: "Initializing Institutional Pipeline...", percent: 2 });
 
     const totalSlides = getSlideCount(draft);
     const platforms: Platform[] = ["tiktok", "instagram", "square"];
@@ -217,7 +232,8 @@ export const runExportEngine = async (draft: Draft, onStatus: (s: string | null)
             for (const p of platforms) {
                 for (let s = 1; s <= totalSlides; s++) {
                     assertNotAborted(signal);
-                    setExportStatus(onStatus, `[${++count}/${total}] Rendering ${p} S${s}...`);
+                    const pct = Math.min(92, Math.round((count / Math.max(1, total)) * 90) + 2);
+                    setExportStatus(onStatus, { status: `Rendering ${p} Slide ${s}...`, percent: pct, detail: `${++count} / ${total} frames` });
 
                     const blob = await session.capture(
                         <NewsCard draft={draft} step={s} platform={p} />,
@@ -244,18 +260,18 @@ export const runExportEngine = async (draft: Draft, onStatus: (s: string | null)
         }
 
         assertNotAborted(signal);
-        setExportStatus(onStatus, "Packaging Institutional Bundle...");
+        setExportStatus(onStatus, { status: "Packaging Institutional Bundle...", percent: 95 });
         const content = await zip.generateAsync({ type: "blob" });
         assertNotAborted(signal);
         const headlineSlug = sanitize((draft.headline || "").split(" ").slice(0, 5).join("-")) || anchorKW;
         downloadBlob(content, `TPE-${headlineSlug}.zip`);
-        setExportStatus(onStatus, "Complete! 🎉", 3000);
+        setExportStatus(onStatus, { status: "Complete! 🎉", percent: 100 }, 3000);
     } catch (e: unknown) {
         if (isAbortError(e) || signal?.aborted) {
             clearExportStatusTimer();
             throw e;
         }
-        setExportStatus(onStatus, `ERROR: ${e instanceof Error ? e.message : "Export Failed"}`);
+        setExportStatus(onStatus, { status: `ERROR: ${e instanceof Error ? e.message : "Export Failed"}`, percent: null });
         throw e;
     }
 };

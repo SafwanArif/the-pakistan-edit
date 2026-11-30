@@ -17,7 +17,7 @@ import {
     buildPosXNormExpr,
     escapeFfmpegFilterPath,
 } from "../ffmpegFilters";
-import { buildSceneFilterStages } from "../ffmpegSceneGraph";
+import { buildProgressBarFilters, buildSceneFilterStages } from "../ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -100,14 +100,14 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         draft.subtitles = [{ id: "s1", start: 0, end: 2, text: "Line1\n{Tag}\\Path" }];
         const bounds = getSceneBoundaries(draft.scenes);
         const ass916 = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1920, false, true, 20);
-        expect(ass916).toContain("&H78080808,&H78080808,-1,0,0,0,100,100,0.4,0,3,14,0,2,60,140,435,1");
+        expect(ass916).toContain("&H78000000,&H78000000,-1,0,0,0,100,100,0.4,0,3,14,0,2,60,140,435,1");
         expect(ass916).toContain("Line1\\N\\{Tag\\}\\\\Path");
         expect(ass916).not.toContain("NaN");
 
         const ass45 = buildAssSubtitles({ ...draft, subtitlePosition: "middle" }, draft.scenes, bounds, 1080, 1350, true, false, 20);
-        expect(ass45).toContain(",60,140,185,1");
+        expect(ass45).toContain(",8,110,110,1070,1");
         const ass169 = buildAssSubtitles({ ...draft, subtitlePosition: "bottom" }, draft.scenes, bounds, 1920, 1080, false, false, 20);
-        expect(ass169).toContain(",60,140,150,1");
+        expect(ass169).toContain(",2,96,96,150,1");
 
         expect(escapeFfmpegFilterPath("C:\\tools\\fonts\\a'b.ass")).toBe("C\\:/tools/fonts/a\\'b.ass");
         expect(buildAudioFadeFilters(Number.NaN, 4, 0.5, 0.5, "full", "declick")).toEqual([
@@ -128,6 +128,14 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(stage.filters.some((f) => f.includes("crop=1080:1350:x='(iw-1080)*0.5000':y='(ih-1350)/2'"))).toBe(true);
         expect(stage.filters.some((f) => f.includes("tonemap=hable:desat=0"))).toBe(true);
         expect(stage.filters.join("\n")).not.toContain("NaN");
+
+        const sharedOverlayStage = buildSceneFilterStages({
+            index: 1, scenes: draft.scenes, draft, start: 0, duration: 4, width: 1080, height: 1350, targetFps: 30,
+            is45: true, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: false,
+            mediaIdx: 1, overlayLabel: "ov_u0_1", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
+        });
+        expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_u0_1]overlay=0:0"))).toBe(true);
+        expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_sc_1]"))).toBe(false);
     });
 });
 
@@ -171,5 +179,17 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect((await exportPost(new Request("http://localhost/api/video/export", { method: "POST", signal: aborted }))).status).toBe(499);
         expect((await ingestPost(new Request("http://localhost/api/video/ingest", { method: "POST", signal: aborted }))).status).toBe(499);
         expect((await transcribePost(new Request("http://localhost/api/video/transcribe", { method: "POST", signal: aborted }))).status).toBe(499);
+    });
+
+    it("builds ratio-aware 4px gold progress bar filters (bottom on 4:5/16:9, top on 9:16) in BT.709 TV yuv420p", () => {
+        const bar45 = buildProgressBarFilters("vsub", { width: 1080, height: 1350, totalDuration: 65, targetFps: 30, is916: false });
+        expect(bar45.outputLabel).toBe("v_pbar");
+        expect(bar45.filters[0]).toContain("drawbox=x=0:y=1346:w=1080:h=4:color=white@0.12:t=fill");
+        expect(bar45.filters[1]).toContain("color=c=#d1a84b:s=1080x4:r=30");
+        expect(bar45.filters[2]).toContain("overlay=x='-W+round(W*min(1,t/65.000))':y=1346:shortest=1");
+
+        const bar916 = buildProgressBarFilters("v_cat", { width: 1080, height: 1920, totalDuration: 60, targetFps: 30, is916: true });
+        expect(bar916.filters[0]).toContain("y=0:w=1080:h=4");
+        expect(bar916.filters[2]).toContain("y=0:shortest=1");
     });
 });

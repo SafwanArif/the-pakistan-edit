@@ -266,46 +266,10 @@ export const useCompanionAudioLock = ({
         }
         if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["canplay", "canplaythrough"], { signal, timeoutMs: 2000, predicate: () => !audio.seeking && audio.readyState >= 3 })))) return true;
 
-        try {
-            await video.play();
-        } catch (err: unknown) {
-            if (!signal.aborted) {
-                if (!isAbortError(err)) avDiagRef.current.lastError = formatMediaError(err);
-                engineStateRef.current = 'idle';
-            }
-            return true;
-        }
-        if (stopIfInactive()) return true;
-
-        let paintedTime = await waitForNextVideoFrame(video, { signal, timeoutMs: 2000 });
-        if (stopIfInactive()) return true;
-        if (paintedTime === null) {
-            if (!(await waitStep(waitForMediaEvent(video, ["canplay", "canplaythrough", "playing"], { signal, timeoutMs: 2500, predicate: () => !video.seeking && video.readyState >= 3 })))) return true;
-            paintedTime = (await waitForNextVideoFrame(video, { signal, timeoutMs: 1200 })) ?? video.currentTime;
-            if (stopIfInactive()) return true;
-        }
-
-        const targetAudio = clampMediaTarget(paintedTime, getSafeDuration(audio, video));
-        if (audio.readyState >= 1 && Math.abs(audio.currentTime - targetAudio) > 0.045) {
-            const videoWasRolling = !video.paused;
-            if (videoWasRolling) video.pause();
-            if (!(await waitStep(seekMediaElement(audio, targetAudio, { signal, toleranceSec: 0.04, timeoutMs: 1200 })))) return true;
-            if (videoWasRolling) {
-                try {
-                    await video.play();
-                } catch (err: unknown) {
-                    if (!signal.aborted) {
-                        if (!isAbortError(err)) avDiagRef.current.lastError = formatMediaError(err);
-                        engineStateRef.current = 'idle';
-                    }
-                    return true;
-                }
-                if (stopIfInactive() || video.paused) {
-                    if (!signal.aborted && video.paused) engineStateRef.current = 'idle';
-                    return true;
-                }
-            }
-        }
+        // Audio-First Synchronized Launch: wake the OS/browser audio output sink BEFORE rolling muted <video>
+        // so audio cold-start latency never lets <video> race 150-400ms ahead on blob: scrub/hook seeks.
+        if (!video.paused) video.pause();
+        if (video.readyState < 3 && !(await waitStep(waitForMediaEvent(video, ["canplay", "canplaythrough"], { signal, timeoutMs: 2500, predicate: () => !video.seeking && video.readyState >= 3 })))) return true;
 
         if (stopIfInactive()) return true;
         audio.muted = ctxRef.current.effectiveMuted;
@@ -321,13 +285,37 @@ export const useCompanionAudioLock = ({
         } catch (err: unknown) {
             if (signal.aborted || isAbortError(err)) { stopIfInactive(); return true; }
             fallbackOnAudioPlayError(err);
-            engineStateRef.current = video.paused ? 'idle' : 'playing';
-            return true;
+            return false; // Let caller launch native muxed <video> audio cleanly
         }
         if (stopIfInactive()) return true;
 
         unlockedAudioElsRef.current.add(audio);
-        if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["playing", "canplay"], { signal, timeoutMs: 1000, predicate: () => !audio.paused && audio.readyState >= 3 })))) return true;
+        if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["playing", "canplay"], { signal, timeoutMs: 600, predicate: () => !audio.paused && audio.readyState >= 3 })))) return true;
+        // Align paused <video> if audio ticked past cold-start before launching muted <video>
+        const liveAudioPos = clampMediaTarget(audio.currentTime, getSafeDuration(video, audio));
+        if (video.readyState >= 1 && Math.abs(video.currentTime - liveAudioPos) > 0.045) {
+            if (!(await waitStep(seekMediaElement(video, liveAudioPos, { signal, toleranceSec: 0.04, timeoutMs: 1200 })))) return true;
+        }
+
+        try {
+            await video.play();
+        } catch (err: unknown) {
+            if (!audio.paused) audio.pause();
+            if (!signal.aborted) {
+                if (!isAbortError(err)) avDiagRef.current.lastError = formatMediaError(err);
+                engineStateRef.current = 'idle';
+            }
+            return true;
+        }
+        if (stopIfInactive()) return true;
+
+        // Confirm first painted frame and trim any initial video decode lag cleanly
+        const paintedTime = await waitForNextVideoFrame(video, { signal, timeoutMs: 1200 });
+        if (stopIfInactive()) return true;
+        if (paintedTime !== null && !audio.paused && !audio.seeking && Math.abs(paintedTime - audio.currentTime) > 0.25) {
+            safeSetMediaTime(audio, clampMediaTarget(paintedTime, getSafeDuration(audio, video)));
+        }
+
         audioMasterStartedAtRef.current = performance.now();
         engineStateRef.current = 'playing';
         attachMonitor(video, audio, signal);

@@ -8,6 +8,7 @@ import {
     type VideoFraming,
 } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
+import { postFormDataNdjson } from "./ndjsonStream";
 
 /** Clears clip-specific state (subtitles, keyframes, star cues, master clipStartOffsets, probe metadata) when loading a new video. */
 export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => ({
@@ -15,6 +16,7 @@ export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => ({
     subtitles: [],
     keyframes: [],
     starCues: undefined,
+    sheenCues: undefined,
     sourceFps: undefined,
     sourceFrameLogUrl: undefined,
     sourceFrameIndex: undefined,
@@ -57,105 +59,39 @@ export const toPersistableDraft = (draft: VideoDraft): VideoDraft => {
     return rest;
 };
 
-export const uploadWithTelemetry = (
+export const uploadWithTelemetry = async (
     formData: FormData,
     onStatus: (msg: string) => void,
     signal?: AbortSignal
-): Promise<{ url: string; fps: number; duration?: number; frameIndexUrl?: string; mediaInfo?: SourceMediaInfo }> =>
-    new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Upload aborted", "AbortError"));
-            return;
-        }
-        const xhr = new XMLHttpRequest();
-        let parsedOffset = 0;
-        let finalUrl = "";
-        let finalFps = 30;
-        let finalDuration: number | undefined;
-        let finalFrameIndexUrl: string | undefined;
-        let finalMediaInfo: SourceMediaInfo | undefined;
-        let settled = false;
+): Promise<{ url: string; fps: number; duration?: number; frameIndexUrl?: string; mediaInfo?: SourceMediaInfo }> => {
+    let finalUrl = "", finalFps = 30;
+    let finalDuration: number | undefined, finalFrameIndexUrl: string | undefined, finalMediaInfo: SourceMediaInfo | undefined;
 
-        const detach = () => {
-            signal?.removeEventListener("abort", onAbort);
-            xhr.upload.onprogress = null;
-            xhr.onprogress = null;
-            xhr.onload = null;
-            xhr.onerror = null;
-            xhr.onabort = null;
-        };
-
-        const finishReject = (err: Error) => {
-            if (settled) return;
-            settled = true;
-            detach();
-            try { xhr.abort(); } catch { /* ignore already-closed XHR */ }
-            reject(err);
-        };
-
-        const onAbort = () => finishReject(new DOMException("Upload aborted", "AbortError"));
-        signal?.addEventListener("abort", onAbort, { once: true });
-
-        const parseLine = (line: string) => {
-            if (!line.trim() || settled) return;
-            try {
-                const evt = JSON.parse(line) as { stage?: string; url?: string; fps?: number | string; duration?: number | string; frameIndexUrl?: string; mediaInfo?: SourceMediaInfo; error?: string };
-                if (evt.error) { finishReject(new Error(evt.error)); return; }
-                if (evt.stage) onStatus(evt.stage);
-                if (evt.url) finalUrl = evt.url;
-                if (evt.frameIndexUrl) finalFrameIndexUrl = evt.frameIndexUrl;
-                if (evt.mediaInfo) finalMediaInfo = evt.mediaInfo;
-                if (evt.duration !== undefined) {
-                    const parsedDur = Number(evt.duration);
-                    if (Number.isFinite(parsedDur) && parsedDur > 0) finalDuration = parsedDur;
-                }
-                if (evt.fps !== undefined) {
-                    const parsedFps = Number(evt.fps);
-                    if (Number.isFinite(parsedFps) && parsedFps > 0) finalFps = parsedFps;
-                }
-            } catch { /* wait for complete NDJSON line */ }
-        };
-
-        const parseChunk = (flushFinal = false) => {
-            const text = xhr.responseText || "";
-            const remaining = text.slice(parsedOffset);
-            if (!remaining) return;
-            const lines = remaining.split("\n");
-            if (lines.length > 1) {
-                parsedOffset = text.lastIndexOf("\n") + 1;
-                for (const line of lines.slice(0, -1)) parseLine(line);
-            }
-            if (flushFinal) {
-                const tail = text.slice(parsedOffset);
-                parsedOffset = text.length;
-                if (tail.trim()) parseLine(tail);
-            }
-        };
-
-        xhr.open("POST", "/api/video/ingest");
-        xhr.setRequestHeader("Accept", "application/x-ndjson");
-        xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable && e.total > 0) {
-                const pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
-                onStatus(`UPLOADING STREAM (${pct}%)...`);
-            }
-        };
-        xhr.onprogress = () => parseChunk(false);
-        xhr.onload = () => {
-            parseChunk(true);
-            if (settled) return;
-            settled = true;
-            detach();
-            if (xhr.status >= 200 && xhr.status < 300 && finalUrl) {
-                resolve({ url: finalUrl, fps: finalFps, duration: finalDuration, frameIndexUrl: finalFrameIndexUrl, mediaInfo: finalMediaInfo });
-            } else {
-                reject(new Error(`Ingest failed (${xhr.status})`));
-            }
-        };
-        xhr.onerror = () => finishReject(new Error("Network error during video ingest"));
-        xhr.onabort = () => finishReject(new DOMException("Upload aborted", "AbortError"));
-        xhr.send(formData);
+    await postFormDataNdjson<{
+        stage?: string; url?: string; fps?: number | string; duration?: number | string;
+        frameIndexUrl?: string; mediaInfo?: SourceMediaInfo; error?: string;
+    }>("/api/video/ingest", formData, {
+        signal,
+        abortMessage: "Upload aborted",
+        networkErrorMessage: "Network error during video ingest",
+        onUploadProgress: (loaded, total) => {
+            const pct = Math.min(99, Math.round((loaded / total) * 100));
+            onStatus(`UPLOADING STREAM (${pct}% · ${(loaded / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB)...`);
+        },
+        onEvent: (evt) => {
+            if (evt.stage) onStatus(evt.stage);
+            if (evt.url) finalUrl = evt.url;
+            if (evt.frameIndexUrl) finalFrameIndexUrl = evt.frameIndexUrl;
+            if (evt.mediaInfo) finalMediaInfo = evt.mediaInfo;
+            const parsedDur = Number(evt.duration);
+            if (Number.isFinite(parsedDur) && parsedDur > 0) finalDuration = parsedDur;
+            const parsedFps = Number(evt.fps);
+            if (Number.isFinite(parsedFps) && parsedFps > 0) finalFps = parsedFps;
+        },
     });
+    if (!finalUrl) throw new Error("Ingest completed without media URL");
+    return { url: finalUrl, fps: finalFps, duration: finalDuration, frameIndexUrl: finalFrameIndexUrl, mediaInfo: finalMediaInfo };
+};
 
 export const inferAspectRatioFromDimensions = (width?: number, height?: number): VideoAspectRatio | null => {
     if (typeof width !== "number" || typeof height !== "number" || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -244,5 +180,28 @@ export const normalizeHydratedVideoDraft = (
     draft.starCues = Array.isArray(draft.starCues) && draft.starCues.length
         ? draft.starCues.toSorted((a, b) => a.time - b.time)
         : undefined;
+    draft.sheenCues = Array.isArray(draft.sheenCues) && draft.sheenCues.length
+        ? draft.sheenCues.toSorted((a, b) => a.time - b.time)
+        : undefined;
+    if (Array.isArray(draft.subtitles)) {
+        const seenSubIds = new Set<string>();
+        draft.subtitles = draft.subtitles
+            .filter((s) => s && typeof s === "object" && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > Math.max(0, s.start))
+            .map((s, idx) => {
+                const rawId = typeof s.id === "string" && s.id.trim() ? s.id.trim() : `sub-${idx + 1}`;
+                let id = rawId;
+                let suffix = 2;
+                while (seenSubIds.has(id)) id = `${rawId}-${suffix++}`;
+                seenSubIds.add(id);
+                return {
+                    id,
+                    start: Math.max(0, s.start),
+                    end: s.end,
+                    text: typeof s.text === "string" ? s.text : "",
+                    ...(s.speaker === 1 || s.speaker === 2 ? { speaker: s.speaker } : {}),
+                };
+            })
+            .toSorted((a, b) => a.start - b.start);
+    }
     return draft;
 };

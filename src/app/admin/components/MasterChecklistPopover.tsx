@@ -7,6 +7,7 @@ import {
     SUBTITLE_FONT_OPTIONS,
     SUBTITLE_BACKDROP_OPTIONS,
     getDefaultSubtitleFontSize,
+    resolveSubtitleFontSize,
     getTotalVideoDuration,
     autoPadToMonetisationThreshold,
     resolveSceneFade,
@@ -45,7 +46,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
     const rehookFades = hasReHook ? resolveSceneFade(scenes, 1) : { inDur: 0, outDur: 0 };
 
     const targetCcSize = getDefaultSubtitleFontSize(draft.aspectRatio);
-    const activeCcSize = draft.subtitleFontSize ?? targetCcSize;
+    const activeCcSize = resolveSubtitleFontSize(draft);
     const hasSubs = Boolean(draft.subtitles?.length && draft.showSubtitles !== false);
     const activeFont = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"]?.label || "Plus Jakarta Sans";
     const activeBackdrop = draft.subtitleBackdrop || "pill";
@@ -75,7 +76,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             onFix: draft.subtitles?.length && draft.showSubtitles === false
                 ? (d) => ({ ...d, showSubtitles: true })
                 : (!subSizeOk || !subBackdropOk)
-                    ? (d) => ({ ...d, subtitleFontSize: undefined, subtitleBackdrop: activeBackdrop === "none" ? "shadow" : activeBackdrop })
+                    ? (d) => ({ ...d, subtitleFontSize: undefined, subtitleBackdrop: activeBackdrop === "none" ? "pill" : activeBackdrop })
                     : undefined,
         },
         {

@@ -1,13 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { VideoDraft, TimelineScene, timelineTimeToMediaTime, wrapMediaTime, getSceneBoundaries, getSceneRoleColor, resolveSceneFade, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
+import { VideoDraft, TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneSubtitles, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { canUseServerIngest, deleteServerCachedVideo } from "../utils/serverCapabilities";
+import { uploadWithTelemetry } from "../utils/videoIngestHelpers";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
-import { getSceneSubtitles } from "./SubtitleEditorTray";
 import { MasterChecklistControl } from "./MasterChecklistPopover";
 import { TimelineFooterCards, TimelineOutroCard } from "./TimelineFooterCards";
 import { SceneStoryboardCard } from "./SceneStoryboardCard";
@@ -73,16 +73,17 @@ export function resolveSceneSubtitleSeekTime(
     storyOffset: number,
 ): number {
     const maxTarget = Math.max(bounds.start, bounds.end - 0.05);
-    const clipDur = draft.videoDuration || 0;
-    const cardMediaStart = wrapMediaTime(draft, bounds.start, clipDur);
-    const loopStart = bounds.start >= preStoryDur && storyOffset > 0 && storyOffset < clipDur - 0.5 ? storyOffset : 0;
-    const wrappedDelta = clipDur > 0 && cardMediaStart + sceneDuration > clipDur && mediaStart < cardMediaStart && mediaStart >= loopStart
-        ? (clipDur - cardMediaStart) + (mediaStart - loopStart)
-        : null;
-    const rawTarget = wrappedDelta !== null && wrappedDelta < sceneDuration
-        ? bounds.start + wrappedDelta
-        : bounds.start + Math.max(0, mediaStart - cardMediaStart);
-    return clamp(rawTarget, bounds.start, maxTarget);
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    const activeSpan = spans.find((sp, idx) => bounds.start < sp.end || idx === spans.length - 1);
+    const slices = resolveSceneMediaSlices(draft, bounds.start, sceneDuration, draft.videoDuration || 0, activeSpan?.loopAnchorStart ?? storyOffset, preStoryDur);
+    for (const sl of slices) {
+        if (mediaStart >= sl.mediaStart && mediaStart < sl.mediaEnd) {
+            return clamp(sl.timelineStart + (mediaStart - sl.mediaStart), bounds.start, maxTarget);
+        }
+    }
+    const first = slices[0];
+    const fallback = first ? bounds.start + Math.max(0, mediaStart - first.mediaStart) : bounds.start;
+    return clamp(fallback, bounds.start, maxTarget);
 }
 
 /** Left-pane scene storyboard inspector with 60s monetisation pacing and cold-open hook extractor. */
@@ -126,10 +127,11 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
 
     const sceneBoundaries = useMemo(() => getSceneBoundaries(scenes), [scenes]);
     const { hasReHook, storyIdx, preStoryDur, storyOffset } = useMemo(() => getTimelineStructure(scenes), [scenes]);
-    const sceneSubtitlesList = useMemo(
-        () => sceneBoundaries.map((b) => (draft.subtitles?.length ? getSceneSubtitles(draft, b.start, b.end) : [])),
-        [draft, sceneBoundaries]
-    );
+    const sceneSubtitlesList = useMemo(() => {
+        if (!draft.subtitles?.length) return sceneBoundaries.map(() => []);
+        const subDraft = { scenes, subtitles: draft.subtitles, videoDuration: draft.videoDuration } as VideoDraft;
+        return sceneBoundaries.map((b) => getSceneSubtitles(subDraft, b.start, b.end));
+    }, [draft.subtitles, draft.videoDuration, scenes, sceneBoundaries]);
     const sceneFadesList = useMemo(
         () => scenes.map((_, idx) => resolveSceneFade(scenes, idx)),
         [scenes]
@@ -388,20 +390,15 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
             }
             const formData = new FormData();
             formData.append('file', file, file.name);
-            const res = await fetch('/api/video/ingest', { method: 'POST', body: formData, signal: controller.signal });
-            if (controller.signal.aborted) return;
-            if (res.ok) {
-                const { url } = await res.json() as { url: string };
-                if (controller.signal.aborted) {
-                    deleteServerCachedVideo(url);
-                    return;
-                }
-                if (!updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name })) {
-                    deleteServerCachedVideo(url);
-                }
+            const { url } = await uploadWithTelemetry(formData, () => {}, controller.signal);
+            if (controller.signal.aborted) {
+                deleteServerCachedVideo(url);
                 return;
             }
-            setSceneUploadWarning(`Server ingest failed (${res.status}) for ${file.name} — previewing local copy.`);
+            if (!updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name })) {
+                deleteServerCachedVideo(url);
+            }
+            return;
         } catch (err) {
             if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
             setSceneUploadWarning(`Server ingest unavailable for ${file.name} — previewing local copy.`);
@@ -602,9 +599,16 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                                 sceneCount={scenes.length}
                                 outroDuration={draft.outroDuration}
                                 outroCta={draft.outroCta}
+                                outroSheen={draft.outroSheen !== false}
+                                outroSheenDirection={draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr"}
                                 outroStart={outroStart}
                                 isOutroActive={isOutroActive}
                                 onSeekOutro={seekTo}
+                                onToggleOutroSheen={() => onChange({ ...draft, outroSheen: draft.outroSheen === false })}
+                                onToggleOutroSheenDirection={() => {
+                                    const cur = draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr";
+                                    onChange({ ...draft, outroSheenDirection: cur === "rtl" ? "ltr" : "rtl" });
+                                }}
                                 onRemoveOutro={handleRemoveOutro}
                             />
                         </div>

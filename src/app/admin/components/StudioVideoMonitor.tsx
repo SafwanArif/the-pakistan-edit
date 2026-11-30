@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import Image from "next/image";
-import { VideoDraft, VideoAspectRatio, DEFAULT_STAR_CUES, clamp, interpolateKeyframe, formatTimecode, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming } from "@/types/news";
+import { VideoDraft, VideoAspectRatio, DEFAULT_STAR_CUES, clamp, interpolateKeyframe, formatTimecode, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
@@ -11,7 +11,9 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { PlayIcon, PauseIcon } from "@/components/icons/TPEIcons";
 import { useFitScale } from "../hooks/useFitScale";
 import { useStudioShortcuts } from "../hooks/useStudioShortcuts";
+import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";
 import { StudioFramingControls } from "./StudioFramingControls";
+import { clearSubtitleTraySessionCache } from "./SubtitleEditorTray";
 import { MainTimelineScrubber } from "./MainTimelineScrubber";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../utils/keyframeTelemetry";
 
@@ -72,8 +74,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     const [activeToolTab, setActiveToolTab] = useState<'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume' | null>(null);
     const [kfEditSide, setKfEditSide] = useState<'post' | 'pre'>('pre');
     const [starPreviewNonce, setStarPreviewNonce] = useState(0);
+    const [sheenPreviewNonce, setSheenPreviewNonce] = useState(0);
     const [showAvDiag, setShowAvDiag] = useState(false);
     const [avDiagText, setAvDiagText] = useState<string>("");
+    const transcribe = useWhisperTranscribe(draft, updateDraft, clearSubtitleTraySessionCache);
     const wasPlayingBeforeScrubRef = useRef(false);
     const cancelTimeEditRef = useRef(false);
     const timeInputRef = useRef<HTMLInputElement>(null);
@@ -114,8 +118,21 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     const isCurrentlyMuted = draft.isMuted ?? isMuted;
     const timelineStruct = useMemo(() => getTimelineStructure(draft.scenes), [draft.scenes]);
     const sceneBounds = useMemo(() => getSceneBoundaries(draft.scenes), [draft.scenes]);
+    const bodyMediaSlices = useMemo(
+        () => getBodyMediaSlices(draft.scenes, draft.videoDuration),
+        [draft.scenes, draft.videoDuration]
+    );
+    const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
-    const activeSubtitleTimes = useMemo(() => getActiveSubtitleTimelineTimes(draft), [draft]);
+    const activeSubtitleTimes = useMemo(() => {
+        if (!draft.subtitles?.length) return [];
+        return getActiveSubtitleTimelineTimes({
+            scenes: draft.scenes,
+            subtitles: draft.subtitles,
+            videoDuration: draft.videoDuration,
+            showSubtitles: draft.showSubtitles,
+        } as VideoDraft);
+    }, [draft.subtitles, draft.scenes, draft.videoDuration, draft.showSubtitles]);
     const sortedKeyframes = useMemo(
         () => (draft.keyframes?.length ? draft.keyframes.toSorted((a, b) => a.time - b.time) : undefined),
         [draft.keyframes]
@@ -314,6 +331,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     }, []);
 
     const handlePreviewStar = useCallback(() => setStarPreviewNonce((n) => n + 1), []);
+    const handlePreviewSheen = useCallback(() => setSheenPreviewNonce((n) => n + 1), []);
 
     const handleFramingSliderChange = useCallback((field: 'zoom' | 'posX' | 'posY', val: number) => {
         const s = monitorRef.current;
@@ -398,11 +416,18 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     const handlePreviewHook = useCallback(() => monitorRef.current.seekTo(0), []);
     const handleChangeRehookOffset = useCallback((v: number) => monitorRef.current.updateSceneOffset(1, v), []);
     const handlePreviewRehook = useCallback(() => monitorRef.current.seekTo(monitorRef.current.hookDur), []);
-    const handleHookDragEnd = useCallback((target: "hook" | "rehook", moved: boolean) => {
+    const handleHookDragStart = useCallback((target: "hook" | "rehook") => {
+        setIsScrubbing(true);
+        const { isPlaying: playing, togglePlay: toggle, hookDur } = monitorRef.current;
+        wasPlayingBeforeScrubRef.current = playing;
+        if (playing) toggle();
+        setScrubTime(target === "hook" ? 0 : hookDur);
+    }, []);
+    const handleHookDragEnd = useCallback((target: "hook" | "rehook") => {
+        setScrubTime(null);
         setIsScrubbing(false);
-        const { seekTo: seek, togglePlay: toggle, isPlaying: playing, hookDur, preStoryDur, activeDisplayTime: t } = monitorRef.current;
-        if (!moved) seek(target === "hook" ? 0 : hookDur);
-        else if (t < preStoryDur) seek(t);
+        const { seekTo: seek, togglePlay: toggle, isPlaying: playing, hookDur } = monitorRef.current;
+        seek(target === "hook" ? 0 : hookDur);
         if (wasPlayingBeforeScrubRef.current) {
             wasPlayingBeforeScrubRef.current = false;
             if (!playing) toggle();
@@ -473,12 +498,45 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
 
             {/* Center Program Viewport */}
             <div ref={containerRef} tabIndex={-1} className="tpe-monitor-viewport">
-                {isLoadingStream && (
+                {isLoadingStream ? (
                     <div role="status" aria-live="polite" className="tpe-tabular-nums tpe-monitor-ingest-pill" title="Loading video into playback stream">
                         ⚡ {ingestStatus || 'LOADING STREAM...'}
                     </div>
+                ) : transcribe.isTranscribing && transcribe.progress && (
+                    <div role="status" aria-live="polite" data-keep-tool-tab="true" className="tpe-flex-col tpe-tabular-nums tpe-monitor-transcribe-pill">
+                        <div className="tpe-flex-row tpe-monitor-transcribe-row">
+                            <span className="tpe-sub-progress-stage">{transcribe.progress.stage}</span>
+                            <span className="tpe-sub-progress-pct">{transcribe.progress.percent}%</span>
+                            <span className="tpe-sub-progress-elapsed">
+                                {Math.floor(transcribe.elapsedSec / 60)}:{String(transcribe.elapsedSec % 60).padStart(2, '0')}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={transcribe.cancelTranscribe}
+                                className="tpe-mode-btn tpe-sub-cancel-btn"
+                                title="Cancel transcription"
+                            >
+                                CANCEL
+                            </button>
+                        </div>
+                        <div
+                            role="progressbar"
+                            aria-label="Transcription progress"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={transcribe.progress.percent}
+                            aria-valuetext={`${transcribe.progress.percent}% — ${transcribe.progress.stage}`}
+                            className="tpe-sub-progress-track"
+                        >
+                            <div
+                                className="tpe-sub-progress-fill"
+                                style={{ transform: `scaleX(${clamp(transcribe.progress.percent / 100, 0.02, 1)})` }}
+                            />
+                        </div>
+                    </div>
                 )}
                 <div
+                    data-keep-tool-tab="true"
                     className="tpe-monitor-frame"
                     style={{
                         width: `${Math.round(dimensions.width * scale)}px`,
@@ -487,7 +545,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                     }}
                 >
                     <div className="tpe-monitor-scaler" style={{ width: `${dimensions.width}px`, height: `${dimensions.height}px`, transform: `scale(${scale})` }}>
-                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} playbackMode={playbackMode} currentTime={videoCardTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onTimeUpdate={onTimeUpdate} />
+                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} playbackMode={playbackMode} currentTime={videoCardTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onTimeUpdate={onTimeUpdate} />
                     </div>
                 </div>
 
@@ -519,13 +577,13 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                         duration={duration} currentTime={activeDisplayTime} liveClock={liveClock} isPlaying={isPlaying} sceneMarkers={sceneMarkers}
                         keyframes={draft.keyframes} outroDuration={draft.outroDuration} enableOutro={draft.enableOutro}
                         showKeyframesLane={activeToolTab === 'keyframes'}
-                        clipDuration={draft.videoDuration} hookDuration={timelineStruct.hookDur} hookOffset={timelineStruct.hookOffset}
+                        clipDuration={draft.videoDuration} bodyMediaSlices={bodyMediaSlices} bodyStartSec={bodyStartSec}
+                        hookDuration={timelineStruct.hookDur} hookOffset={timelineStruct.hookOffset}
                         rehookDuration={timelineStruct.rehookDur} rehookOffset={timelineStruct.rehookOffset}
-                        setupOffset={timelineStruct.storyOffset}
                         showHookHandles={Boolean(draft.videoUrl && draft.videoDuration && draft.scenes?.[0])}
                         onChangeHookOffset={handleChangeHookOffset} onPreviewHook={handlePreviewHook}
                         onChangeRehookOffset={handleChangeRehookOffset} onPreviewRehook={handlePreviewRehook}
-                        onHookDragStart={handleScrubberPointerDown} onHookDragEnd={handleHookDragEnd}
+                        onHookDragStart={handleHookDragStart} onHookDragEnd={handleHookDragEnd}
                         onScrubStart={handleScrubberPointerDown} onScrubMove={setScrubTime} onScrubEnd={handleScrubberEnd} onJumpToTime={handleJumpToTime}
                     />
                 </div>
@@ -535,6 +593,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                     <div className="tpe-flex-row tpe-transport-left">
                         <button
                             type="button"
+                            data-keep-tool-tab="true"
                             aria-keyshortcuts="Space"
                             aria-label={isPlaying ? "Pause Video" : "Play Video"}
                             onClick={handleTogglePlay}
@@ -613,11 +672,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                     activeFraming={activeFraming} zoomMin={zoomMin} zoomMax={zoomMax}
                     existingKeyframeIndex={existingKeyframeIndex} activePreTime={activeKf?.easing === 'snap' ? (activeKf.pre?.time ?? activeKf.time) : undefined} activePostTime={activeKf?.time} activeKeyframeEasing={activeKf?.easing}
                     kfEditSide={effectiveEditSide} activeDisplayTime={activeDisplayTime} storyStart={timelineStruct.preStoryDur} activeToolTab={activeToolTab} onToggleToolTab={handleToggleToolTab} onCloseToolTab={handleCloseToolTab} seekTo={seekTo} onUpdateDraft={updateDraft}
-                    onJumpKeyframe={handleJumpKeyframe} onJumpSubtitle={handleJumpSubtitle} onJumpStarCue={handleJumpStarCue} onPreviewStar={handlePreviewStar} activeSubtitleCount={activeSubtitleTimes.length} onAddOrUpdateKeyframe={handleAddOrUpdateKeyframe}
+                    onJumpKeyframe={handleJumpKeyframe} onJumpSubtitle={handleJumpSubtitle} onJumpStarCue={handleJumpStarCue} onPreviewStar={handlePreviewStar} onPreviewSheen={handlePreviewSheen} activeSubtitleCount={activeSubtitleTimes.length} onAddOrUpdateKeyframe={handleAddOrUpdateKeyframe}
                     onRemoveKeyframe={handleRemoveKeyframe} onUpdateKeyframeTime={handleUpdateKeyframeTime}
                     onSetKfEditSide={handleSetKfEditSide}
                     onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes}
                     onFramingSliderChange={handleFramingSliderChange} onDefaultFramingChange={handleDefaultFramingChange}
+                    transcribe={transcribe}
                 />
             </div>
         </section>

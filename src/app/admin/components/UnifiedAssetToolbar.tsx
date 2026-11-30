@@ -6,7 +6,7 @@ import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
-import { ImageCreditToolbar, SourcePrefixToolbar } from "./EditorialTools";
+import { ImageCreditToolbar, SocialIconBar, SourcePrefixToolbar } from "./EditorialTools";
 
 interface UnifiedAssetToolbarProps {
     step: number;
@@ -24,6 +24,7 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
     step, draft, onChange, onUpload, onLink, onClear,
 }) => {
     const [isExpanded, setIsExpanded] = useState(false);
+    const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("source");
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [urlInput, setUrlInput] = useState("");
     const triggerRef = useRef<HTMLButtonElement>(null);
@@ -130,12 +131,11 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                             {hasEffectiveImage && (
                                 <div className="tpe-source-row-wrapper">
                                     <ImageCreditToolbar
-                                        value={imageCredit}
                                         prefix={creditPrefix}
                                         onPrefixChange={(p: string) => onChange(DraftResolver.set(creditPrefixFieldId, p, draft))}
-                                        onUpdate={(v: string) => onChange(DraftResolver.set(creditFieldId, v, draft))}
                                     />
                                     <input
+                                        id={`input-${creditFieldId}`}
                                         aria-label="Image credit"
                                         dir="auto"
                                         enterKeyHint="done"
@@ -143,6 +143,7 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                                         className="tpe-input-field tpe-uppercase"
                                         placeholder="CREDIT"
                                         value={imageCredit}
+                                        onFocus={() => setActiveMetaField("credit")}
                                         onChange={(e) => onChange(DraftResolver.set(creditFieldId, e.target.value, draft))}
                                         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                     />
@@ -152,11 +153,8 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                             {step !== 1 && (
                                 <div className="tpe-source-row-wrapper">
                                     <SourcePrefixToolbar
-                                        fieldId={sourceFieldId}
-                                        value={sourceName}
                                         prefix={sourcePrefix}
                                         onPrefixChange={(p: string) => onChange(DraftResolver.set(sourcePrefixFieldId, p, draft))}
-                                        onUpdate={(v: string) => onChange(DraftResolver.set(sourceFieldId, v, draft))}
                                     />
                                     <input
                                         id={`input-${sourceFieldId}`}
@@ -167,11 +165,18 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                                         className="tpe-input-field tpe-uppercase"
                                         placeholder="SOURCE"
                                         value={sourceName}
+                                        onFocus={() => setActiveMetaField("source")}
                                         onChange={(e) => onChange(DraftResolver.set(sourceFieldId, e.target.value, draft))}
                                         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                     />
                                 </div>
                             )}
+
+                            <SocialIconBar
+                                fieldId={step !== 1 && (activeMetaField === "source" || !hasEffectiveImage) ? sourceFieldId : creditFieldId}
+                                value={step !== 1 && (activeMetaField === "source" || !hasEffectiveImage) ? sourceName : imageCredit}
+                                onUpdate={(v) => onChange(DraftResolver.set(step !== 1 && (activeMetaField === "source" || !hasEffectiveImage) ? sourceFieldId : creditFieldId, v, draft))}
+                            />
                         </div>
                     )}
                 </div>

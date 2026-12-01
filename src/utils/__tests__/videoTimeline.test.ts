@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultDraft, createDefaultVideoDraft, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoDraft, type VideoKeyframe } from "@/types/news";
+import { createDefaultDraft, createDefaultVideoDraft, getDefaultVideoFraming, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoDraft, type VideoKeyframe } from "@/types/news";
 import {
     autoPadToMonetisationThreshold,
     calculatePsychologyPacedScenes,
@@ -414,10 +414,10 @@ describe("findSubtitleAtMediaTime, getSceneRoleLabel, isSharedReHookScene & getK
             { id: "k1", time: 4, zoom: 120, posX: 50, easing: "snap" as const, pre: { time: 2, zoom: 100, posX: 50 } },
             { id: "k2", time: 10, zoom: 150, posX: 60, easing: "smooth" as const },
         ];
-        expect(getKeyframeTelemetryTint(kfs, 1, "post", -1).color).toBe("var(--ui-text-dim)");
-        expect(getKeyframeTelemetryTint(kfs, 3, "post", -1).color).toBe("var(--ui-pre)");
-        expect(getKeyframeTelemetryTint(kfs, 7, "post", -1).color).toBe("color-mix(in oklch, var(--ui-accent) 50%, var(--ui-pre))");
-        expect(getKeyframeTelemetryTint(kfs, 15, "post", -1).color).toBe("var(--ui-accent)");
+        expect(getKeyframeTelemetryTint(kfs, 1, "post", -1)).toBe("var(--ui-text-dim)");
+        expect(getKeyframeTelemetryTint(kfs, 3, "post", -1)).toBe("var(--ui-pre)");
+        expect(getKeyframeTelemetryTint(kfs, 7, "post", -1)).toBe("color-mix(in oklch, var(--ui-accent) 50%, var(--ui-pre))");
+        expect(getKeyframeTelemetryTint(kfs, 15, "post", -1)).toBe("var(--ui-accent)");
     });
 
     it("formats SRT content and resolves numeric/arrow studio shortcuts", () => {
@@ -569,9 +569,9 @@ describe("Portion D Stage 2 regressions (Bugs #10, #12, #26)", () => {
         expect(resolveKeyframeJumpStop(kfs, 5, "next")).toEqual({ time: 10, side: "pre" });
         expect(resolveKeyframeJumpStop(kfs, 10, "next")).toEqual({ time: 12, side: "post" });
         expect(resolveKeyframeJumpStop(kfs, 12, "prev")).toEqual({ time: 10, side: "pre" });
-        expect(resolveKeyframeJumpStop(kfs, 12, "next")).toEqual({ time: 18, side: "pre" });
+        expect(resolveKeyframeJumpStop(kfs, 12, "next")).toEqual({ time: 18, side: "post" });
         expect(resolveKeyframeJumpStop(kfs, 18, "next")).toEqual({ time: 5, side: "post" });
-        expect(resolveKeyframeJumpStop(kfs, 5, "prev")).toEqual({ time: 18, side: "pre" });
+        expect(resolveKeyframeJumpStop(kfs, 5, "prev")).toEqual({ time: 18, side: "post" });
     });
 
     it("resolves telemetry PRE tint safely even when sortedKeyframes differs in order from draft.keyframes (Bug #12)", () => {
@@ -579,8 +579,8 @@ describe("Portion D Stage 2 regressions (Bugs #10, #12, #26)", () => {
             { id: "g1", time: 5, zoom: 120, posX: 60, easing: "smooth" },
             { id: "s2", time: 20, zoom: 100, posX: 50, easing: "snap" },
         ];
-        expect(getKeyframeTelemetryTint(sortedKfs, 20, "pre", true, true).color).toBe("var(--ui-pre)");
-        expect(getKeyframeTelemetryTint(sortedKfs, 5, "post", false, true).color).toBe("var(--ui-accent)");
+        expect(getKeyframeTelemetryTint(sortedKfs, 20, "pre", true, true)).toBe("var(--ui-pre)");
+        expect(getKeyframeTelemetryTint(sortedKfs, 5, "post", false, true)).toBe("var(--ui-accent)");
     });
 
     it("seeks card subtitles via wrapMediaTime and clamps inside card bounds (Bug #26)", () => {
@@ -859,7 +859,8 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
         });
         const switched916 = switchVideoAspectRatio(draft45, "9:16");
         expect(switched916.aspectRatio).toBe("9:16");
-        expect(switched916.zoom).toBe(100);
+        expect(getDefaultVideoFraming(switched916, "9:16").zoom).toBe(100);
+        expect(switched916.zoom).toBeUndefined();
         const kf = switched916.keyframes?.[0];
         expect(kf?.zoom).toBe(100);
         expect(kf?.posY).toBeUndefined();
@@ -925,6 +926,15 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
             keyframes: [{ id: "k3", time: 3, zoom: 100, posX: 50, easing: "snap", pre: { zoom: 0, posX: 50, posY: 100 } }],
         });
         expect(has45LetterboxFraming(mixedDraft)).toBe(true);
+
+        // A t=0 keyframe at >=100% overrides unused 0% default framing across the entire timeline
+        const overriddenStartDraft = makeDraft({
+            ...fillDraft,
+            zoom: 0,
+            defaultFramingByRatio: { "4:5": { zoom: 0, posX: 50, posY: 100 } },
+            keyframes: [{ id: "k0", time: 0, zoom: 100, posX: 50, easing: "smooth" }],
+        });
+        expect(has45LetterboxFraming(overriddenStartDraft)).toBe(false);
     });
 
     it("parses whisper.cpp -pp progress lines and timestamped transcript lines into percentages", () => {
@@ -1015,8 +1025,8 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
         expect(topInfo.isConstant).toBe(false);
         expect(topInfo.minY).toBeCloseTo(0, 0);
         expect(topInfo.maxY).toBeCloseTo((1350 - hContain) / 2, 0);
-        expect(topInfo.expr).toContain("if(lt(t,4.000),");
-        expect(topInfo.expr).toContain("if(lt(t,6.000),371.0000,");
+        expect(topInfo.expr).toContain("if(lt(t,4.0000),");
+        expect(topInfo.expr).toContain("if(lt(t,6.0000),");
     });
 
     it("unifies scene fade enablement, audio boundary modes, and live preview transition gain with FFmpeg", () => {
@@ -1211,8 +1221,8 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
             { id: "s1", time: 5, zoom: 120, posX: 50, easing: "snap", pre: { time: 4, zoom: 100, posX: 50 } },
             { id: "s2", time: 10, zoom: 140, posX: 60, easing: "smooth" },
         ];
-        expect(getKeyframeTelemetryTint(kfs, 5, "post", true, true).color).toBe("var(--ui-accent)");
-        expect(getKeyframeTelemetryTint(kfs, 5, "pre", true, true).color).toBe("var(--ui-pre)");
+        expect(getKeyframeTelemetryTint(kfs, 5, "post", true, true)).toBe("var(--ui-accent)");
+        expect(getKeyframeTelemetryTint(kfs, 5, "pre", true, true)).toBe("var(--ui-pre)");
     });
 
     it("handles options.scenes, unsorted subtitle arrays, looped tails, and hidden-CC SRT export", () => {

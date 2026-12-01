@@ -20,8 +20,9 @@ export const createDefaultTimelineScenes = (): TimelineScene[] => [
     { id: "scene-2", title: "THE STORY: FULL REPORT", subtitle: "The chronological context and underlying drivers behind this development.", duration: 52, mediaType: "video", fadeIn: true },
 ];
 
-/** Returns unified structural indices, durations, and source offsets for Hook, Re-Hook, and Story. */
-export const getTimelineStructure = (scenes: TimelineScene[] = []) => {
+const timelineStructCache = new WeakMap<readonly TimelineScene[], ReturnType<typeof computeTimelineStructure>>();
+
+const computeTimelineStructure = (scenes: readonly TimelineScene[]) => {
     const hasReHook = Boolean(scenes[1]?.id?.startsWith("rehook-"));
     const candidateStoryIdx = hasReHook ? 2 : 1;
     const storyIdx = scenes.length > candidateStoryIdx ? candidateStoryIdx : -1;
@@ -33,6 +34,15 @@ export const getTimelineStructure = (scenes: TimelineScene[] = []) => {
         rehookOffset: hasReHook ? safeNonNeg(scenes[1]?.clipStartOffset) : 0,
         storyOffset: storyIdx >= 0 ? safeNonNeg(scenes[storyIdx]?.clipStartOffset) : 0,
     };
+};
+
+/** Returns unified structural indices, durations, and source offsets for Hook, Re-Hook, and Story (WeakMap-cached). */
+export const getTimelineStructure = (scenes: TimelineScene[] = []) => {
+    const cached = timelineStructCache.get(scenes);
+    if (cached) return cached;
+    const computed = computeTimelineStructure(scenes);
+    timelineStructCache.set(scenes, computed);
+    return computed;
 };
 
 type TimelineStruct = ReturnType<typeof getTimelineStructure>;
@@ -50,9 +60,14 @@ export interface SceneMediaSpan {
     loopAnchorTimelineStart: number;
 }
 
-/** Single-source timeline-to-media span resolver supporting Hook, Re-Hook, Story, and any custom-offset Angle cuts. */
+const sceneMediaSpansCache = new WeakMap<readonly TimelineScene[], SceneMediaSpan[]>();
+const EMPTY_SPANS: SceneMediaSpan[] = [];
+
+/** Single-source timeline-to-media span resolver supporting Hook, Re-Hook, Story, and custom-offset Angle cuts (WeakMap-cached). */
 export const getSceneMediaSpans = (scenes: TimelineScene[] = []): SceneMediaSpan[] => {
-    if (!scenes.length) return [];
+    if (!scenes.length) return EMPTY_SPANS;
+    const cached = sceneMediaSpansCache.get(scenes);
+    if (cached) return cached;
     const { hasReHook, storyIdx, preStoryDur, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
     const hasPreStoryCut = hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook;
     const spans: SceneMediaSpan[] = [];
@@ -101,6 +116,7 @@ export const getSceneMediaSpans = (scenes: TimelineScene[] = []): SceneMediaSpan
         });
         prevMediaEnd = mediaStart + duration;
     }
+    sceneMediaSpansCache.set(scenes, spans);
     return spans;
 };
 
@@ -289,10 +305,18 @@ const getBreathDipAudioGain = (fadeIntensity: number, allowFullZero = false): nu
     return allowFullZero ? oneMinusSq : 0.25 + 0.75 * oneMinusSq;
 };
 
-/** Single-pass 120Hz transition evaluator returning visual dip intensity and FFmpeg-matched audio gain (zero-alloc outside edges). */
-export const evaluateSceneTransition = (draft: VideoDraft, currentTime: number): Readonly<{ fade: number; audioGain: number }> => {
+export interface MutableSceneTransition { fade: number; audioGain: number; }
+
+/** Zero-allocation 120Hz transition evaluator writing visual dip intensity and FFmpeg-matched audio gain directly into `out`. */
+export const evaluateSceneTransitionInto = (
+    draft: VideoDraft,
+    currentTime: number,
+    out: MutableSceneTransition
+): MutableSceneTransition => {
+    out.fade = 0;
+    out.audioGain = 1;
     const scenes = draft.scenes || [];
-    if (!scenes.length || !Number.isFinite(currentTime)) return NO_TRANSITION;
+    if (!scenes.length || !Number.isFinite(currentTime)) return out;
     let start = 0;
 
     for (let i = 0; i < scenes.length; i++) {
@@ -301,7 +325,7 @@ export const evaluateSceneTransition = (draft: VideoDraft, currentTime: number):
         if (currentTime >= start && (isLast ? currentTime <= end : currentTime < end)) {
             const nearStart = currentTime - start <= MAX_FADE_WINDOW_SEC;
             const nearEnd = end - currentTime <= MAX_FADE_WINDOW_SEC;
-            if (!nearStart && !nearEnd) return NO_TRANSITION;
+            if (!nearStart && !nearEnd) return out;
 
             const struct = getTimelineStructure(scenes);
             const anchored = isSharedReHookScene(scenes, 1);
@@ -314,15 +338,24 @@ export const evaluateSceneTransition = (draft: VideoDraft, currentTime: number):
             } else if (nearEnd && curFade.outDur > 0 && currentTime >= end - curFade.outDur) {
                 fade = (1 - Math.cos(((currentTime - (end - curFade.outDur)) / curFade.outDur) * Math.PI)) / 2;
             }
-            if (fade <= 0.0005) return NO_TRANSITION;
+            if (fade <= 0.0005) return out;
 
             const { inAudioMode, outAudioMode } = resolveAudioModesWithStruct(scenes, i, Boolean(draft.enableOutro), struct, anchored, curFade);
             const mode = isInEdge ? inAudioMode : outAudioMode;
-            return { fade, audioGain: mode === "full" ? getBreathDipAudioGain(fade, true) : (mode === "breath" ? getBreathDipAudioGain(fade, false) : 1) };
+            out.fade = fade;
+            out.audioGain = mode === "full" ? getBreathDipAudioGain(fade, true) : (mode === "breath" ? getBreathDipAudioGain(fade, false) : 1);
+            return out;
         }
         start = end;
     }
-    return NO_TRANSITION;
+    return out;
+};
+
+/** Single-pass 120Hz transition evaluator returning visual dip intensity and FFmpeg-matched audio gain (zero-alloc outside edges). */
+export const evaluateSceneTransition = (draft: VideoDraft, currentTime: number): Readonly<{ fade: number; audioGain: number }> => {
+    const out: MutableSceneTransition = { fade: 0, audioGain: 1 };
+    evaluateSceneTransitionInto(draft, currentTime, out);
+    return out.fade === 0 && out.audioGain === 1 ? NO_TRANSITION : out;
 };
 
 /** Computes broadcast dip-to-black intensity (0..1) across any scene Fade In / Fade Out boundary. */
@@ -338,14 +371,22 @@ interface SceneBoundary {
     mediaUrl?: string;
 }
 
+const sceneBoundariesCache = new WeakMap<readonly TimelineScene[], SceneBoundary[]>();
+const EMPTY_BOUNDARIES: SceneBoundary[] = [];
+
 export const getSceneBoundaries = (scenes: TimelineScene[] = []): SceneBoundary[] => {
+    if (!scenes.length) return EMPTY_BOUNDARIES;
+    const cached = sceneBoundariesCache.get(scenes);
+    if (cached) return cached;
     let elapsed = 0;
-    return scenes.map((s, idx) => {
+    const bounds = scenes.map((s, idx) => {
         const start = elapsed;
         const end = start + safeNonNeg(s.duration);
         elapsed = end;
         return { id: s.id, idx, start, end, mediaType: s.mediaType || "video", mediaUrl: s.mediaUrl };
     });
+    sceneBoundariesCache.set(scenes, bounds);
+    return bounds;
 };
 
 export interface BodyMediaSlice {

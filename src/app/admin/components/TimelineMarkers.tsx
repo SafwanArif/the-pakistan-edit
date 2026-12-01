@@ -2,6 +2,7 @@
 
 import React from "react";
 import { VideoKeyframe, formatTimecode, clamp } from "@/types/news";
+import { KEYFRAME_PARK_TOLERANCE_SEC } from "@/utils/videoKeyframes";
 import { isActivationKey, isPrimaryPointer } from "../utils/domUtils";
 
 interface TimelineKeyframeDiamondProps {
@@ -92,8 +93,8 @@ const isKeyframeInRange = (kf: VideoKeyframe, rangeStart: number, rangeEnd: numb
 };
 
 const isKeyframeFocusedAt = (kf: VideoKeyframe, currentTime: number): boolean =>
-    Math.abs(kf.time - currentTime) <= 0.06
-    || (kf.easing === 'snap' && kf.pre?.time !== undefined && Math.abs(kf.pre.time - currentTime) <= 0.06);
+    Math.abs(kf.time - currentTime) <= KEYFRAME_PARK_TOLERANCE_SEC
+    || (kf.easing === 'snap' && kf.pre?.time !== undefined && Math.abs(kf.pre.time - currentTime) <= KEYFRAME_PARK_TOLERANCE_SEC);
 
 const getFocusedKeyframeKey = (
     keyframes: VideoKeyframe[],
@@ -107,8 +108,8 @@ const getFocusedKeyframeKey = (
     const rangeEnd = rangeStart + safeDur;
     const kf = keyframes.find((k) => isKeyframeInRange(k, rangeStart, rangeEnd) && isKeyframeFocusedAt(k, currentTime));
     if (!kf) return "";
-    const atPost = Math.abs(currentTime - kf.time) <= 0.06 ? 1 : 0;
-    const atPre = kf.easing === 'snap' && kf.pre?.time !== undefined && Math.abs(currentTime - kf.pre.time) <= 0.06 ? 1 : 0;
+    const atPost = Math.abs(currentTime - kf.time) <= KEYFRAME_PARK_TOLERANCE_SEC ? 1 : 0;
+    const atPre = kf.easing === 'snap' && kf.pre?.time !== undefined && Math.abs(currentTime - kf.pre.time) <= KEYFRAME_PARK_TOLERANCE_SEC ? 1 : 0;
     return `${kf.id}:${atPre}:${atPost}`;
 };
 
@@ -153,7 +154,7 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
                                 variant="pre"
                                 pct={prePct}
                                 displayTime={Math.max(0, preTime - rangeStart)}
-                                isAtPlayhead={Math.abs(currentTime - preTime) <= 0.06}
+                                isAtPlayhead={Math.abs(currentTime - preTime) <= KEYFRAME_PARK_TOLERANCE_SEC}
                                 size={size}
                                 zIndex={zIndex + 1}
                                 jumpTime={preTime}
@@ -165,7 +166,7 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
                                 variant="post"
                                 pct={postPct}
                                 displayTime={Math.max(0, kf.time - rangeStart)}
-                                isAtPlayhead={Math.abs(currentTime - kf.time) <= 0.06}
+                                isAtPlayhead={Math.abs(currentTime - kf.time) <= KEYFRAME_PARK_TOLERANCE_SEC}
                                 size={size}
                                 zIndex={zIndex + 1}
                                 jumpTime={kf.time}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, type VideoDraft, type VideoKeyframe } from "../../types/news";
+import { createDefaultVideoDraft, interpolateKeyframe, type VideoDraft, type VideoKeyframe } from "../../types/news";
 import {
     findParkedKeyframe,
     toggleKeyframeEasing,
@@ -92,5 +92,49 @@ describe("videoKeyframes pure mutation engine", () => {
         });
         expect(updatedPre?.[0]?.pre?.posX).toBe(20);
         expect(updatedPre?.[0]?.posX).toBe(75);
+    });
+
+    it("defaults newly inserted SNAP keyframes to POST and keeps PRE/POST independent even when initially equal", () => {
+        const draft = makeDraft([]);
+        const inserted = upsertKeyframe(draft, {
+            activeDisplayTime: 4.0,
+            existingIndex: -1,
+            effectiveEditSide: "post",
+            activeFraming: { zoom: 100, posX: 50, posY: 100 },
+            isLetterboxActive: false,
+            kind: "snap",
+        });
+        expect(inserted.nextEditSide).toBe("post");
+
+        // Editing PRE when PRE === POST must NOT silently overwrite POST
+        const editedPre = updateKeyframeFraming(makeDraft(inserted.keyframes), {
+            existingIndex: 0,
+            effectiveEditSide: "pre",
+            field: "zoom",
+            val: 140,
+            activeFraming: { zoom: 100, posX: 50, posY: 100 },
+            defaultFraming: { zoom: 100, posX: 50, posY: 100 },
+            isTopBox45: false,
+            isLetterboxActive: false,
+        });
+        expect(editedPre?.[0]?.easing === "snap" && editedPre[0].pre?.zoom).toBe(140);
+        expect(editedPre?.[0]?.zoom).toBe(100);
+    });
+
+    it("glides default -> PRE on a split first SNAP keyframe while holding unsplit first SNAP from t=0", () => {
+        const fb = { zoom: 100, posX: 50, posY: 100 };
+        const splitFirst: VideoKeyframe[] = [
+            { id: "k1", time: 10, zoom: 180, posX: 80, easing: "snap", pre: { time: 4, zoom: 140, posX: 60 } },
+        ];
+        expect(interpolateKeyframe(splitFirst, 0, fb).zoom).toBeCloseTo(100, 4);
+        expect(interpolateKeyframe(splitFirst, 2, fb).zoom).toBeCloseTo(120, 4);
+        expect(interpolateKeyframe(splitFirst, 6, fb).zoom).toBeCloseTo(140, 4);
+        expect(interpolateKeyframe(splitFirst, 10, fb).zoom).toBeCloseTo(180, 4);
+
+        const unsplitFirst: VideoKeyframe[] = [
+            { id: "k1", time: 10, zoom: 180, posX: 80, easing: "snap", pre: { zoom: 140, posX: 60 } },
+        ];
+        expect(interpolateKeyframe(unsplitFirst, 0, fb).zoom).toBeCloseTo(140, 4);
+        expect(interpolateKeyframe(unsplitFirst, 6, fb).zoom).toBeCloseTo(140, 4);
     });
 });

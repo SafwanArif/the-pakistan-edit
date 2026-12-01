@@ -11,7 +11,7 @@ import {
     probeMediaFile, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { buildAssSubtitles, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
-import { buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages, OV_SCALE_FLAGS } from "@/lib/server/ffmpegSceneGraph";
+import { build45ProgressBarYExpr, buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages, OV_SCALE_FLAGS } from "@/lib/server/ffmpegSceneGraph";
 import type { EmblemSpriteMeta, ExportMotionManifest, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
 export const runtime = "nodejs";
@@ -157,6 +157,7 @@ export async function POST(request: Request) {
             const args: string[] = [];
             const filters: string[] = [];
             const concatInputs: string[] = [];
+            const sceneGeoms: { start: number; dur: number; srcWidth: number; srcHeight: number }[] = [];
             let inputIdx = 0;
             let hasAnyRealAudio = false;
 
@@ -258,6 +259,7 @@ export async function POST(request: Request) {
                 }
 
                 if (!isImage && srcInfo.hasAudio && exportAudioVol > 0) hasAnyRealAudio = true;
+                sceneGeoms.push({ start: b.start, dur, srcWidth: srcInfo.width, srcHeight: srcInfo.height });
 
                 const mediaIdx = inputIdx++;
                 let loopTrim = "";
@@ -381,12 +383,16 @@ export async function POST(request: Request) {
             }
 
             if (draft.showProgressBar !== false) {
+                const yExpr = is45 && draft.progressBarAnchor !== "canvas"
+                    ? build45ProgressBarYExpr(exportDraft, sceneGeoms, W, H, mainDuration, hasOutro)
+                    : undefined;
                 const pbar = buildProgressBarFilters(finalVideoLabel, {
                     width: W,
                     height: H,
                     totalDuration: totalExportDuration,
                     targetFps,
                     is916,
+                    yExpr,
                 });
                 filters.push(...pbar.filters);
                 finalVideoLabel = pbar.outputLabel;

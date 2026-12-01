@@ -91,7 +91,7 @@ export interface VideoDraft {
     scenes: TimelineScene[]; keyframes?: VideoKeyframe[]; subtitles?: SubtitleSegment[];
     showSubtitles?: boolean; subtitlePosition?: "bottom" | "middle" | "high";
     subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleSpeakerColor?: boolean;
-    enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean; showProgressBar?: boolean;
+    enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean; showProgressBar?: boolean; progressBarAnchor?: "footage" | "canvas";
     starCues?: StarSpinCue[]; sheenCues?: StarSpinCue[]; sheenDirection?: "ltr" | "rtl"; starMorphDuration?: number; starHoldDuration?: number; starScale?: number;
     starSpinMode?: StarSpinMode; starSequence?: StarSequenceMode; starHoldFeel?: StarHoldFeel;
     enableAmbientBlur?: boolean;
@@ -119,14 +119,21 @@ export const getDefaultVideoFraming = (
     };
 };
 
+/** Returns true when a 4:5 zoom value is below 100% (exposing top/bottom letterbox margins). */
+export const is45LetterboxZoom = (aspectRatio: VideoAspectRatio, zoom: number | undefined): boolean =>
+    aspectRatio === "4:5" && Math.round(finiteOr(zoom, 0)) < 100;
+
 /** Returns true only when a 4:5 timeline can expose top/bottom letterbox margins (< 100% zoom). */
 export const has45LetterboxFraming = (
     draft: Pick<VideoDraft, "aspectRatio" | "defaultFramingByRatio" | "zoom" | "posX" | "posY" | "keyframes">
 ): boolean => {
     if (draft.aspectRatio !== "4:5") return false;
-    if (Math.round(getDefaultVideoFraming(draft, "4:5").zoom) < 100) return true;
-    return Boolean(draft.keyframes?.some((kf) =>
-        Math.round(kf.zoom) < 100 || (kf.easing === "snap" && kf.pre !== undefined && Math.round(kf.pre.zoom) < 100)
+    const kfs = draft.keyframes;
+    const hasStartKeyframe = Boolean(kfs?.some((kf) => Number.isFinite(kf.time) && kf.time <= 0));
+    if (!hasStartKeyframe && is45LetterboxZoom("4:5", getDefaultVideoFraming(draft, "4:5").zoom)) return true;
+    return Boolean(kfs?.some((kf) =>
+        is45LetterboxZoom("4:5", kf.zoom)
+        || (kf.easing === "snap" && kf.time > 0 && kf.pre !== undefined && is45LetterboxZoom("4:5", kf.pre.zoom))
     ));
 };
 
@@ -147,18 +154,20 @@ export const switchVideoAspectRatio = (draft: VideoDraft, nextRatio: VideoAspect
     };
     const nextKeyframes = draft.keyframes?.map((kf): VideoKeyframe => {
         const nextZoom = migrateZoom(kf.zoom);
-        const nextPosY = isNext45 && Math.round(nextZoom) < 100 ? finiteOr(kf.posY, 100) : undefined;
+        const nextPosY = is45LetterboxZoom(nextRatio, nextZoom) ? finiteOr(kf.posY, 100) : undefined;
         if (kf.easing === "snap") {
             const nextPre = kf.pre ? (() => {
                 const preZoom = migrateZoom(kf.pre.zoom);
-                return { ...kf.pre, zoom: preZoom, posY: isNext45 && Math.round(preZoom) < 100 ? finiteOr(kf.pre.posY, 100) : undefined };
+                return { ...kf.pre, zoom: preZoom, posY: is45LetterboxZoom(nextRatio, preZoom) ? finiteOr(kf.pre.posY, 100) : undefined };
             })() : undefined;
             return { ...kf, zoom: nextZoom, posY: nextPosY, pre: nextPre };
         }
         return { ...kf, zoom: nextZoom, posY: nextPosY };
     });
+    const { zoom: _z, posX: _x, posY: _y, ...cleanDraft } = draft;
+    void _z; void _x; void _y;
     return {
-        ...draft, aspectRatio: nextRatio, ...nextFraming,
+        ...cleanDraft, aspectRatio: nextRatio,
         defaultFramingByRatio: { ...framingByRatio, [nextRatio]: nextFraming },
         keyframes: nextKeyframes,
     };
@@ -218,7 +227,7 @@ export const createDefaultVideoDraft = (): VideoDraft => {
             "4:5": { zoom: 0, posX: 50, posY: 100 },
             "16:9": { zoom: 100, posX: 50, posY: 100 },
         },
-        zoom: 100, posX: 50, posY: 100, volume: 1, isMuted: false, normalizeAudio: true,
+        volume: 1, isMuted: false, normalizeAudio: true,
         enableOutro: true, outroDuration: 5, outroCta: DEFAULT_OUTRO_CTA,
         enableAmbientBlur: true, enableLogo: true,
         starCues: [{ id: "star-0", time: 0 }],

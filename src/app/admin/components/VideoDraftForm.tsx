@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { del } from "idb-keyval";
 import { PostMode, VideoDraft, calculatePsychologyPacedScenes, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
+import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { probeVideoMetadata, resetClipBoundFields } from "../hooks/useVideoDraftState";
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
@@ -32,10 +33,10 @@ interface VideoDraftFormProps {
 export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false,
 }) => {
-    const [focusedField, setFocusedField] = useState<string | null>(null);
+    const exportMenuId = useId();
+    const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
     const [isAssetTrayOpen, setIsAssetTrayOpen] = useState(false);
-    const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [urlInput, setUrlInput] = useState("");
     const [prevIsOutro, setPrevIsOutro] = useState(isOutro);
@@ -46,9 +47,12 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
 
     const assetTriggerRef = useRef<HTMLButtonElement>(null);
     const linkBtnRef = useRef<HTMLButtonElement>(null);
-    const exportTriggerRef = useRef<HTMLButtonElement>(null);
+    const exportMenuRef = useRef<HTMLDivElement>(null);
     const isMountedRef = useRef(true);
     useEffect(() => () => { isMountedRef.current = false; }, []);
+    useEffect(() => {
+        if (isExporting && exportMenuRef.current?.matches(":popover-open")) exportMenuRef.current.hidePopover();
+    }, [isExporting]);
 
     const isAnchoredReHook = !isOutro && isSharedReHookScene(draft.scenes, activeSceneIndex);
     const textSceneIndex = isAnchoredReHook ? 0 : activeSceneIndex;
@@ -63,20 +67,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
         setShowLinkInput(false);
         if (reason === "escape") assetTriggerRef.current?.focus();
     }, []);
-    const closeExportMenu = useCallback((reason?: CloseReason) => {
-        setIsExportMenuOpen(false);
-        if (reason === "escape") exportTriggerRef.current?.focus();
-    }, []);
-
     const assetContainerRef = useClickOutside(closeAssetTray, '[data-editorial-popover="true"]', isAssetTrayOpen);
-    const exportContainerRef = useClickOutside(closeExportMenu, undefined, isExportMenuOpen);
-    const clearFocusedField = useCallback((reason?: CloseReason) => {
-        setFocusedField(null);
-        if (reason === "escape" && document.activeElement instanceof HTMLElement && document.activeElement.closest(".tpe-header-tools")) {
-            document.activeElement.blur();
-        }
-    }, []);
-    const headerRowRef = useClickOutside(clearFocusedField, '[data-editorial-popover="true"]', focusedField !== null);
 
     const hasVideo = !!draft.videoUrl;
     const outroDur = draft.outroDuration || 5;
@@ -136,12 +127,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
 
     const handleHeadlineChange = (val: string) => (isOutro ? onChange({ ...draft, outroCta: val }) : updateActiveSceneText({ title: val }));
     const handleSubtitleChange = (val: string) => { if (!isOutro) updateActiveSceneText({ subtitle: val }); };
-
-    const handleToolsBlurCapture = (e: React.FocusEvent<HTMLDivElement>) => {
-        const next = e.relatedTarget as Element | null;
-        if (next && (e.currentTarget.contains(next) || next.closest('[data-editorial-popover="true"]'))) return;
-        setFocusedField(null);
-    };
 
     const getElasticProps = (field: string, expandedFlex: number, idleFlex: number, disabled = false) => {
         const isFocused = focusedField === field;
@@ -304,14 +289,12 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                     )}
                 </div>
 
-                {/* Export Cluster */}
-                <div className="tpe-nav-cluster tpe-export-cluster" ref={exportContainerRef}>
+                {/* Export Cluster (Native Top-Layer Popover) */}
+                <div className="tpe-nav-cluster tpe-export-cluster">
                     <button
-                        ref={exportTriggerRef}
                         type="button"
-                        aria-expanded={isExportMenuOpen}
+                        popoverTarget={exportMenuId}
                         aria-haspopup="menu"
-                        onClick={() => setIsExportMenuOpen((prev) => !prev)}
                         disabled={isExporting}
                         className="tpe-nav-btn tpe-btn-primary tpe-export-trigger"
                         title="Export Final MP4 or Transparent PNG Overlays"
@@ -320,38 +303,36 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                         {isExporting ? "EXPORTING..." : "EXPORT"}
                     </button>
 
-                    {isExportMenuOpen && !isExporting && (
-                        <div role="menu" aria-label="Export options" className="tpe-asset-tray-expanded tpe-flex-col tpe-export-menu">
-                            <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => { setIsExportMenuOpen(false); onExportMP4(); }}
-                                className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn"
-                                title="Composite video, logo, category, headline, and source directly in-app"
-                            >
-                                🎬 FINAL VIDEO (.MP4)
-                            </button>
-                            <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => { setIsExportMenuOpen(false); onExportOverlay(); }}
-                                className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
-                                title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP"
-                            >
-                                🖼️ PNG OVERLAYS (.ZIP)
-                            </button>
-                            <button
-                                type="button"
-                                role="menuitem"
-                                disabled={!draft.subtitles?.length}
-                                onClick={() => { setIsExportMenuOpen(false); downloadSrtFile(draft); }}
-                                className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
-                                title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Subtitles drawer"}
-                            >
-                                📝 SUBTITLES (.SRT)
-                            </button>
-                        </div>
-                    )}
+                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" className="tpe-asset-tray-expanded tpe-flex-col tpe-export-menu">
+                        <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => { exportMenuRef.current?.hidePopover(); onExportMP4(); }}
+                            className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn"
+                            title="Composite video, logo, category, headline, and source directly in-app"
+                        >
+                            🎬 FINAL VIDEO (.MP4)
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => { exportMenuRef.current?.hidePopover(); onExportOverlay(); }}
+                            className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
+                            title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP"
+                        >
+                            🖼️ PNG OVERLAYS (.ZIP)
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            disabled={!draft.subtitles?.length}
+                            onClick={() => { exportMenuRef.current?.hidePopover(); downloadSrtFile(draft); }}
+                            className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
+                            title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Subtitles drawer"}
+                        >
+                            📝 SUBTITLES (.SRT)
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

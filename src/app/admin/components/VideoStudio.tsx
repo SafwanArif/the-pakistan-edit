@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
-import { setExportStatus, type ExportProgressState } from "../utils/exportEngine";
+import { useExportController } from "../hooks/useExportController";
 import { VideoDraftForm } from "./VideoDraftForm";
 import { StudioVideoMonitor } from "./StudioVideoMonitor";
 import { TimelineStoryboard } from "./TimelineStoryboard";
@@ -20,15 +20,13 @@ interface VideoStudioProps {
  * playback when Video mode is active, and loads `videoExportEngine` strictly on export click.
  */
 export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
-    const [exportStatus, setExportStatusState] = useState<ExportProgressState | null>(null);
-    const [isExporting, setIsExporting] = useState(false);
+    const { exportStatus, isExporting, closeExport, cancelExport, runExport } = useExportController();
     const [isMobileScenesOpen, setIsMobileScenesOpen] = useState(false);
     const [isCardScrubbing, setIsCardScrubbing] = useState(false);
     const [cardScrubTime, setCardScrubTime] = useState<number | null>(null);
     const wasPlayingBeforeCardScrubRef = useRef(false);
     const isCardScrubbingRef = useRef(false);
     const audioUnlockRef = useRef<(() => void) | null>(null);
-    const exportAbortRef = useRef<AbortController | null>(null);
 
     const {
         isMounted,
@@ -92,51 +90,20 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         }
     }, [seekTo, handleTogglePlay]);
 
-    useEffect(() => () => {
-        exportAbortRef.current?.abort();
-    }, []);
+    const runVideoExport = useCallback((kind: 'overlay' | 'mp4') => {
+        void runExport(
+            async (onStatus, signal) => {
+                const mod = await import("../utils/videoExportEngine");
+                if (kind === 'overlay') await mod.runVideoOverlayExport(videoDraftRef.current, onStatus, signal);
+                else await mod.runVideoMP4Export(videoDraftRef.current, onStatus, signal);
+            },
+            kind === 'overlay' ? "VIDEO_OVERLAY_EXPORT_ERROR:" : "VIDEO_MP4_EXPORT_ERROR:",
+            { replaceActive: true }
+        );
+    }, [runExport]);
 
-    const handleCloseExport = useCallback(() => {
-        setExportStatus(setExportStatusState, null);
-    }, []);
-
-    const handleCancelExport = useCallback(() => {
-        exportAbortRef.current?.abort();
-        exportAbortRef.current = null;
-        setIsExporting(false);
-        setExportStatus(setExportStatusState, null);
-    }, []);
-
-    const runExport = useCallback(async (kind: 'overlay' | 'mp4') => {
-        exportAbortRef.current?.abort();
-        const controller = new AbortController();
-        exportAbortRef.current = controller;
-        setIsExporting(true);
-        const onStatus = (msg: ExportProgressState | null) => {
-            if (!controller.signal.aborted) setExportStatusState(msg);
-        };
-        try {
-            const mod = await import("../utils/videoExportEngine");
-            if (kind === 'overlay') {
-                await mod.runVideoOverlayExport(videoDraftRef.current, onStatus, controller.signal);
-            } else {
-                await mod.runVideoMP4Export(videoDraftRef.current, onStatus, controller.signal);
-            }
-        } catch (err) {
-            console.error(kind === 'overlay' ? "VIDEO_OVERLAY_EXPORT_ERROR:" : "VIDEO_MP4_EXPORT_ERROR:", err);
-            if (!controller.signal.aborted) {
-                setExportStatus(onStatus, `Export Error: ${err instanceof Error ? err.message : "Export failed"}`, 4000);
-            }
-        } finally {
-            if (exportAbortRef.current === controller) {
-                exportAbortRef.current = null;
-                setIsExporting(false);
-            }
-        }
-    }, []);
-
-    const handleExportVideoOverlay = useCallback(() => void runExport('overlay'), [runExport]);
-    const handleExportVideoMP4 = useCallback(() => void runExport('mp4'), [runExport]);
+    const handleExportVideoOverlay = useCallback(() => runVideoExport('overlay'), [runVideoExport]);
+    const handleExportVideoMP4 = useCallback(() => runVideoExport('mp4'), [runVideoExport]);
 
     const handleTogglePlaybackMode = useCallback(() => {
         setPlaybackMode((m) => (m === 'play-all' ? 'loop-angle' : 'play-all'));
@@ -200,8 +167,8 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                     status={exportStatus.status}
                     percent={exportStatus.percent}
                     detail={exportStatus.detail}
-                    onClose={handleCloseExport}
-                    onCancel={handleCancelExport}
+                    onClose={closeExport}
+                    onCancel={cancelExport}
                 />
             )}
 

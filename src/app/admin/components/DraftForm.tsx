@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo } from "react";
 import type { Draft, PostMode } from "@/types/news";
 import { EDITORIAL_STEPS } from "@/config/editorial";
 import { useAssetManager } from "../hooks/useAssetManager";
-import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
+import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { DraftResolver } from "../utils/dataAccessors";
 import { UnifiedAssetToolbar } from "./UnifiedAssetToolbar";
 import { EditorialField } from "./EditorialField";
@@ -27,28 +27,16 @@ export const DraftForm: React.FC<DraftFormProps> = React.memo(({
     draft, onChange, onSubmit, step, setStep, onReset, isExporting = false, mode, onModeChange,
 }) => {
     const { resolving, resolve, ingestFile, clearAsset } = useAssetManager(draft, onChange);
-    const [focusedField, setFocusedField] = useState<string | null>(null);
-    const clearFocusedField = useCallback((reason?: CloseReason) => {
-        setFocusedField(null);
-        if (reason === "escape" && document.activeElement instanceof HTMLElement && document.activeElement.closest(".tpe-header-tools")) {
-            document.activeElement.blur();
-        }
-    }, []);
-    const headerRowRef = useClickOutside(clearFocusedField, '[data-editorial-popover="true"]', focusedField !== null);
+    const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
 
     const handleUpload = useCallback((file: File) => ingestFile(file, step), [ingestFile, step]);
     const handleLink = useCallback((url: string) => resolve(url, step), [resolve, step]);
     const handleClear = useCallback(() => clearAsset(step), [clearAsset, step]);
-    const handleFocusField = useCallback((fieldId: string) => setFocusedField(fieldId), []);
+    const handleFocusField = useCallback((fieldId: string) => setFocusedField(fieldId), [setFocusedField]);
     const goToStep = useCallback((next: number) => {
         setFocusedField(null);
         void Promise.resolve(setStep(next)).catch((err) => console.error("STEP_CHANGE_ERROR:", err));
-    }, [setStep]);
-    const handleToolsBlurCapture = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
-        const next = e.relatedTarget;
-        if ((next instanceof Node && e.currentTarget.contains(next)) || (next instanceof Element && next.closest('[data-editorial-popover="true"]'))) return;
-        setFocusedField(null);
-    }, []);
+    }, [setFocusedField, setStep]);
 
     const config = useMemo(() => {
         if (step >= 3) {

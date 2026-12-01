@@ -9,20 +9,27 @@ interface FocalSliderProps {
     min: number;
     max: number;
     value: number;
+    defaultValue?: number;
     field: string;
     unit?: string;
     onChange: (field: string, val: number, min: number, max: number) => void;
 }
 
 /** Controlled slider and numeric input pair for focal zoom and pan coordinates. */
-export const FocalSlider = React.memo<FocalSliderProps>(({ label, min, max, value, field, unit = "", onChange }) => {
+export const FocalSlider = React.memo<FocalSliderProps>(({ label, min, max, value, defaultValue, field, unit = "", onChange }) => {
     const safeValue = Number.isFinite(value) ? clamp(Math.round(value), min, max) : min;
+    const resetValue = defaultValue !== undefined ? clamp(Math.round(defaultValue), min, max) : undefined;
     const committedText = `${safeValue}${unit}`;
     const commitNumeric = (raw: string) => {
         const parsed = parseInt(raw, 10);
         if (Number.isNaN(parsed)) return;
         const next = clamp(parsed, min, max);
         if (next !== safeValue) onChange(field, next, min, max);
+    };
+    const handleReset = () => {
+        if (resetValue === undefined || resetValue === safeValue) return;
+        buffered.clearEdit();
+        onChange(field, resetValue, min, max);
     };
     const buffered = useBufferedInput({
         onCommit: commitNumeric,
@@ -32,7 +39,13 @@ export const FocalSlider = React.memo<FocalSliderProps>(({ label, min, max, valu
 
     return (
         <div className="tpe-focal-slider">
-            <span className="tpe-focal-slider-label">{label}</span>
+            <span
+                className="tpe-focal-slider-label"
+                title={resetValue !== undefined ? `${label} (double-click to reset to ${resetValue}${unit})` : undefined}
+                onDoubleClick={handleReset}
+            >
+                {label}
+            </span>
             <div className="tpe-focal-slider-track">
                 <input
                     type="range"
@@ -41,6 +54,8 @@ export const FocalSlider = React.memo<FocalSliderProps>(({ label, min, max, valu
                     min={min}
                     max={max}
                     value={safeValue}
+                    title={resetValue !== undefined ? `Drag to adjust (Alt+Click to reset to ${resetValue}${unit})` : undefined}
+                    onClick={(e) => { if (e.altKey) handleReset(); }}
                     onChange={(e) => { buffered.clearEdit(); commitNumeric(e.target.value); }}
                 />
             </div>

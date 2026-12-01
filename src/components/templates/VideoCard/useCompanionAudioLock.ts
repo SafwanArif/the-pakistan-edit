@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { wrapMediaTime, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
-import { isAbortError } from "@/app/admin/utils/exportEngine";
+import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { clampMediaTarget } from "./dualDeckHelpers";
 import { computeEffectiveVolume } from "./videoCardGeometry";
 import {

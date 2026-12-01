@@ -49,7 +49,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
     const pct = safeDuration > 0 ? clamp((safeLocalTime / safeDuration) * 100, 0, 100) : 0;
     const durLabel = safeDuration.toFixed(1);
 
-    const paintDom = useCallback((loc: number, lastState?: { pct: number; label: string }) => {
+    const paintDom = useCallback((loc: number, lastState?: { pct: number; tenths: number }) => {
         const clampedLoc = clamp(loc, 0, safeDuration);
         const nextPct = safeDuration > 0 ? clamp((clampedLoc / safeDuration) * 100, 0, 100) : 0;
         if (!lastState || Number.isNaN(lastState.pct) || Math.abs(nextPct - lastState.pct) >= 0.02) {
@@ -57,9 +57,10 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
             if (fillRef.current) fillRef.current.style.transform = `scaleX(${nextPct / 100})`;
             if (needleRailRef.current) needleRailRef.current.style.transform = `translate3d(${nextPct}%, 0, 0)`;
         }
-        const nextLabel = `${formatTimecode(clampedLoc)} / ${durLabel}s`;
-        if (!lastState || nextLabel !== lastState.label) {
-            if (lastState) lastState.label = nextLabel;
+        const tenths = Math.round(clampedLoc * 10);
+        if (!lastState || tenths !== lastState.tenths) {
+            if (lastState) lastState.tenths = tenths;
+            const nextLabel = `${formatTimecode(clampedLoc)} / ${durLabel}s`;
             const el = timeLabelRef.current;
             if (el) {
                 if (el.firstChild) el.firstChild.nodeValue = nextLabel;
@@ -86,7 +87,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
     // Glide active scene card scrubber needle, fill bar, and timestamp at native 120Hz (0 React renders)
     useEffect(() => {
         if (!isSceneActive || !isPlaying || isDragging || !liveClock || safeDuration <= 0) return;
-        const lastState = { pct: NaN, label: "" };
+        const lastState = { pct: NaN, tenths: -1 };
         paintDom(liveClock.getTime() - safeStart, lastState);
         const unsubscribe = liveClock.subscribe((frame) => paintDom(frame.time - safeStart, lastState));
         return () => {
@@ -135,7 +136,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
         finishDrag(latestDragTimeRef.current ?? currentTime);
     };
 
-    const handleJumpKeyframe = useCallback((t: number) => onSeek(clamp(t, safeStart, maxT)), [onSeek, safeStart, maxT]);
+    const handleJumpKeyframe = useCallback((t: number) => onSeek(clamp(t, safeStart, resolvedEnd)), [onSeek, safeStart, resolvedEnd]);
 
     return (
         <div onClick={stopEventPropagation} className="tpe-card-scrubber" dir="ltr">

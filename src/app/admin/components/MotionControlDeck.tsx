@@ -14,12 +14,13 @@ import { generateShortId } from "@/utils/idUtils";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { ScrubPillSlider } from "./ScrubPillSlider";
-import { SnapCap } from "./FramingToolbarPrimitives";
+import { SnapCap, useLiveLetterbox } from "./FramingToolbarPrimitives";
 
 interface MotionControlDeckProps {
     draft: VideoDraft;
     activeDisplayTime: number;
     isPlaying?: boolean;
+    isLetterboxActive?: boolean;
     liveClock?: LivePlaybackClock;
     storyStart: number;
     onUpdateDraft: (draft: VideoDraft) => void;
@@ -108,6 +109,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     draft,
     activeDisplayTime,
     isPlaying = false,
+    isLetterboxActive = false,
     liveClock,
     storyStart,
     onUpdateDraft,
@@ -129,6 +131,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     const rawSheenCues = draft.sheenCues ?? EMPTY_SHEEN_CUES;
     const isLogoOpen = activeAsset === 'logo';
     const isWordmarkOpen = activeAsset === 'wordmark';
+    const isProgressOpen = activeAsset === 'progress';
     const sortedCues = useMemo(
         () => (isLogoOpen ? rawCues.toSorted((a, b) => a.time - b.time) : rawCues),
         [isLogoOpen, rawCues]
@@ -183,6 +186,13 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
             if (trackSheen) setBtnText(sheenBtn, `+ ✦ AT ${tc}`);
         };
     }, [isPlaying, isLogoOpen, isWordmarkOpen, logoOn, liveClock]);
+
+    const isCurrentFrameLetterbox = useLiveLetterbox(
+        Boolean(isLetterboxActive),
+        isPlaying,
+        liveClock,
+        isProgressOpen && progressBarOn && draft.aspectRatio === '4:5'
+    );
 
     const hasHookCue = useMemo(
         () => (isLogoOpen ? sortedCues.some((c) => c.time <= 0.15) : false),
@@ -301,7 +311,6 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     };
 
     const isTextOpen = activeAsset === 'text';
-    const isProgressOpen = activeAsset === 'progress';
 
     return (
         <div className="tpe-flex-col tpe-motion-deck">
@@ -324,6 +333,8 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
                 </div>
             </div>
 
+            {activeAsset !== null && (
+                <div className="tpe-deck-surface tpe-flex-col tpe-motion-panel">
             {isTextOpen && (
                 <div className="tpe-flex-row tpe-motion-channel">
                     <div className="tpe-flex-col tpe-motion-channel-copy">
@@ -343,20 +354,71 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
             )}
 
             {isProgressOpen && (
-                <div className="tpe-flex-row tpe-motion-channel">
-                    <div className="tpe-flex-col tpe-motion-channel-copy">
-                        <span className="tpe-motion-channel-title">PROGRESS BAR</span>
-                        <span className="tpe-motion-channel-sub">Minimal 6px gold timeline line on preview &amp; export (bottom on 4:5/16:9, top on 9:16)</span>
+                <div className="tpe-flex-col tpe-motion-channel-stack">
+                    <div className="tpe-flex-row tpe-motion-channel-head">
+                        <div className="tpe-flex-col tpe-motion-channel-copy">
+                            <span className="tpe-motion-channel-title">PROGRESS BAR</span>
+                            <span className="tpe-motion-channel-sub">4px gold timeline line on preview &amp; export</span>
+                        </div>
+                        <button
+                            type="button"
+                            aria-pressed={progressBarOn}
+                            onClick={() => onUpdateDraft({ ...draft, showProgressBar: !progressBarOn })}
+                            className="tpe-mode-btn tpe-motion-toggle"
+                            data-active={progressBarOn}
+                        >
+                            {progressBarOn ? 'ON' : 'OFF'}
+                        </button>
                     </div>
-                    <button
-                        type="button"
-                        aria-pressed={progressBarOn}
-                        onClick={() => onUpdateDraft({ ...draft, showProgressBar: !progressBarOn })}
-                        className="tpe-mode-btn tpe-motion-toggle"
-                        data-active={progressBarOn}
-                    >
-                        {progressBarOn ? 'ON' : 'OFF'}
-                    </button>
+                    {progressBarOn && draft.aspectRatio === '4:5' && (() => {
+                        const isPlacementLockedToCanvas = !isCurrentFrameLetterbox;
+                        const isCanvasPinned = isPlacementLockedToCanvas || draft.progressBarAnchor === 'canvas';
+                        return (
+                            <div className="tpe-flex-col tpe-framing-section-tight">
+                                <div className="tpe-flex-row tpe-motion-channel-head">
+                                    <span className="tpe-motion-channel-title">4:5 PLACEMENT</span>
+                                    <div
+                                        className="tpe-nested-action-row tpe-nested-capsule"
+                                        role="group"
+                                        aria-label="4:5 progress bar placement"
+                                        data-locked={isPlacementLockedToCanvas || undefined}
+                                    >
+                                        <button
+                                            type="button"
+                                            disabled={isPlacementLockedToCanvas}
+                                            aria-pressed={!isCanvasPinned}
+                                            onClick={() => onUpdateDraft({ ...draft, progressBarAnchor: 'footage' })}
+                                            className="tpe-mode-btn tpe-motion-toggle"
+                                            data-active={!isCanvasPinned}
+                                            title={isPlacementLockedToCanvas
+                                                ? 'Zoom out below 100% to attach progress bar below the video'
+                                                : 'Attach 4px gold bar directly below the 4:5 video box (auto-docks to canvas bottom at ≥100% zoom & Outro)'}
+                                        >
+                                            BELOW VIDEO
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isPlacementLockedToCanvas}
+                                            aria-pressed={isCanvasPinned}
+                                            onClick={() => onUpdateDraft({ ...draft, progressBarAnchor: 'canvas' })}
+                                            className="tpe-mode-btn tpe-motion-toggle"
+                                            data-active={isCanvasPinned}
+                                            title={isPlacementLockedToCanvas
+                                                ? 'Hard-defaulted to canvas bottom at ≥100% zoom'
+                                                : 'Pin 4px gold bar permanently to the bottom edge of the 4:5 canvas'}
+                                        >
+                                            CANVAS BOTTOM
+                                        </button>
+                                    </div>
+                                </div>
+                                <span className="tpe-motion-channel-sub">
+                                    {isPlacementLockedToCanvas
+                                        ? 'Locked to canvas bottom at ≥100% zoom — zoom out (<100%) to enable.'
+                                        : 'Tracks below zoomed-out footage or pins to canvas bottom.'}
+                                </span>
+                            </div>
+                        );
+                    })()}
                 </div>
             )}
 
@@ -514,6 +576,8 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
                         </div>
                     )}
                 </>
+            )}
+                </div>
             )}
         </div>
     );

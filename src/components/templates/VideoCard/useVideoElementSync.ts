@@ -2,7 +2,7 @@
 
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, type SyntheticEvent } from "react";
 import { VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, type PlaybackSyncProfile } from "@/types/news";
-import { isAbortError } from "@/app/admin/utils/exportEngine";
+import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
 import { clampMediaTarget, getNextCutMediaTarget, isStandbyReadyAt, preParkStandbyDeck } from "./dualDeckHelpers";
 import { useAmbientCanvasPainter } from "./useAmbientCanvasPainter";

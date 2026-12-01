@@ -12,7 +12,7 @@ const get2dCtx = (canvas: HTMLCanvasElement | null): CanvasRenderingContext2D | 
     if (!canvas) return null;
     const cached = ctxCache.get(canvas);
     if (cached) return cached;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) ?? canvas.getContext('2d', { alpha: false });
     if (ctx) ctxCache.set(canvas, ctx);
     return ctx;
 };
@@ -85,28 +85,40 @@ export const useAmbientCanvasPainter = ({
     const lastAmbientPaintRef = useRef(0);
     const ambientTickCountRef = useRef(0);
     const lastPaintedVideoTimeRef = useRef(-1);
+    const paintedTopRef = useRef(false);
+    const paintedBotRef = useRef(false);
     const prevBlurActiveRef = useRef(ambientBlurActive);
     const configRef = useRef({ ambientBlurActive, isHeavyVideo });
-    const ambientCropRef = useRef<AmbientCropRect>(ambientCrop);
-    const ambientVisibilityRef = useRef<AmbientVisibilityState>(ambientVisibility);
+    const ambientCropRef = useRef<AmbientCropRect>({ ...ambientCrop });
+    const ambientVisibilityRef = useRef<AmbientVisibilityState>({ ...ambientVisibility });
 
     useLayoutEffect(() => {
         configRef.current.ambientBlurActive = ambientBlurActive;
         configRef.current.isHeavyVideo = isHeavyVideo;
     }, [ambientBlurActive, isHeavyVideo]);
 
+    // Release Canvas2D GPU backing textures immediately on unmount (e.g. switching studio modes)
+    useEffect(() => () => {
+        for (const ref of Object.values(ambientCanvases)) {
+            const c = ref.current;
+            if (c) { c.width = 0; c.height = 0; }
+        }
+    }, [ambientCanvases]);
+
     // Clear ambient reflection canvases and reset paint cache whenever the video source is cleared or replaced
     useEffect(() => {
         lastPaintedVideoTimeRef.current = -1;
         lastAmbientPaintRef.current = 0;
         ambientTickCountRef.current = 0;
+        paintedTopRef.current = false;
+        paintedBotRef.current = false;
         if (!ambientBlurActive) return;
-        for (const ref of [far, mid, near, topFar, topMid, topNear]) {
+        for (const ref of Object.values(ambientCanvases)) {
             const c = ref.current;
             const ctx = get2dCtx(c);
             if (c && ctx) ctx.clearRect(0, 0, c.width, c.height);
         }
-    }, [videoSrc, ambientBlurActive]);
+    }, [videoSrc, ambientBlurActive, ambientCanvases]);
 
     const paintAmbientCanvas = useCallback((video: HTMLVideoElement, force = false) => {
         if (
@@ -115,11 +127,19 @@ export const useAmbientCanvasPainter = ({
             video.readyState < 2 || !video.videoWidth || !video.videoHeight
         ) return;
         const { topVisible, botVisible } = ambientVisibilityRef.current;
+        if (!topVisible) paintedTopRef.current = false;
+        if (!botVisible) paintedBotRef.current = false;
         if (!topVisible && !botVisible) return;
-        if (!force && Math.abs(video.currentTime - lastPaintedVideoTimeRef.current) < 0.001) return;
+
+        // First frame after a hidden top/bottom stack becomes visible bypasses throttle & paints all 3 tiers (zero black flash)
+        const needTopReveal = topVisible && !paintedTopRef.current;
+        const needBotReveal = botVisible && !paintedBotRef.current;
+        const urgent = force || needTopReveal || needBotReveal;
+
+        if (!urgent && Math.abs(video.currentTime - lastPaintedVideoTimeRef.current) < 0.001) return;
         const now = performance.now();
         const minInterval = configRef.current.isHeavyVideo ? 120 : (isCameraGlidingRef.current ? 80 : 48);
-        if (!force && now - lastAmbientPaintRef.current < minInterval) return;
+        if (!urgent && now - lastAmbientPaintRef.current < minInterval) return;
         lastAmbientPaintRef.current = now;
         lastPaintedVideoTimeRef.current = video.currentTime;
         const tick = ++ambientTickCountRef.current;
@@ -137,10 +157,12 @@ export const useAmbientCanvasPainter = ({
 
             if (botVisible) {
                 const botSrcY = visY + visH * 0.55;
-                paintTieredStack(video, near.current, mid.current, far.current, sx, botSrcY, sw, Math.max(1, visY + visH - botSrcY), paintMid, paintFar);
+                paintTieredStack(video, near.current, mid.current, far.current, sx, botSrcY, sw, Math.max(1, visY + visH - botSrcY), paintMid || needBotReveal, paintFar || needBotReveal);
+                paintedBotRef.current = true;
             }
             if (topVisible) {
-                paintTieredStack(video, topNear.current, topMid.current, topFar.current, sx, visY, sw, Math.max(1, visH * 0.45), paintMid, paintFar);
+                paintTieredStack(video, topNear.current, topMid.current, topFar.current, sx, visY, sw, Math.max(1, visH * 0.45), paintMid || needTopReveal, paintFar || needTopReveal);
+                paintedTopRef.current = true;
             }
         } catch { /* ignore cross-origin canvas taint */ }
     }, [ctxRef, isCameraGlidingRef]);
@@ -155,8 +177,10 @@ export const useAmbientCanvasPainter = ({
         const { isPlaying, isScrubbing } = ctxRef.current;
         if (isPlaying && !isScrubbing && prevActive === ambientBlurActive) return;
         if (!isPlaying || isScrubbing) {
-            ambientCropRef.current = { xFrac, wFrac, yFrac, hFrac };
-            ambientVisibilityRef.current = { topVisible, botVisible };
+            const c = ambientCropRef.current;
+            c.xFrac = xFrac; c.wFrac = wFrac; c.yFrac = yFrac; c.hFrac = hFrac;
+            const v = ambientVisibilityRef.current;
+            v.topVisible = topVisible; v.botVisible = botVisible;
         }
         const video = getActiveVideo();
         if (video) paintAmbientCanvas(video, true);

@@ -45,7 +45,7 @@ describe("admin/utils Batch 5 hardened helpers", () => {
             { id: "k1", time: 2, zoom: 110, posX: 50, easing: "smooth" as const },
             { id: "k2", time: 6, zoom: 130, posX: 40, easing: "snap" as const, pre: { time: 5, zoom: 110, posX: 50 } },
         ];
-        expect(getKeyframeTelemetryTint(kfs, Number.NaN, "post", false).color).toBe("var(--ui-text-dim)");
+        expect(getKeyframeTelemetryTint(kfs, Number.NaN, "post", false)).toBe("var(--ui-text-dim)");
         expect(resolveKeyframeJumpStop(kfs, 5.5, "prev")).toEqual({ time: 5, side: "pre" });
         expect(resolveKeyframeJumpStop(kfs, 5.5, "next")).toEqual({ time: 6, side: "post" });
         expect(resolveKeyframeJumpStop(kfs, Number.NaN, "next")).toEqual({ time: 2, side: "post" });

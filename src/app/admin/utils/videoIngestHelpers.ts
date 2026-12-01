@@ -160,10 +160,9 @@ export const normalizeHydratedVideoDraft = (
         };
     }
     draft.defaultFramingByRatio = defaultFramingByRatio;
-    const activeFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
-    draft.zoom = activeFraming.zoom;
-    draft.posX = activeFraming.posX;
-    draft.posY = activeFraming.posY;
+    delete draft.zoom;
+    delete draft.posX;
+    delete draft.posY;
     draft.sourceFrameLogUrl = normalizeFrameLogUrl(draft.sourceFrameLogUrl);
     if (!Array.isArray(draft.scenes) || draft.scenes.length === 0) {
         draft.scenes = baseDraft.scenes;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { VideoKeyframe } from "../../types/news";
+import { createDefaultVideoDraft, ensureSortedKeyframes, evaluateSceneTransition, evaluateSceneTransitionInto, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, type VideoKeyframe } from "../../types/news";
 import { interpolateKeyframe, interpolateKeyframeInto } from "../videoTimeline";
 import { createLivePlaybackClock } from "../../app/admin/utils/livePlaybackClock";
 
@@ -36,9 +36,43 @@ describe("120Hz zero-allocation helpers", () => {
         expect(clock.getTime()).toBe(3.75);
         expect(seen).toEqual([2.5, 3.75]);
 
+        clock.setTime(4.25);
+        expect(clock.getTime()).toBe(4.25);
+        expect(seen).toEqual([2.5, 3.75]);
+
         unsub();
         clock.emit(5.0);
         expect(clock.getTime()).toBe(5.0);
         expect(seen).toEqual([2.5, 3.75]);
+    });
+
+    it("WeakMap-caches timeline spans/boundaries/sorted keyframes by identity and keeps evaluateSceneTransitionInto in parity", () => {
+        const draft = createDefaultVideoDraft();
+        expect(getTimelineStructure(draft.scenes)).toBe(getTimelineStructure(draft.scenes));
+        expect(getSceneMediaSpans(draft.scenes)).toBe(getSceneMediaSpans(draft.scenes));
+        expect(getSceneBoundaries(draft.scenes)).toBe(getSceneBoundaries(draft.scenes));
+
+        const clonedScenes = [...draft.scenes];
+        expect(getSceneMediaSpans(clonedScenes)).not.toBe(getSceneMediaSpans(draft.scenes));
+
+        const alreadySorted: VideoKeyframe[] = [
+            { id: "k1", time: 1, zoom: 110, posX: 50, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 140, posX: 60, easing: "smooth" },
+        ];
+        expect(ensureSortedKeyframes(alreadySorted)).toBe(alreadySorted);
+
+        const unsorted: VideoKeyframe[] = [alreadySorted[1]!, alreadySorted[0]!];
+        const sortedOnce = ensureSortedKeyframes(unsorted);
+        expect(sortedOnce.map((k) => k.id)).toEqual(["k1", "k2"]);
+        expect(ensureSortedKeyframes(unsorted)).toBe(sortedOnce);
+
+        const out = { fade: 0, audioGain: 1 };
+        for (const t of [0, 0.05, 2.0, 3.95, 4.02, 7.95, 10.0]) {
+            const expected = evaluateSceneTransition(draft, t);
+            const res = evaluateSceneTransitionInto(draft, t, out);
+            expect(res).toBe(out);
+            expect(res.fade).toBeCloseTo(expected.fade, 6);
+            expect(res.audioGain).toBeCloseTo(expected.audioGain, 6);
+        }
     });
 });

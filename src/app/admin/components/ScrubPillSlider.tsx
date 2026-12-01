@@ -12,6 +12,8 @@ interface ScrubPillSliderProps {
     max: number;
     step?: number;
     unit?: string;
+    defaultValue?: number;
+    disabled?: boolean;
     accentColor?: string;
     width?: string;
     height?: string;
@@ -39,6 +41,8 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
     max,
     step = 1,
     unit = "%",
+    defaultValue,
+    disabled = false,
     accentColor = "var(--ui-accent)",
     width = "96px",
     height = "24px",
@@ -52,8 +56,10 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
     const safeVal = Number.isFinite(value) ? clamp(value, min, max) : min;
     const roundedVal = Math.round(safeVal);
     const span = Math.max(1, max - min);
-    const pct = clamp(((safeVal - min) / span) * 100, 0, 100);
+    const dragSpan = Math.min(span, step * 100);
+    const pct = clamp(((roundedVal - min) / span) * 100, 0, 100);
     const pillStyle = { width, height, "--pill-accent": accentColor } as React.CSSProperties;
+    const resetVal = defaultValue !== undefined ? clamp(defaultValue, min, max) : undefined;
 
     const buffered = useBufferedInput({
         onCommit: (raw) => {
@@ -63,6 +69,15 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
         onExit: () => { requestAnimationFrame(() => pillRef.current?.focus()); },
     });
 
+    const [prevDisabled, setPrevDisabled] = useState(disabled);
+    if (disabled !== prevDisabled) {
+        setPrevDisabled(disabled);
+        if (disabled) {
+            if (isDragging) setIsDragging(false);
+            if (buffered.isEditing) buffered.clearEdit();
+        }
+    }
+
     const cancelDrag = (pointerId?: number) => {
         const state = dragRef.current;
         if (!state || (pointerId !== undefined && state.pointerId !== pointerId)) return;
@@ -70,7 +85,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
         setIsDragging(false);
     };
 
-    if (buffered.isEditing) {
+    if (buffered.isEditing && !disabled) {
         return (
             <input
                 type="text"
@@ -97,27 +112,32 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
             ref={pillRef}
             dir="ltr"
             role="slider"
-            tabIndex={0}
+            tabIndex={disabled ? -1 : 0}
             aria-label={label}
+            aria-disabled={disabled || undefined}
             aria-valuemin={min}
             aria-valuemax={max}
             aria-valuenow={roundedVal}
             aria-valuetext={`${roundedVal}${unit}`}
             className="tpe-scrubber tpe-scrub-pill"
             data-dragging={isDragging}
-            title={title || `${label}: drag horizontally to scrub (Shift for fine control) or click to type`}
+            data-disabled={disabled || undefined}
+            title={title || `${label}: drag to scrub (Shift fine, click to type${resetVal !== undefined ? ", Alt+Click to reset" : ""})`}
             style={pillStyle}
             onPointerDown={(e) => {
-                if (!isPrimaryPointer(e) || dragRef.current) return;
+                if (disabled || !isPrimaryPointer(e) || dragRef.current) return;
                 safeSetPointerCapture(e.currentTarget, e.pointerId);
                 dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startVal: safeVal, lastEmitted: roundedVal, moved: false, lastShift: e.shiftKey };
-                setIsDragging(true);
             }}
             onPointerMove={(e) => {
                 const state = dragRef.current;
                 if (!state || e.pointerId !== state.pointerId) return;
+                if (disabled) { cancelDrag(e.pointerId); return; }
                 const dx = e.clientX - state.startX;
-                if (!state.moved && Math.abs(dx) > 3) state.moved = true;
+                if (!state.moved && Math.abs(dx) > 3) {
+                    state.moved = true;
+                    setIsDragging(true);
+                }
                 if (!state.moved) return;
                 if (e.shiftKey !== state.lastShift) {
                     state.startX = e.clientX;
@@ -126,7 +146,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
                     return;
                 }
                 const speed = e.shiftKey ? 0.25 : 1;
-                const raw = clamp(state.startVal + (dx / 120) * span * speed, min, max);
+                const raw = clamp(state.startVal + (dx / 120) * dragSpan * speed, min, max);
                 const next = step > 1
                     ? clamp(min + Math.round((raw - min) / step) * step, min, max)
                     : Math.round(raw);
@@ -139,21 +159,27 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
                 const state = dragRef.current;
                 if (!state || e.pointerId !== state.pointerId) return;
                 dragRef.current = null;
-                setIsDragging(false);
+                if (state.moved) setIsDragging(false);
                 safeReleasePointerCapture(e.currentTarget, e.pointerId);
                 if (!state.moved) {
-                    buffered.startEdit(String(roundedVal));
+                    if (e.altKey && resetVal !== undefined) {
+                        if (resetVal !== roundedVal) onChange(resetVal);
+                    } else {
+                        buffered.startEdit(String(roundedVal));
+                    }
                 }
             }}
             onPointerCancel={(e) => cancelDrag(e.pointerId)}
             onLostPointerCapture={() => cancelDrag()}
             onKeyDown={(e) => {
+                if (disabled) return;
                 const keyStep = e.shiftKey ? step * 5 : step;
                 let next: number | null = null;
                 if (e.key === "ArrowRight" || e.key === "ArrowUp") next = clamp(roundedVal + keyStep, min, max);
                 else if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = clamp(roundedVal - keyStep, min, max);
                 else if (e.key === "Home") next = min;
                 else if (e.key === "End") next = max;
+                else if ((e.key === "Backspace" || e.key === "Delete") && resetVal !== undefined) next = resetVal;
                 else if (e.key === "Enter") {
                     e.preventDefault();
                     buffered.startEdit(String(roundedVal));

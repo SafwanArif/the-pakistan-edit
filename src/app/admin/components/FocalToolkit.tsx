@@ -7,6 +7,11 @@ import { FocalSlider } from "./FocalSlider";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
+const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
+    height: 'FIT H',
+    width: 'FIT W',
+    grid: 'COVER',
+};
 
 interface FocalToolkitProps {
     activeDraft: Draft;
@@ -168,17 +173,18 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
             {isExpanded && hasImage && (
                 <div role="dialog" aria-label="Focal controls" className="tpe-flex-col tpe-glass-panel tpe-hud-container tpe-focal-hud-panel">
                     <div className="tpe-hud-grid">
-                        <FocalSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} field="imageZoom" unit="%" onChange={handleSliderChange} />
-                        <FocalSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} field="imagePosX" onChange={handleSliderChange} />
-                        <FocalSlider label="PAN Y" min={0} max={100} value={asset.imagePosY ?? 50} field="imagePosY" onChange={handleSliderChange} />
-                        <FocalSlider label="PAN Y (FB)" min={0} max={100} value={asset.imagePosY_Square ?? asset.imagePosY ?? 50} field="imagePosY_Square" onChange={handleSliderChange} />
+                        <FocalSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} defaultValue={100} field="imageZoom" unit="%" onChange={handleSliderChange} />
+                        <FocalSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} defaultValue={50} field="imagePosX" onChange={handleSliderChange} />
+                        <FocalSlider label="PAN Y" min={0} max={100} value={asset.imagePosY ?? 50} defaultValue={50} field="imagePosY" onChange={handleSliderChange} />
+                        <FocalSlider label="PAN Y (FB)" min={0} max={100} value={asset.imagePosY_Square ?? asset.imagePosY ?? 50} defaultValue={50} field="imagePosY_Square" onChange={handleSliderChange} />
 
                         <div className="tpe-flex-row tpe-focal-snap-wrap">
                             <button
                                 type="button"
                                 onClick={handleCycleSnap}
                                 className="tpe-btn-primary tpe-focal-snap-btn"
-                                aria-label={`Snap mode: ${currentSnapMode} — click to cycle`}
+                                aria-label={`Snap mode: ${SNAP_MODE_LABELS[currentSnapMode]} — click to cycle and reset focal controls`}
+                                title={`Snap mode: ${SNAP_MODE_LABELS[currentSnapMode]} (click to cycle & reset)`}
                             >
                                 {currentSnapMode === 'width' ? (
                                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="2.5" aria-hidden="true"><path d="M12 2v20M2 12h20" /><path d="M12 2l-3 3m6 0l-3-3M2 12l3-3m0 6l-3-3M12 22l-3-3m6 0l-3 3M22 12l-3-3m0 6l3-3" /></svg>
@@ -188,7 +194,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="3.5" aria-hidden="true"><path d="M18 8L22 12L18 16" /><path d="M6 8L2 12L6 16" /><path d="M2 12H22" /></svg>
                                 )}
                             </button>
-                            <span className="focal-slider-label">SNAP</span>
+                            <span className="focal-slider-label">{SNAP_MODE_LABELS[currentSnapMode]}</span>
                         </div>
                     </div>
                 </div>

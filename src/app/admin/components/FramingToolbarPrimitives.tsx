@@ -1,8 +1,34 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { formatPreciseTimecode, parseTimeInput } from "@/types/news";
 import { useBufferedInput } from "../hooks/useBufferedInput";
+import type { LivePlaybackClock } from "../utils/livePlaybackClock";
+import { ScrubPillSlider } from "./ScrubPillSlider";
+
+/** Tracks whether the live playhead frame is currently zoomed out (<100% 4:5 letterbox), syncing via `liveClock` during playback. */
+export const useLiveLetterbox = (
+    isLetterboxActive: boolean,
+    isPlaying: boolean,
+    liveClock: LivePlaybackClock | undefined,
+    enabled: boolean
+): boolean => {
+    const [liveOverride, setLiveOverride] = useState<boolean | null>(null);
+    const [prevPlaying, setPrevPlaying] = useState(isPlaying);
+    if (isPlaying !== prevPlaying) {
+        setPrevPlaying(isPlaying);
+        setLiveOverride(null);
+    }
+    useEffect(() => {
+        if (!isPlaying || !enabled || !liveClock) return;
+        return liveClock.subscribe((frame) => {
+            if (frame.isLetterbox === undefined) return;
+            const next = frame.isLetterbox;
+            setLiveOverride((prev) => (prev === next ? prev : next));
+        });
+    }, [isPlaying, enabled, liveClock]);
+    return isPlaying && liveOverride !== null ? liveOverride : isLetterboxActive;
+};
 
 export const CONTAIN_ZOOM_OPTIONS = [
     { label: 'CONTAIN', val: 0, title: 'Contain: preserve the full 4:5 frame (0%)' },
@@ -14,9 +40,9 @@ export const PAN_SNAP_OPTIONS = [
     { label: 'RIGHT', val: 100, title: 'Snap Pan Right (100%)' },
 ];
 export const POS_Y_SNAP_OPTIONS = [
-    { label: 'TOP', val: 100, title: 'Snap to Top edge (100%)' },
-    { label: 'CTR', val: 50, title: 'Snap to Vertical Center (50%)' },
     { label: 'BTM', val: 0, title: 'Snap to Bottom edge (0%)' },
+    { label: 'CTR', val: 50, title: 'Snap to Vertical Center (50%)' },
+    { label: 'TOP', val: 100, title: 'Snap to Top edge (100%)' },
 ];
 
 export const KeyDiamondGlyph: React.FC<{ kind: 'snap' | 'glide' }> = React.memo(({ kind }) => (
@@ -28,12 +54,15 @@ export const SnapCap: React.FC<{
     ariaLabel: string;
     value: number;
     options: { label: string; val: number; title: string }[];
+    disabled?: boolean;
+    disabledTitle?: string;
     onSelect: (val: number) => void;
-}> = React.memo(({ ariaLabel, value, options, onSelect }) => (
+}> = React.memo(({ ariaLabel, value, options, disabled = false, disabledTitle, onSelect }) => (
     <div
         className="tpe-mode-cluster tpe-snap-cap"
         role="group"
         aria-label={ariaLabel}
+        data-disabled={disabled || undefined}
         style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}
     >
         {options.map((opt) => {
@@ -42,11 +71,12 @@ export const SnapCap: React.FC<{
                 <button
                     key={opt.label}
                     type="button"
+                    disabled={disabled}
                     aria-pressed={active}
-                    onClick={() => { if (!active) onSelect(opt.val); }}
+                    onClick={() => { if (!disabled && !active) onSelect(opt.val); }}
                     className="tpe-mode-btn tpe-snap-cap-btn"
                     data-active={active}
-                    title={opt.title}
+                    title={disabled && disabledTitle ? disabledTitle : opt.title}
                 >
                     {opt.label}
                 </button>
@@ -56,16 +86,125 @@ export const SnapCap: React.FC<{
 ));
 SnapCap.displayName = "SnapCap";
 
+interface FramingControlTrioProps {
+    isTopBox45: boolean;
+    isLetterboxActive: boolean;
+    canPanX: boolean;
+    zoom: number;
+    posX: number;
+    posY: number;
+    zoomMin: number;
+    zoomMax: number;
+    accentColor?: string;
+    pillWidth?: string;
+    colClassName?: string;
+    zoomTitle?: string;
+    panTitle?: string;
+    posYTitle?: string;
+    padNon45Zoom?: boolean;
+    onZoomChange: (val: number) => void;
+    onPanChange: (val: number) => void;
+    onPosYChange: (val: number) => void;
+}
+
+const PAN_LOCKED_HINT = "Zoom in to unlock horizontal pan";
+
+/** Shared ZOOM / PAN X / POS Y framing slider trio with SnapCaps, pan-slack lock awareness, and Alt+Click default reset. */
+export const FramingControlTrio: React.FC<FramingControlTrioProps> = React.memo(({
+    isTopBox45,
+    isLetterboxActive,
+    canPanX,
+    zoom,
+    posX,
+    posY,
+    zoomMin,
+    zoomMax,
+    accentColor = "var(--ui-accent)",
+    pillWidth = "112px",
+    colClassName = "tpe-flex-col tpe-kf-col",
+    zoomTitle,
+    panTitle,
+    posYTitle = "4:5 vertical position (0% = bottom, 50% = center, 100% = top)",
+    padNon45Zoom = false,
+    onZoomChange,
+    onPanChange,
+    onPosYChange,
+}) => (
+    <>
+        <div className={colClassName}>
+            {isTopBox45 ? (
+                <SnapCap ariaLabel="4:5 Contain zoom snap" value={zoom} options={CONTAIN_ZOOM_OPTIONS} onSelect={onZoomChange} />
+            ) : padNon45Zoom ? (
+                <div aria-hidden="true" className="tpe-framing-spacer" />
+            ) : null}
+            <ScrubPillSlider
+                label="ZOOM"
+                value={zoom}
+                min={zoomMin}
+                max={zoomMax}
+                defaultValue={zoomMin}
+                accentColor={accentColor}
+                width={pillWidth}
+                height="20px"
+                title={zoomTitle}
+                onChange={onZoomChange}
+            />
+        </div>
+        <div className={colClassName}>
+            <SnapCap
+                ariaLabel="Horizontal pan snap"
+                value={posX}
+                options={PAN_SNAP_OPTIONS}
+                disabled={!canPanX}
+                disabledTitle={PAN_LOCKED_HINT}
+                onSelect={onPanChange}
+            />
+            <ScrubPillSlider
+                label="PAN X"
+                value={posX}
+                min={0}
+                max={100}
+                defaultValue={50}
+                disabled={!canPanX}
+                accentColor={accentColor}
+                width={pillWidth}
+                height="20px"
+                title={canPanX ? panTitle : PAN_LOCKED_HINT}
+                onChange={onPanChange}
+            />
+        </div>
+        {isLetterboxActive && (
+            <div className={colClassName}>
+                <SnapCap ariaLabel="Vertical position snap" value={posY} options={POS_Y_SNAP_OPTIONS} onSelect={onPosYChange} />
+                <ScrubPillSlider
+                    label="POS Y"
+                    value={posY}
+                    min={0}
+                    max={100}
+                    defaultValue={100}
+                    accentColor={accentColor}
+                    width={pillWidth}
+                    height="20px"
+                    title={posYTitle}
+                    onChange={onPosYChange}
+                />
+            </div>
+        )}
+    </>
+));
+FramingControlTrio.displayName = "FramingControlTrio";
+
 export const KeyframeTimeChip: React.FC<{
     prefix: string;
     time: number;
     active: boolean;
     accentColor: string;
     title: string;
+    canNudgeNext?: boolean;
     onSelect?: () => void;
     onCommitTime?: (nextTime: number) => void;
     onNudgeTime?: (deltaFrames: number) => void;
-}> = React.memo(({ prefix, time, active, accentColor, title, onSelect, onCommitTime, onNudgeTime }) => {
+}> = React.memo(({ prefix, time, active, accentColor, title, canNudgeNext = true, onSelect, onCommitTime, onNudgeTime }) => {
     const timeBtnRef = useRef<HTMLButtonElement>(null);
     const buffered = useBufferedInput({
         onCommit: (raw) => {
@@ -145,6 +284,7 @@ export const KeyframeTimeChip: React.FC<{
                     </button>
                     <button
                         type="button"
+                        disabled={!canNudgeNext}
                         aria-label={`Nudge ${prefix} keyframe forward one frame`}
                         onClick={() => onNudgeTime(1)}
                         title="Nudge forward one frame"

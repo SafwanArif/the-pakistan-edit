@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState, useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect } from "react";
 import { clamp, type Draft, type PostMode } from "@/types/news";
 import { useEditorialState } from "../hooks/useEditorialState";
-import { setExportStatus as setManagedExportStatus, type ExportProgressState } from "../utils/exportEngine";
+import { useExportController } from "../hooks/useExportController";
 import { DraftForm } from "./DraftForm";
 import { OmniPreviewGrid } from "./OmniPreviewGrid";
 import { FocalToolkit } from "./FocalToolkit";
@@ -36,9 +36,7 @@ CarouselProgressBar.displayName = "CarouselProgressBar";
 
 /** Isolated Carousel Studio root — hydrates Carousel state on demand and lazy-loads `exportEngine` on export. */
 export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode; onModeChange: (mode: PostMode) => void }) {
-    const [exportStatus, setExportStatus] = useState<ExportProgressState | null>(null);
-    const [isExporting, setIsExporting] = useState(false);
-    const exportAbortRef = useRef<AbortController | null>(null);
+    const { exportStatus, isExporting, cancelExport, showStatus, runExport } = useExportController();
     const { isMounted, currentStep, setCurrentStep, activeDraft, updateDraft, resetState, undo, redo, canUndo, canRedo } = useEditorialState();
 
     const totalSteps = 2 + (activeDraft.extraSlides?.length || 0);
@@ -50,49 +48,20 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
         }
     }, [isMounted, currentStep, safeStep, setCurrentStep]);
 
-    useEffect(() => () => {
-        exportAbortRef.current?.abort();
-        exportAbortRef.current = null;
-    }, []);
-
     const handleSelectStep = useCallback((stepNum: number) => {
         void Promise.resolve(setCurrentStep(stepNum)).catch((err) => console.error("STEP_SELECT_ERROR:", err));
     }, [setCurrentStep]);
 
-    const handleCloseExport = useCallback(() => {
-        exportAbortRef.current?.abort();
-        exportAbortRef.current = null;
-        setIsExporting(false);
-        setManagedExportStatus(setExportStatus, null);
-    }, []);
-
     const handleExportBatch = useCallback(async (draft: Draft) => {
-        if (exportAbortRef.current) return;
         if (!draft.category.trim() || !draft.headline.trim() || !draft.image) {
-            setExportStatus({ status: "ERROR: Complete Slide 1 (category, headline, and hero photo) before exporting." });
+            showStatus({ status: "ERROR: Complete Slide 1 (category, headline, and hero photo) before exporting." });
             return;
         }
-        const controller = new AbortController();
-        exportAbortRef.current = controller;
-        setIsExporting(true);
-        const onStatus = (msg: ExportProgressState | null) => { if (!controller.signal.aborted) setExportStatus(msg); };
-        try {
+        await runExport(async (onStatus, signal) => {
             const { runExportEngine } = await import("../utils/exportEngine");
-            await runExportEngine(draft, onStatus, controller.signal);
-        } catch (e) {
-            if (!(e instanceof DOMException && e.name === "AbortError")) {
-                console.error("CAROUSEL_EXPORT_ERROR:", e);
-                if (!controller.signal.aborted) {
-                    setManagedExportStatus(onStatus, `Export Error: ${e instanceof Error ? e.message : "Export failed"}`, 4000);
-                }
-            }
-        } finally {
-            if (exportAbortRef.current === controller) {
-                exportAbortRef.current = null;
-                setIsExporting(false);
-            }
-        }
-    }, []);
+            await runExportEngine(draft, onStatus, signal);
+        }, "CAROUSEL_EXPORT_ERROR:");
+    }, [runExport, showStatus]);
 
     if (!isMounted) return null;
     const isModalOpen = Boolean(exportStatus);
@@ -107,7 +76,7 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
 
             <CarouselProgressBar totalSteps={totalSteps} safeStep={safeStep} inert={isModalOpen} onSelectStep={handleSelectStep} />
 
-            {exportStatus && <ExportOverlay status={exportStatus.status} percent={exportStatus.percent} detail={exportStatus.detail} onClose={handleCloseExport} onCancel={handleCloseExport} />}
+            {exportStatus && <ExportOverlay status={exportStatus.status} percent={exportStatus.percent} detail={exportStatus.detail} onClose={cancelExport} onCancel={cancelExport} />}
 
             <main className="sandbox-grid" inert={isModalOpen}>
                 <OmniPreviewGrid draft={activeDraft} currentStep={safeStep} />

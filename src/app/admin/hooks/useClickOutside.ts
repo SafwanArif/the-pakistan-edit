@@ -4,9 +4,10 @@ import { useEffect, useEffectEvent, useRef } from "react";
 
 export type CloseReason = "outside" | "escape";
 
+const TOP_LAYER_OPEN_SELECTOR = "dialog[open], [popover]:popover-open";
 const escapeStack: Array<() => void> = [];
 const handleGlobalEscape = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(TOP_LAYER_OPEN_SELECTOR)) return;
     escapeStack[escapeStack.length - 1]?.();
 };
 
@@ -16,7 +17,7 @@ export const useClickOutside = (handler: (reason?: CloseReason) => void, ignoreS
 
     const onPointerDown = useEffectEvent((event: PointerEvent) => {
         const el = ref.current;
-        if (!el || document.querySelector("dialog[open]")) return;
+        if (!el || document.querySelector(TOP_LAYER_OPEN_SELECTOR)) return;
         const target = event.target;
         if (event.composedPath().includes(el) || (target instanceof Node && el.contains(target))) return;
         const elTarget = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;

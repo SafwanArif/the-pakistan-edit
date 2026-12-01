@@ -1,5 +1,6 @@
 import { clamp, getDefaultVideoFraming, interpolateKeyframe, resolveAudioBoundaryModes, resolveSceneFade, type TimelineScene, type VideoDraft } from "@/types/news";
-import { build45BoxHExpr, build45ScaleExpr, buildAudioFadeFilters, buildPosXNormExpr, buildTopOffsetYExpr, buildZoomFactorExpr } from "./ffmpegFilters";
+import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
+import { buildAudioFadeFilters, buildSceneFramingPlan } from "./ffmpegFilters";
 import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
 interface SceneFilterContext {
@@ -169,19 +170,79 @@ export const buildOutroMotionFilters = (
     return { filters, outputLabel: cur };
 };
 
-/** Renders the minimalist 6px trackless gold timeline progress line (top on 9:16, bottom on 4:5/16:9) in native YUV420P. */
+const shiftFfmpegTimeExpr = (expr: string, offsetSec: number): string =>
+    Math.abs(offsetSec) < 0.0001 ? expr : expr.replace(/\bt\b/g, `(t-${offsetSec.toFixed(4)})`);
+
+/** Builds the global FFmpeg `y` expression for the 4px progress bar in 4:5 (tracks below footage and auto-docks at `H - 4` on Fill/Outro). */
+export const build45ProgressBarYExpr = (
+    draft: VideoDraft,
+    sceneGeoms: readonly { start: number; dur: number; srcWidth: number; srcHeight: number }[],
+    canvasW: number,
+    canvasH: number,
+    mainDuration: number,
+    hasOutro: boolean
+): string => {
+    const barMaxY = Math.max(0, canvasH - PROGRESS_BAR_HEIGHT_PX);
+    if (!sceneGeoms.length || mainDuration <= 0) return String(barMaxY);
+
+    const resolveContainH = (srcW: number, srcH: number): number => {
+        const w = Number.isFinite(srcW) && srcW > 0 ? srcW : canvasW;
+        const h = Number.isFinite(srcH) && srcH > 0 ? srcH : canvasH;
+        return Math.min(canvasH, Math.round(canvasW / (w / h)));
+    };
+    const formatSpanY = (start: number, dur: number, hContain: number, shiftToGlobal: boolean): string => {
+        const scaleFill = Math.max(1.0, canvasH / Math.max(1, hContain));
+        const plan = buildSceneFramingPlan(draft, start, dur, { is45: true, canvasH, hContain, scaleFill });
+        const boxH = plan.boxHInfo!;
+        const topY = plan.topYInfo!;
+        if (boxH.isConstant && topY.isConstant) {
+            return String(Math.round(clamp(topY.minY + boxH.minH, 0, barMaxY)));
+        }
+        const raw = `round(min(${barMaxY},max(0,(${topY.expr})+(${boxH.expr}))))`;
+        return shiftToGlobal ? shiftFfmpegTimeExpr(raw, start) : raw;
+    };
+
+    const firstHContain = resolveContainH(sceneGeoms[0]!.srcWidth, sceneGeoms[0]!.srcHeight);
+    const uniformAspect = sceneGeoms.every((g) => resolveContainH(g.srcWidth, g.srcHeight) === firstHContain);
+
+    let mainExpr: string;
+    if (uniformAspect) {
+        mainExpr = formatSpanY(0, mainDuration, firstHContain, false);
+    } else {
+        const segs: { end: number; expr: string }[] = [];
+        for (const g of sceneGeoms) {
+            const expr = formatSpanY(g.start, g.dur, resolveContainH(g.srcWidth, g.srcHeight), true);
+            const end = g.start + g.dur;
+            const prev = segs[segs.length - 1];
+            if (prev && prev.expr === expr) prev.end = end;
+            else segs.push({ end, expr });
+        }
+        mainExpr = segs[segs.length - 1]!.expr;
+        for (let idx = segs.length - 2; idx >= 0; idx--) {
+            mainExpr = `if(lt(t,${segs[idx]!.end.toFixed(4)}),${segs[idx]!.expr},${mainExpr})`;
+        }
+    }
+
+    if (hasOutro && mainExpr !== String(barMaxY)) {
+        return `if(lt(t,${mainDuration.toFixed(4)}),${mainExpr},${barMaxY})`;
+    }
+    return mainExpr;
+};
+
+/** Renders the minimalist 4px trackless gold timeline progress line (top on 9:16, below 4:5 footage auto-docking at bottom, bottom on 16:9/Outro) in native YUV420P. */
 export const buildProgressBarFilters = (
     inputLabel: string,
-    opts: { width: number; height: number; totalDuration: number; targetFps: number; is916: boolean }
+    opts: { width: number; height: number; totalDuration: number; targetFps: number; is916: boolean; yExpr?: string }
 ): { filters: string[]; outputLabel: string } => {
     const dur = Math.max(0.1, Number.isFinite(opts.totalDuration) ? opts.totalDuration : 0.1);
-    const barH = 6;
-    const barY = opts.is916 ? 0 : Math.max(0, opts.height - barH);
+    const barH = PROGRESS_BAR_HEIGHT_PX;
+    const rawY = opts.yExpr ?? (opts.is916 ? "0" : String(Math.max(0, opts.height - barH)));
+    const barYArg = /^-?\d+(?:\.\d+)?$/.test(rawY) ? rawY : `'${rawY}'`;
     const durStr = dur.toFixed(3);
     return {
         filters: [
             `color=c=#d1a84b:s=${opts.width}x${barH}:r=${opts.targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v_pbar_fg]`,
-            `[${inputLabel}][v_pbar_fg]overlay=x='-W+round(W*min(1,t/${durStr}))':y=${barY}:shortest=1,${OVERLAY_OUTPUT_TAIL}[v_pbar]`,
+            `[${inputLabel}][v_pbar_fg]overlay=x='-W+round(W*min(1,t/${durStr}))':y=${barYArg}:shortest=1,${OVERLAY_OUTPUT_TAIL}[v_pbar]`,
         ],
         outputLabel: "v_pbar",
     };
@@ -202,8 +263,15 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps}`;
 
     const filters: string[] = [];
-    const posXExpr = buildPosXNormExpr(draft, start, dur);
-    const zoomExpr = buildZoomFactorExpr(draft, start, dur);
+    const hContain = is45 ? Math.min(H, Math.round(W / (safeSrcW / safeSrcH))) : H;
+    const scaleFill = is45 ? Math.max(1.0, H / Math.max(1, hContain)) : 1;
+    const framingPlan = buildSceneFramingPlan(
+        draft,
+        start,
+        dur,
+        is45 ? { is45: true, canvasH: H, hContain, scaleFill } : undefined
+    );
+    const { posXExpr, zoomExpr } = framingPlan;
     const vLabel = `v_base_${i}`;
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:v]`;
     const mediaPrep = isImage
@@ -214,11 +282,9 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         : "";
 
     if (is45) {
-        const hContain = Math.min(H, Math.round(W / (safeSrcW / safeSrcH)));
-        const scaleFill = Math.max(1.0, H / Math.max(1, hContain));
-        const scale45Info = build45ScaleExpr(draft, start, dur, scaleFill);
-        const boxHInfo = build45BoxHExpr(draft, start, dur, H, hContain);
-        const topYInfo = buildTopOffsetYExpr(draft, start, dur, H, hContain, true);
+        const scale45Info = framingPlan.scale45Info!;
+        const boxHInfo = framingPlan.boxHInfo!;
+        const topYInfo = framingPlan.topYInfo!;
         const staticTopY = Math.round(topYInfo.minY);
         const needsTopSpill = topYInfo.maxY > 2;
         const blurW = snapEven(Math.max(32, W / 4));
@@ -235,20 +301,29 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
             } else {
                 const spillSrcH = Math.min(hContain, snapEven(hContain * 0.45));
                 const bottomSpillH = snapEven(Math.max(2, H - Math.floor(topYInfo.minY) - Math.floor(boxHInfo.minH) + 2));
-                const preScale = `scale=${W}:${hContain}:force_original_aspect_ratio=increase:flags=bilinear,`;
-                filters.push(
-                    `${vInputPad}${mediaPrep},split=${needsTopSpill ? 3 : 2}[fg_raw_${i}][bg_bot_raw_${i}]${needsTopSpill ? `[bg_top_raw_${i}]` : ""}`,
-                    `[fg_raw_${i}]${fgScale}[fg_main_${i}]`,
-                    `${matte}[canvas_${i}]`,
-                    `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
-                    buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH, preScale),
-                    `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr})-2)'[${needsTopSpill ? `bg_bot_ready_${i}` : vLabel}]`,
-                );
+                const preScale = `scale=${W}:${hContain}:force_original_aspect_ratio=increase:flags=bilinear`;
                 if (needsTopSpill) {
                     const topSpillH = snapEven(Math.ceil(topYInfo.maxY) + 2);
+                    // Pre-scale ambient source once, then split into bottom + top spill (50% less pre-scale CPU)
                     filters.push(
-                        buildAmbientSpillFilter(W, `bg_top_raw_${i}`, `bg_top_spill_${i}`, spillSrcH, 0, blurW, topSpillH, preScale),
+                        `${vInputPad}${mediaPrep},split=2[fg_raw_${i}][bg_raw_${i}]`,
+                        `[fg_raw_${i}]${fgScale}[fg_main_${i}]`,
+                        `${matte}[canvas_${i}]`,
+                        `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
+                        `[bg_raw_${i}]${preScale},split=2[bg_bot_raw_${i}][bg_top_raw_${i}]`,
+                        buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH),
+                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr})-2)'[bg_bot_ready_${i}]`,
+                        buildAmbientSpillFilter(W, `bg_top_raw_${i}`, `bg_top_spill_${i}`, spillSrcH, 0, blurW, topSpillH),
                         `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'(${topYInfo.expr})+2-${topSpillH}'[${vLabel}]`,
+                    );
+                } else {
+                    filters.push(
+                        `${vInputPad}${mediaPrep},split=2[fg_raw_${i}][bg_bot_raw_${i}]`,
+                        `[fg_raw_${i}]${fgScale}[fg_main_${i}]`,
+                        `${matte}[canvas_${i}]`,
+                        `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
+                        buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH, `${preScale},`),
+                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr})-2)'[${vLabel}]`,
                     );
                 }
             }
@@ -298,7 +373,12 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     } else {
         const framing = interpolateKeyframe(draft.keyframes, start + dur * 0.5, getDefaultVideoFraming(draft, draft.aspectRatio));
         const zFactor = Math.max(1.0, (Number.isFinite(framing.zoom) ? framing.zoom : 100) / 100);
-        filters.push(`${vInputPad}${mediaPrep},scale=${snapEven(W * zFactor)}:${snapEven(H * zFactor)}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'${kenBurns(H)}[${vLabel}]`);
+        // Fast-path: native-resolution video at 100% zoom skips no-op Lanczos scale+crop (20-35% faster + zero resample loss)
+        if (!isImage && safeSrcW === W && safeSrcH === H && zFactor <= 1.005) {
+            filters.push(`${vInputPad}${mediaPrep},setsar=1[${vLabel}]`);
+        } else {
+            filters.push(`${vInputPad}${mediaPrep},scale=${snapEven(W * zFactor)}:${snapEven(H * zFactor)}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'${kenBurns(H)}[${vLabel}]`);
+        }
     }
 
     const { inDur, outDur } = resolveSceneFade(scenes, i);

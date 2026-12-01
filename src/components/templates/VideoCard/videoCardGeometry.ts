@@ -1,10 +1,29 @@
-import { clamp, evaluateSceneTransition, getTopBoxOffsetY, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
+import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
+import { clamp, evaluateSceneTransition, getTopBoxOffsetY, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
 
 export interface AmbientCropRect { xFrac: number; wFrac: number; yFrac: number; hFrac: number; }
 export interface AmbientVisibilityState { topVisible: boolean; botVisible: boolean; }
 export interface Frame45Layout { H_cont: number; effScale: number; containerH: number; panX: number; topY: number; mediaY: number; botInset: number; }
 export interface FullBleedLayout { coverW: number; coverH: number; finalScale: number; panX: number; }
 interface CardDimensions { width: number; height: number; }
+
+export const PROGRESS_BAR_HEIGHT_PX = 4;
+
+/** Computes vertical Y (px) for the 4px gold progress bar: top on 9:16, directly below footage on 4:5 (unless pinned to canvas), bottom on 16:9/Outro. */
+export const computeProgressBarY = (
+    is916: boolean,
+    is45: boolean,
+    isOutro: boolean,
+    canvasHeight: number,
+    topY = 0,
+    containerH = canvasHeight,
+    pinToCanvasBottom = false
+): number => {
+    if (is916) return 0;
+    const bottomDock = Math.max(0, canvasHeight - PROGRESS_BAR_HEIGHT_PX);
+    if (!is45 || isOutro || pinToCanvasBottom) return bottomDock;
+    return clamp(topY + containerH, 0, bottomDock);
+};
 
 export const sanitizeAspect = (aspect: number): number => (Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9);
 
@@ -96,6 +115,16 @@ export const computeFullBleedLayout = (
     target.finalScale = finalScale;
     target.panX = panX;
     return target;
+};
+
+/** Returns true when horizontal `posX` panning has > 1px of slack for the active canvas, source aspect, and zoom. */
+export const hasHorizontalPanSlack = (aspectRatio: VideoAspectRatio, mediaAspect: number, zoom: number): boolean => {
+    const dims = VIDEO_FORMAT_CONFIGS[aspectRatio] ?? VIDEO_FORMAT_CONFIGS["9:16"];
+    if (aspectRatio === "4:5") {
+        return compute45FrameLayout(dims, mediaAspect, { zoom }).effScale > 1.005;
+    }
+    const fb = computeFullBleedLayout(dims, mediaAspect, { zoom });
+    return fb.coverW * fb.finalScale - dims.width > 1;
 };
 
 export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: VideoHeadlinePreset) => {

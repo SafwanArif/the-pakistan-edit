@@ -42,16 +42,14 @@ const writeConstantSpan = (out: MutableKeyframeSpan, zoom: number, posX: number,
     out.startPosY = posY;
 };
 
-/** Single-source zero-allocation interval resolver shared by 120Hz preview and server FFmpeg curves. */
-const resolveKeyframeSpanInto = (
-    keyframes: VideoKeyframe[] | undefined,
-    currentTime: number,
-    fbZoom: number, fbX: number, fbY: number,
-    out: MutableKeyframeSpan
-): void => {
-    const safeTime = finiteOr(currentTime, 0);
-    if (!keyframes?.length) { writeConstantSpan(out, fbZoom, fbX, fbY); return; }
+const sortedKeyframesCache = new WeakMap<readonly VideoKeyframe[], readonly VideoKeyframe[]>();
+const EMPTY_KEYFRAMES: readonly VideoKeyframe[] = [];
 
+/** Returns finite, time-sorted keyframes with O(1) WeakMap memoization (zero allocation when already sorted). */
+export const ensureSortedKeyframes = (keyframes: readonly VideoKeyframe[] | undefined): readonly VideoKeyframe[] => {
+    if (!keyframes?.length) return EMPTY_KEYFRAMES;
+    const cached = sortedKeyframesCache.get(keyframes);
+    if (cached) return cached;
     let alreadySorted = true;
     let hasNonFinite = false;
     for (let i = 0; i < keyframes.length; i++) {
@@ -62,6 +60,19 @@ const resolveKeyframeSpanInto = (
     const sorted = hasNonFinite
         ? keyframes.filter((k) => Number.isFinite(k.time)).sort((a, b) => a.time - b.time)
         : (alreadySorted ? keyframes : [...keyframes].sort((a, b) => a.time - b.time));
+    sortedKeyframesCache.set(keyframes, sorted);
+    return sorted;
+};
+
+/** Single-source zero-allocation interval resolver shared by 120Hz preview and server FFmpeg curves. */
+const resolveKeyframeSpanInto = (
+    keyframes: readonly VideoKeyframe[] | undefined,
+    currentTime: number,
+    fbZoom: number, fbX: number, fbY: number,
+    out: MutableKeyframeSpan
+): void => {
+    const safeTime = finiteOr(currentTime, 0);
+    const sorted = ensureSortedKeyframes(keyframes);
     if (!sorted.length) { writeConstantSpan(out, fbZoom, fbX, fbY); return; }
 
     const last = sorted[sorted.length - 1]!;
@@ -73,7 +84,7 @@ const resolveKeyframeSpanInto = (
     let prevTime = 0, prevZoom = fbZoom, prevPosX = fbX, prevPosY = fbY;
     let next = sorted[0]!;
     if (safeTime < next.time) {
-        if (next.easing === "snap" && next.pre) {
+        if (next.easing === "snap" && next.pre && next.pre.time === undefined) {
             writeConstantSpan(out, finiteOr(next.pre.zoom, fbZoom), finiteOr(next.pre.posX, fbX), finiteOr(next.pre.posY, fbY));
             return;
         }
@@ -139,7 +150,7 @@ const resolveKeyframeSpanInto = (
 
 /** Canonical keyframe interval resolver for FFmpeg curve generation (`ffmpegFilters.ts`) and tests. */
 export const resolveKeyframeSpan = (
-    keyframes: VideoKeyframe[] | undefined,
+    keyframes: readonly VideoKeyframe[] | undefined,
     currentTime: number,
     fallback?: { zoom?: number; posX?: number; posY?: number }
 ): KeyframeSpan => {
@@ -155,7 +166,7 @@ export const resolveKeyframeSpan = (
 
 /** Zero-allocation 120Hz keyframe interpolator writing directly into `out`. */
 export const interpolateKeyframeInto = (
-    keyframes: VideoKeyframe[] | undefined,
+    keyframes: readonly VideoKeyframe[] | undefined,
     currentTime: number,
     fallback: ResolvedFraming,
     out: ResolvedFraming
@@ -176,7 +187,7 @@ export const interpolateKeyframeInto = (
 
 /** Smoothly interpolates Zoom, Pan X, and Pos Y across time-based keyframes using cosine easing. */
 export const interpolateKeyframe = (
-    keyframes: VideoKeyframe[] | undefined,
+    keyframes: readonly VideoKeyframe[] | undefined,
     currentTime: number,
     fallback?: { zoom?: number; posX?: number; posY?: number }
 ): ResolvedFraming =>

@@ -1,12 +1,11 @@
 "use client";
 
-import React, { useCallback, useLayoutEffect, useRef } from "react";
-import { getVideoHeadingPreset, has45LetterboxFraming, type SourceFrameIndex, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
+import React, { useCallback, useRef } from "react";
+import { getVideoHeadingPreset, is45LetterboxZoom, type SourceFrameIndex, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
-import { ScrubPillSlider } from "./ScrubPillSlider";
-import { CONTAIN_ZOOM_OPTIONS, PAN_SNAP_OPTIONS, POS_Y_SNAP_OPTIONS, SnapCap } from "./FramingToolbarPrimitives";
+import { FramingControlTrio, useLiveLetterbox } from "./FramingToolbarPrimitives";
 import { SubtitleEditorTray } from "./SubtitleEditorTray";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
 import { MotionControlDeck } from "./MotionControlDeck";
@@ -38,6 +37,7 @@ interface StudioFramingControlsProps {
     draft: VideoDraft;
     sourceFps: number;
     sourceFrameIndex?: SourceFrameIndex;
+    duration: number;
     isPlaying?: boolean;
     liveClock?: LivePlaybackClock;
     isCurrentlyMuted: boolean;
@@ -45,6 +45,8 @@ interface StudioFramingControlsProps {
     defaultFraming: VideoFraming;
     isTopBox45: boolean;
     isLetterboxActive: boolean;
+    canPanDefault: boolean;
+    canPanActive: boolean;
     activeFraming: { zoom: number; posX: number; posY: number };
     zoomMin: number;
     zoomMax: number;
@@ -79,31 +81,26 @@ interface StudioFramingControlsProps {
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
 export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React.memo(({
-    draft, sourceFps, sourceFrameIndex, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
+    draft, sourceFps, sourceFrameIndex, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
     onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
-    const latestRef = useRef({ activeToolTab, onCloseToolTab, onDefaultFramingChange });
-    useLayoutEffect(() => {
-        latestRef.current = { activeToolTab, onCloseToolTab, onDefaultFramingChange };
-    });
-
-    const closeIfOpen = useCallback((reason?: CloseReason) => {
-        const { activeToolTab: tab, onCloseToolTab: close } = latestRef.current;
-        if (tab === null) return;
-        close();
+    const closeIfOpen = (reason?: CloseReason) => {
+        if (activeToolTab === null) return;
+        onCloseToolTab();
         if (reason === "escape") {
+            const tab = activeToolTab;
             requestAnimationFrame(() => tabBtnRefs.current[tab]?.focus());
         }
-    }, []);
+    };
     const toolbarRef = useClickOutside(closeIfOpen, '[data-keep-tool-tab]', activeToolTab !== null);
 
-    const onDefaultZoom = useCallback((v: number) => latestRef.current.onDefaultFramingChange('zoom', v), []);
-    const onDefaultPosX = useCallback((v: number) => latestRef.current.onDefaultFramingChange('posX', v), []);
-    const onDefaultPosY = useCallback((v: number) => latestRef.current.onDefaultFramingChange('posY', v), []);
+    const onDefaultZoom = useCallback((v: number) => onDefaultFramingChange('zoom', v), [onDefaultFramingChange]);
+    const onDefaultPosX = useCallback((v: number) => onDefaultFramingChange('posX', v), [onDefaultFramingChange]);
+    const onDefaultPosY = useCallback((v: number) => onDefaultFramingChange('posY', v), [onDefaultFramingChange]);
 
     const isExpanded = activeToolTab === 'keyframes';
     const isLayoutOpen = activeToolTab === 'layout';
@@ -111,8 +108,10 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     const isMotionOpen = activeToolTab === 'motion';
     const isVolumeOpen = activeToolTab === 'volume';
     const isParked = existingKeyframeIndex >= 0;
-    const isDefaultLetterboxActive = aspectRatio === '4:5' && Math.round(defaultFraming.zoom) < 100;
-    const show45BackgroundTreatment = aspectRatio === '4:5' && has45LetterboxFraming(draft);
+    const isDefaultLetterboxActive = is45LetterboxZoom(aspectRatio, defaultFraming.zoom);
+    const isCurrentFrameLetterbox = useLiveLetterbox(isLetterboxActive, Boolean(isPlaying), liveClock, isLayoutOpen && aspectRatio === '4:5');
+    const isAmbientBlurLockedOff = !isCurrentFrameLetterbox;
+    const isAmbientBlurActive = !isAmbientBlurLockedOff && draft.enableAmbientBlur !== false;
     const kfCount = draft.keyframes?.length ?? 0;
     const subCount = draft.subtitles?.length ?? 0;
     const headingPreset = getVideoHeadingPreset(draft, aspectRatio);
@@ -286,90 +285,51 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                             <div className="tpe-flex-col tpe-framing-section">
                                 <span className="tpe-framing-heading">DEFAULT FRAMING · {aspectRatio}</span>
                                 <div className="tpe-flex-row tpe-framing-sliders-row">
-                                    <div className="tpe-flex-col tpe-framing-slider-col">
-                                        {aspectRatio === '4:5' ? (
-                                            <SnapCap
-                                                ariaLabel="4:5 contain or fill"
-                                                value={defaultFraming.zoom}
-                                                options={CONTAIN_ZOOM_OPTIONS}
-                                                onSelect={onDefaultZoom}
-                                            />
-                                        ) : (
-                                            <div aria-hidden="true" className="tpe-framing-spacer" />
-                                        )}
-                                        <ScrubPillSlider
-                                            label="ZOOM"
-                                            value={defaultFraming.zoom}
-                                            min={zoomMin}
-                                            max={zoomMax}
-                                            accentColor="var(--ui-accent)"
-                                            width="112px"
-                                            height="20px"
-                                            title="Default zoom for this aspect ratio; keyframes override it where present"
-                                            onChange={onDefaultZoom}
-                                        />
-                                    </div>
-                                    <div className="tpe-flex-col tpe-framing-slider-col">
-                                        <SnapCap
-                                            ariaLabel="Default horizontal pan"
-                                            value={defaultFraming.posX}
-                                            options={PAN_SNAP_OPTIONS}
-                                            onSelect={onDefaultPosX}
-                                        />
-                                        <ScrubPillSlider
-                                            label="PAN X"
-                                            value={defaultFraming.posX}
-                                            min={0}
-                                            max={100}
-                                            accentColor="var(--ui-accent)"
-                                            width="112px"
-                                            height="20px"
-                                            title="Default horizontal pan for this aspect ratio"
-                                            onChange={onDefaultPosX}
-                                        />
-                                    </div>
-                                    {isDefaultLetterboxActive && (
-                                        <div className="tpe-flex-col tpe-framing-slider-col">
-                                            <SnapCap
-                                                ariaLabel="Default vertical position"
-                                                value={defaultFraming.posY}
-                                                options={POS_Y_SNAP_OPTIONS}
-                                                onSelect={onDefaultPosY}
-                                            />
-                                            <ScrubPillSlider
-                                                label="POS Y"
-                                                value={defaultFraming.posY}
-                                                min={0}
-                                                max={100}
-                                                accentColor="var(--ui-accent)"
-                                                width="112px"
-                                                height="20px"
-                                                title="Default 4:5 vertical position; 100% is the top edge"
-                                                onChange={onDefaultPosY}
-                                            />
-                                        </div>
-                                    )}
+                                    <FramingControlTrio
+                                        isTopBox45={aspectRatio === '4:5'}
+                                        isLetterboxActive={isDefaultLetterboxActive}
+                                        canPanX={canPanDefault}
+                                        zoom={defaultFraming.zoom}
+                                        posX={defaultFraming.posX}
+                                        posY={defaultFraming.posY}
+                                        zoomMin={zoomMin}
+                                        zoomMax={zoomMax}
+                                        pillWidth="112px"
+                                        colClassName="tpe-flex-col tpe-framing-slider-col"
+                                        padNon45Zoom={true}
+                                        zoomTitle="Default zoom for this aspect ratio; keyframes override it where present (Alt+Click to reset)"
+                                        panTitle="Default horizontal pan for this aspect ratio (Alt+Click to reset)"
+                                        posYTitle="Default 4:5 vertical position (0% = bottom, 100% = top; Alt+Click to reset)"
+                                        onZoomChange={onDefaultZoom}
+                                        onPanChange={onDefaultPosX}
+                                        onPosYChange={onDefaultPosY}
+                                    />
                                 </div>
                                 <span className="tpe-framing-hint">
                                     Sets framing without creating keyframes. Existing keyframes override it where they apply.
                                 </span>
                             </div>
-                            {show45BackgroundTreatment && (
+                            {aspectRatio === '4:5' && (
                                 <div className="tpe-flex-col tpe-framing-section-tight">
                                     <span className="tpe-framing-heading">4:5 BACKGROUND TREATMENT</span>
                                     <div className="tpe-flex-row tpe-framing-ambient-row">
                                         <button
                                             type="button"
-                                            aria-pressed={draft.enableAmbientBlur !== false}
+                                            disabled={isAmbientBlurLockedOff}
+                                            aria-pressed={isAmbientBlurActive}
                                             onClick={() => onUpdateDraft({ ...draft, enableAmbientBlur: draft.enableAmbientBlur === false })}
                                             className="tpe-mode-btn tpe-framing-ambient-btn"
-                                            data-active={draft.enableAmbientBlur !== false}
-                                            title="Toggle the ambient video blur behind the TikTok 4:5 contain frame"
+                                            data-active={isAmbientBlurActive}
+                                            title={isAmbientBlurLockedOff
+                                                ? "Disabled at ≥100% zoom — zoom out (<100%) to enable ambient blur"
+                                                : "Toggle the ambient video blur behind the TikTok 4:5 contain frame"}
                                         >
                                             AMBIENT BLUR
                                         </button>
                                         <span className="tpe-framing-hint">
-                                            Disabled removes the background blur layers.
+                                            {isAmbientBlurLockedOff
+                                                ? "Off at ≥100% zoom — zoom out (<100%) to toggle."
+                                                : "Disabled removes the background blur layers."}
                                         </span>
                                     </div>
                                 </div>
@@ -392,6 +352,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                     draft={draft}
                     activeDisplayTime={activeDisplayTime}
                     isPlaying={Boolean(isPlaying)}
+                    isLetterboxActive={isLetterboxActive}
                     liveClock={liveClock}
                     storyStart={storyStart}
                     onUpdateDraft={onUpdateDraft}
@@ -407,10 +368,12 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                 <KeyframeEditorCapsule
                     sourceFps={sourceFps}
                     sourceFrameIndex={sourceFrameIndex}
+                    duration={duration}
                     isParked={isParked}
                     kfCount={kfCount}
                     isTopBox45={isTopBox45}
                     isLetterboxActive={isLetterboxActive}
+                    canPanX={canPanActive}
                     activeFraming={activeFraming}
                     zoomMin={zoomMin}
                     zoomMax={zoomMax}
@@ -441,6 +404,10 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
         return prev.draft === next.draft
             && prev.aspectRatio === next.aspectRatio
             && prev.defaultFraming === next.defaultFraming
+            && prev.canPanDefault === next.canPanDefault
+            && prev.isPlaying === next.isPlaying
+            && prev.isLetterboxActive === next.isLetterboxActive
+            && prev.liveClock === next.liveClock
             && prev.zoomMin === next.zoomMin
             && prev.zoomMax === next.zoomMax;
     }
@@ -456,6 +423,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
         return prev.draft === next.draft
             && prev.storyStart === next.storyStart
             && prev.isPlaying === next.isPlaying
+            && prev.isLetterboxActive === next.isLetterboxActive
             && prev.liveClock === next.liveClock
             && Math.round(prev.activeDisplayTime * 100) === Math.round(next.activeDisplayTime * 100);
     }
@@ -466,12 +434,14 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     return prev.draft === next.draft
         && prev.sourceFps === next.sourceFps
         && prev.sourceFrameIndex === next.sourceFrameIndex
+        && prev.duration === next.duration
         && prev.zoomMin === next.zoomMin
         && prev.zoomMax === next.zoomMax
         && prev.isPlaying === next.isPlaying
         && prev.aspectRatio === next.aspectRatio
         && prev.isTopBox45 === next.isTopBox45
         && prev.isLetterboxActive === next.isLetterboxActive
+        && prev.canPanActive === next.canPanActive
         && prev.existingKeyframeIndex === next.existingKeyframeIndex
         && prev.activePreTime === next.activePreTime
         && prev.activePostTime === next.activePostTime
@@ -481,7 +451,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
         && (Boolean(next.isPlaying) || (
             Math.round(prev.activeFraming.zoom) === Math.round(next.activeFraming.zoom)
             && Math.round(prev.activeFraming.posX) === Math.round(next.activeFraming.posX)
-            && Math.round(prev.activeFraming.posY ?? 100) === Math.round(next.activeFraming.posY ?? 100)
+            && Math.round(prev.activeFraming.posY) === Math.round(next.activeFraming.posY)
         ));
 });
 StudioFramingControls.displayName = "StudioFramingControls";

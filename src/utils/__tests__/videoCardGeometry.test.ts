@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultVideoDraft, getSubtitleVerticalMargin } from "@/types/news";
 import {
+    PROGRESS_BAR_HEIGHT_PX,
     compute45FrameLayout,
     computeAmbientCropInto,
     computeEffectiveVolume,
     computeFullBleedLayout,
     computeKenBurnsMul,
+    computeProgressBarY,
     getInitialMediaAspect,
+    hasHorizontalPanSlack,
     resolvePresetLayout,
     sanitizeAspect,
 } from "@/components/templates/VideoCard/videoCardGeometry";
@@ -90,5 +93,35 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(computeEffectiveVolume(draft, 5)).toBeCloseTo(0.6, 5);
         draft.volume = 2.5;
         expect(computeEffectiveVolume(draft, 5)).toBe(1);
+    });
+
+    it("detects horizontal pan slack accurately across aspect ratios and source orientations", () => {
+        // 4:5 landscape source: locked at 0% contain, unlocked as soon as zoom > 0%
+        expect(hasHorizontalPanSlack("4:5", 16 / 9, 0)).toBe(false);
+        expect(hasHorizontalPanSlack("4:5", 16 / 9, 10)).toBe(true);
+        // 4:5 portrait 9:16 source: locked up to 100% (fits width exactly), unlocked above 100%
+        expect(hasHorizontalPanSlack("4:5", 9 / 16, 100)).toBe(false);
+        expect(hasHorizontalPanSlack("4:5", 9 / 16, 110)).toBe(true);
+        // 16:9 canvas with 16:9 source: locked at 100%, unlocked above 100%
+        expect(hasHorizontalPanSlack("16:9", 16 / 9, 100)).toBe(false);
+        expect(hasHorizontalPanSlack("16:9", 16 / 9, 105)).toBe(true);
+        // 9:16 canvas with 16:9 source: unlocked even at 100% because coverW > 1080
+        expect(hasHorizontalPanSlack("9:16", 16 / 9, 100)).toBe(true);
+        expect(hasHorizontalPanSlack("9:16", 9 / 16, 100)).toBe(false);
+    });
+
+    it("positions the 4px progress bar at top on 9:16, directly below footage on 4:5, and docked at bottom on Fill/16:9/Outro", () => {
+        expect(PROGRESS_BAR_HEIGHT_PX).toBe(4);
+        expect(computeProgressBarY(true, false, false, 1920, 0, 1920)).toBe(0);
+        expect(computeProgressBarY(false, false, false, 1080, 0, 1080)).toBe(1076);
+        // 4:5 Contain (0%, posY 100%): directly below 607.5px footage
+        expect(computeProgressBarY(false, true, false, 1350, 0, 607.5)).toBeCloseTo(607.5, 4);
+        // 4:5 Contain pulled to center (posY 50%): directly below centered box
+        expect(computeProgressBarY(false, true, false, 1350, 371.25, 607.5)).toBeCloseTo(978.75, 4);
+        // 4:5 Fill (100%+) or posY 0% or Outro or pinned-to-canvas: auto-docks cleanly to H - 4 (1346px)
+        expect(computeProgressBarY(false, true, false, 1350, 0, 1350)).toBe(1346);
+        expect(computeProgressBarY(false, true, false, 1350, 742.5, 607.5)).toBe(1346);
+        expect(computeProgressBarY(false, true, true, 1350, 0, 607.5)).toBe(1346);
+        expect(computeProgressBarY(false, true, false, 1350, 0, 607.5, true)).toBe(1346);
     });
 });

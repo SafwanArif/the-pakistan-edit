@@ -1,51 +1,33 @@
-import { clamp, type VideoKeyframe } from "@/types/news";
-
-interface TelemetryTint {
-    color: string;
-    background: string;
-    borderColor: string;
-}
+import { clamp, ensureSortedKeyframes, type VideoKeyframe } from "@/types/news";
 
 const PRE_COLOR = "var(--ui-pre)";
 const ACCENT_COLOR = "var(--ui-accent)";
+const NEUTRAL_COLOR = "var(--ui-text-dim)";
 
-const NEUTRAL: TelemetryTint = {
-    color: "var(--ui-text-dim)",
-    background: "oklch(100% 0 0 / 0.03)",
-    borderColor: "var(--ui-border)",
-};
-
-const makeTint = (color: string): TelemetryTint => ({
-    color,
-    background: `color-mix(in oklch, ${color} 10%, transparent)`,
-    borderColor: `color-mix(in oklch, ${color} 45%, transparent)`,
-});
-
-const PRE_TINT = makeTint(PRE_COLOR);
-const ACCENT_TINT = makeTint(ACCENT_COLOR);
-const BLEND_TINTS: readonly TelemetryTint[] = Array.from({ length: 11 }, (_, step) =>
-    makeTint(`color-mix(in oklch, ${ACCENT_COLOR} ${step * 10}%, ${PRE_COLOR})`)
+const BLEND_COLORS: readonly string[] = Array.from({ length: 11 }, (_, step) =>
+    `color-mix(in oklch, ${ACCENT_COLOR} ${step * 10}%, ${PRE_COLOR})`
 );
 
-/** Returns continuous camera-state tint for the live framing telemetry pill. Pass boolean `isParkedSnap` or numeric index into `keyframes`. */
+/** Returns continuous camera-state CSS color for the live framing telemetry readout. */
 export function getKeyframeTelemetryTint(
-    keyframes: VideoKeyframe[] | undefined,
+    keyframes: readonly VideoKeyframe[] | undefined,
     time: number,
     editSide: "pre" | "post",
     parkedIndexOrSnap: number | boolean,
     preSorted = false
-): TelemetryTint {
-    if (!keyframes?.length || !Number.isFinite(time)) return NEUTRAL;
-    const sorted = preSorted ? keyframes : keyframes.toSorted((a, b) => a.time - b.time);
+): string {
+    if (!keyframes?.length || !Number.isFinite(time)) return NEUTRAL_COLOR;
+    const sorted = preSorted ? keyframes : ensureSortedKeyframes(keyframes);
+    if (!sorted.length) return NEUTRAL_COLOR;
 
     const isParkedSnap = typeof parkedIndexOrSnap === "boolean"
         ? parkedIndexOrSnap
         : parkedIndexOrSnap >= 0 && keyframes[parkedIndexOrSnap]?.easing === "snap";
-    if (isParkedSnap) return editSide === "pre" ? PRE_TINT : ACCENT_TINT;
+    if (isParkedSnap) return editSide === "pre" ? PRE_COLOR : ACCENT_COLOR;
 
     const first = sorted[0]!;
     if (time < first.time) {
-        return first.easing === "snap" && first.pre?.time !== undefined && time >= first.pre.time ? PRE_TINT : NEUTRAL;
+        return first.easing === "snap" && first.pre?.time !== undefined && time >= first.pre.time ? PRE_COLOR : NEUTRAL_COLOR;
     }
 
     for (let i = 0; i < sorted.length - 1; i++) {
@@ -53,19 +35,19 @@ export function getKeyframeTelemetryTint(
         const next = sorted[i + 1]!;
         if (time >= prev.time && time < next.time) {
             if (next.easing === "snap") {
-                if (next.pre?.time !== undefined && time >= next.pre.time) return PRE_TINT;
-                return prev.easing === "snap" ? PRE_TINT : ACCENT_TINT;
+                if (next.pre?.time !== undefined && time >= next.pre.time) return PRE_COLOR;
+                return prev.easing === "snap" ? PRE_COLOR : ACCENT_COLOR;
             }
             if (prev.easing === "snap") {
                 const span = Math.max(0.001, next.time - prev.time);
                 const step = Math.round(clamp((time - prev.time) / span, 0, 1) * 10);
-                return BLEND_TINTS[step] ?? ACCENT_TINT;
+                return BLEND_COLORS[step] ?? ACCENT_COLOR;
             }
-            return ACCENT_TINT;
+            return ACCENT_COLOR;
         }
     }
 
-    return ACCENT_TINT;
+    return ACCENT_COLOR;
 }
 
 interface KeyframeJumpStop {
@@ -75,7 +57,7 @@ interface KeyframeJumpStop {
 
 /** Resolves ordered prev/next keyframe jump targets (including split PRE/POST stops and wrap-around). */
 export function resolveKeyframeJumpStop(
-    keyframes: VideoKeyframe[] | undefined,
+    keyframes: readonly VideoKeyframe[] | undefined,
     activeTime: number,
     direction: "prev" | "next",
     tolerance = 0.06,
@@ -83,13 +65,11 @@ export function resolveKeyframeJumpStop(
 ): KeyframeJumpStop | null {
     if (!keyframes?.length) return null;
     const safeTime = Number.isFinite(activeTime) ? activeTime : 0;
-    const sorted = preSorted ? keyframes : keyframes.toSorted((a, b) => a.time - b.time);
+    const sorted = preSorted ? keyframes : ensureSortedKeyframes(keyframes);
     const stops: KeyframeJumpStop[] = [];
     for (const k of sorted) {
         if (k.easing === "snap" && k.pre?.time !== undefined && k.pre.time < k.time - 0.01) {
             stops.push({ time: k.pre.time, side: "pre" }, { time: k.time, side: "post" });
-        } else if (k.easing === "snap") {
-            stops.push({ time: k.time, side: "pre" });
         } else {
             stops.push({ time: k.time, side: "post" });
         }

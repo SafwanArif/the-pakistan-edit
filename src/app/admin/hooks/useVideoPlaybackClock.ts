@@ -135,7 +135,9 @@ export function useVideoPlaybackClock({
             }
 
             currentTimeRef.current = resolved;
-            liveClock.emit(resolved);
+            // On active Photo scenes, useSmoothFramingLoop emits the unified { time, zoom, posX, posY } frame once per VSync
+            if (activeSceneIsImage && !isOutroActive) liveClock.setTime(resolved);
+            else liveClock.emit(resolved);
 
             const curDraft = videoDraftRef.current;
             const nextScene = getActiveSceneAtTime(curDraft, resolved);

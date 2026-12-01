@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, getSceneBoundaries } from "@/types/news";
+import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, interpolateKeyframe } from "@/types/news";
+import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import {
     classifyFrameTimestamps,
     computeExportVbvCeiling,
@@ -15,9 +16,10 @@ import {
     buildAssSubtitles,
     buildAudioFadeFilters,
     buildPosXNormExpr,
+    buildTopOffsetYExpr,
     escapeFfmpegFilterPath,
 } from "../ffmpegFilters";
-import { buildProgressBarFilters, buildSceneFilterStages } from "../ffmpegSceneGraph";
+import { build45ProgressBarYExpr, buildProgressBarFilters, buildSceneFilterStages } from "../ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -88,8 +90,60 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const scaleRes = build45ScaleExpr(draft, 0, 6, 1.5);
         expect(scaleRes.expr).not.toContain("/0.0000");
         const posXExpr = buildPosXNormExpr(draft, 0, 6);
-        expect(posXExpr.startsWith("if(lt(t,3.000),0.5000,")).toBe(true);
+        expect(posXExpr.startsWith("if(lt(t,3.0000),0.5000,")).toBe(true);
         expect(build45BoxHExpr(draft, 0, 6, 1350, 608).minH).toBe(1350);
+    });
+
+    it("maintains exact numeric parity between FFmpeg 4:5 expressions and compute45FrameLayout across nonlinear glides", () => {
+        const evalFfmpegExpr = (expr: string, tVal: number): number => {
+            const jsExpr = expr
+                .replace(/\bif\(/g, "__if(")
+                .replace(/\blt\(/g, "__lt(")
+                .replace(/\bmin\(/g, "Math.min(")
+                .replace(/\bmax\(/g, "Math.max(")
+                .replace(/\bcos\(/g, "Math.cos(")
+                .replace(/\bPI\b/g, "Math.PI");
+            const fn = new Function("t", "__if", "__lt", `return (${jsExpr});`);
+            return Number(fn(tVal, (c: number, a: number, b: number) => (c ? a : b), (a: number, b: number) => (a < b ? 1 : 0)));
+        };
+
+        // Case 1: Zoom glide crossing the 100% Fill kink (50% -> 150%)
+        const dims = { width: 1080, height: 1350 };
+        const aspect = 16 / 9;
+        const hContain = 1080 / aspect;
+        const scaleFill = dims.height / hContain;
+        const crossDraft = createDefaultVideoDraft();
+        crossDraft.aspectRatio = "4:5";
+        crossDraft.keyframes = [
+            { id: "k1", time: 0, zoom: 50, posX: 50, posY: 100, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 150, posX: 50, posY: 100, easing: "smooth" },
+        ];
+        const scaleExpr = build45ScaleExpr(crossDraft, 0, 4, scaleFill);
+        const boxHExpr = build45BoxHExpr(crossDraft, 0, 4, dims.height, hContain);
+        const fb1 = getDefaultVideoFraming(crossDraft, "4:5");
+        for (let step = 0; step <= 20; step++) {
+            const t = (4 * step) / 20;
+            const preview = compute45FrameLayout(dims, aspect, interpolateKeyframe(crossDraft.keyframes, t, fb1));
+            expect(evalFfmpegExpr(scaleExpr.expr, t)).toBeCloseTo(preview.effScale, 2);
+            expect(evalFfmpegExpr(boxHExpr.expr, t)).toBeCloseTo(preview.containerH, 0);
+        }
+
+        // Case 2: Simultaneous zoom (0 -> 80) + posY (100 -> 0) non-monotonic quadratic arc (midpoint 222.75px exceeds both endpoints 0px & 148.5px)
+        const arcDraft = createDefaultVideoDraft();
+        arcDraft.aspectRatio = "4:5";
+        arcDraft.keyframes = [
+            { id: "k1", time: 0, zoom: 0, posX: 50, posY: 100, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 80, posX: 50, posY: 0, easing: "smooth" },
+        ];
+        const topExpr = buildTopOffsetYExpr(arcDraft, 0, 4, dims.height, hContain, true);
+        expect(topExpr.isConstant).toBe(false);
+        expect(topExpr.maxY).toBeGreaterThan(220);
+        const fb2 = getDefaultVideoFraming(arcDraft, "4:5");
+        for (let step = 0; step <= 20; step++) {
+            const t = (4 * step) / 20;
+            const preview = compute45FrameLayout(dims, aspect, interpolateKeyframe(arcDraft.keyframes, t, fb2));
+            expect(evalFfmpegExpr(topExpr.expr, t)).toBeCloseTo(preview.topY, 0);
+        }
     });
 
     it("generates escaped ASS subtitles with exact marginV table across aspect ratios (P264, P290)", () => {
@@ -137,6 +191,45 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_u0_1]overlay=0:0"))).toBe(true);
         expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_sc_1]"))).toBe(false);
     });
+
+    it("shares a single bilinear pre-scale on dynamic 4:5 dual-spill and bypasses no-op Lanczos on native-res 9:16/16:9", () => {
+        const dyn45 = createDefaultVideoDraft();
+        dyn45.aspectRatio = "4:5";
+        dyn45.keyframes = [
+            { id: "k1", time: 0, zoom: 0, posX: 50, posY: 50, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 80, posX: 50, posY: 50, easing: "smooth" },
+        ];
+        const dynStage = buildSceneFilterStages({
+            index: 0, scenes: dyn45.scenes, draft: dyn45, start: 0, duration: 4, width: 1080, height: 1350, targetFps: 30,
+            is45: true, isImage: false, srcWidth: 1920, srcHeight: 1080, srcHasAudio: true, srcIsHdr: false,
+            mediaIdx: 0, overlayLabel: "ov_u0_0", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
+        });
+        const preScaleFilters = dynStage.filters.filter((f) => f.includes("scale=1080:608:force_original_aspect_ratio=increase:flags=bilinear"));
+        expect(preScaleFilters).toHaveLength(1);
+        expect(preScaleFilters[0]).toContain("split=2[bg_bot_raw_0][bg_top_raw_0]");
+
+        // Native 1080x1920 -> 9:16 at 100% zoom bypasses no-op Lanczos scale+crop
+        const native916 = createDefaultVideoDraft();
+        native916.aspectRatio = "9:16";
+        const fastStage = buildSceneFilterStages({
+            index: 0, scenes: native916.scenes, draft: native916, start: 0, duration: 4, width: 1080, height: 1920, targetFps: 30,
+            is45: false, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: false,
+            mediaIdx: 0, overlayLabel: "ov_u0_0", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
+        });
+        expect(fastStage.filters[0]).toContain(",setsar=1[v_base_0]");
+        expect(fastStage.filters[0]).not.toContain("flags=lanczos");
+
+        // Zoomed 120% still runs full Lanczos scale+crop
+        const zoomed916 = createDefaultVideoDraft();
+        zoomed916.aspectRatio = "9:16";
+        zoomed916.defaultFramingByRatio = { ...zoomed916.defaultFramingByRatio, "9:16": { zoom: 120, posX: 50, posY: 100 } };
+        const zoomedStage = buildSceneFilterStages({
+            index: 0, scenes: zoomed916.scenes, draft: zoomed916, start: 0, duration: 4, width: 1080, height: 1920, targetFps: 30,
+            is45: false, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: false,
+            mediaIdx: 0, overlayLabel: "ov_u0_0", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
+        });
+        expect(zoomedStage.filters[0]).toContain("flags=lanczos,crop=1080:1920");
+    });
 });
 
 describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P272, P283, P284, P293, P295, P297, P298)", () => {
@@ -181,15 +274,39 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect((await transcribePost(new Request("http://localhost/api/video/transcribe", { method: "POST", signal: aborted }))).status).toBe(499);
     });
 
-    it("builds minimalist 6px trackless gold progress line filters (bottom on 4:5/16:9, top on 9:16) in BT.709 TV yuv420p", () => {
+    it("builds minimalist 4px trackless gold progress line filters with 4:5 below-footage attachment and Fill/Outro auto-docking", () => {
         const bar45 = buildProgressBarFilters("vsub", { width: 1080, height: 1350, totalDuration: 65, targetFps: 30, is916: false });
         expect(bar45.outputLabel).toBe("v_pbar");
         expect(bar45.filters).toHaveLength(2);
-        expect(bar45.filters[0]).toContain("color=c=#d1a84b:s=1080x6:r=30");
-        expect(bar45.filters[1]).toContain("[vsub][v_pbar_fg]overlay=x='-W+round(W*min(1,t/65.000))':y=1344:shortest=1");
+        expect(bar45.filters[0]).toContain("color=c=#d1a84b:s=1080x4:r=30");
+        expect(bar45.filters[1]).toContain("[vsub][v_pbar_fg]overlay=x='-W+round(W*min(1,t/65.000))':y=1346:shortest=1");
 
         const bar916 = buildProgressBarFilters("v_cat", { width: 1080, height: 1920, totalDuration: 60, targetFps: 30, is916: true });
-        expect(bar916.filters[0]).toContain("s=1080x6:r=30");
+        expect(bar916.filters[0]).toContain("s=1080x4:r=30");
         expect(bar916.filters[1]).toContain("[v_cat][v_pbar_fg]overlay=x='-W+round(W*min(1,t/60.000))':y=0:shortest=1");
+
+        // 4:5 Contain (0%) attaches below 608px footage during main timeline, then docks to 1346px on Outro
+        const contain45 = createDefaultVideoDraft();
+        contain45.aspectRatio = "4:5";
+        const containY = build45ProgressBarYExpr(contain45, [{ start: 0, dur: 60, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 60, true);
+        expect(containY).toBe("if(lt(t,60.0000),608,1346)");
+        const attachedBar = buildProgressBarFilters("vsub", { width: 1080, height: 1350, totalDuration: 65, targetFps: 30, is916: false, yExpr: containY });
+        expect(attachedBar.filters[1]).toContain("y='if(lt(t,60.0000),608,1346)':shortest=1");
+
+        // 4:5 Fill (100%+) collapses cleanly to plain constant 1346 even with Outro
+        const fill45 = createDefaultVideoDraft();
+        fill45.aspectRatio = "4:5";
+        fill45.defaultFramingByRatio = { ...fill45.defaultFramingByRatio, "4:5": { zoom: 120, posX: 50, posY: 100 } };
+        expect(build45ProgressBarYExpr(fill45, [{ start: 0, dur: 60, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 60, true)).toBe("1346");
+
+        // Dynamic 4:5 zoom glide (0% -> 100%) emits clamped continuous min(1346, ...) expression
+        const glide45 = createDefaultVideoDraft();
+        glide45.aspectRatio = "4:5";
+        glide45.keyframes = [
+            { id: "k1", time: 0, zoom: 0, posX: 50, posY: 100, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 100, posX: 50, posY: 100, easing: "smooth" },
+        ];
+        const glideY = build45ProgressBarYExpr(glide45, [{ start: 0, dur: 4, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 4, false);
+        expect(glideY).toContain("round(min(1346,max(0,");
     });
 });

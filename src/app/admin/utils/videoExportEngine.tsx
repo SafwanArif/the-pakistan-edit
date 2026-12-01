@@ -1,9 +1,11 @@
 import JSZip from "jszip";
-import { VideoDraft, VideoAspectRatio, getSceneBoundaries, getVideoHeadingPreset, isSharedReHookScene, getOutroSheenTime, downloadBlob } from "@/types/news";
+import { VideoDraft, VideoAspectRatio, getDefaultVideoFraming, getSceneBoundaries, getVideoHeadingPreset, interpolateKeyframe, isSharedReHookScene, getOutroSheenTime, downloadBlob } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
+import { compute45FrameLayout, getInitialMediaAspect } from "@/components/templates/VideoCard/videoCardGeometry";
 import { sanitize, getAnchorKeyword } from "./textUtils";
-import { assertNotAborted, createDomCaptureSession, isAbortError, setExportStatus, type ExportStatusCallback } from "./exportEngine";
+import { createDomCaptureSession } from "./exportEngine";
+import { assertNotAborted, isAbortError, setExportStatus, type ExportStatusCallback } from "./exportStatus";
 import { postFormDataNdjson } from "./ndjsonStream";
 import {
     measureMotionAnchorsFromDom,
@@ -241,9 +243,14 @@ export const runVideoMP4Export = async (
                 const resolvedSource = s.sourceName || draft.sourceName || "";
                 const resolvedCredit = s.creditName || draft.creditName || "";
                 const sceneStart = sceneBounds[i]!.start;
+                const sceneTopScrimHidden = draft.aspectRatio === "4:5" && draft.enableAmbientBlur !== false && compute45FrameLayout(
+                    { width, height },
+                    getInitialMediaAspect(draft),
+                    draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, sceneStart, getDefaultVideoFraming(draft, "4:5")) : getDefaultVideoFraming(draft, "4:5")
+                ).topY > 2;
                 const cacheKey = JSON.stringify([
                     textScene.title || "", textScene.subtitle || "", resolvedSource, resolvedCredit,
-                    draft.category || "", headingPreset,
+                    draft.category || "", headingPreset, sceneTopScrimHidden,
                 ]);
                 let uniqueIdx = overlayIndexByKey.get(cacheKey);
                 if (uniqueIdx === undefined) {

@@ -4,9 +4,10 @@ import { useLayoutEffect, useRef } from "react";
 import {
     VideoDraft,
     clamp,
-    evaluateSceneTransition,
+    evaluateSceneTransitionInto,
     getTotalVideoDuration,
     getDefaultVideoFraming,
+    is45LetterboxZoom,
     mediaTimeToTimelineTime,
 } from "@/types/news";
 import { interpolateKeyframeInto } from "@/utils/videoTimeline";
@@ -17,6 +18,7 @@ import {
     computeAmbientCropInto,
     computeFullBleedLayout,
     computeKenBurnsMul,
+    computeProgressBarY,
     type AmbientCropRect,
     type AmbientVisibilityState,
     type Frame45Layout,
@@ -28,6 +30,7 @@ export type { AmbientCropRect, AmbientVisibilityState } from "./videoCardGeometr
 interface SmoothFramingLoopOptions {
     draft: VideoDraft;
     is45: boolean;
+    is916: boolean;
     isImage: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
@@ -47,10 +50,12 @@ interface SmoothFramingLoopOptions {
     imageRef: React.RefObject<HTMLImageElement | null>;
     bgBlurImgRef: React.RefObject<HTMLImageElement | null>;
     clipWrapperRef: React.RefObject<HTMLDivElement | null>;
+    progressWrapRef?: React.RefObject<HTMLDivElement | null>;
     progressBarRef: React.RefObject<HTMLDivElement | null>;
     fadeOverlayRef: React.RefObject<HTMLDivElement | null>;
     topAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     botAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
+    topScrimRef?: React.RefObject<HTMLDivElement | null>;
     logoWordmarkDriveRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
     liveClock?: LivePlaybackClock;
 }
@@ -64,13 +69,15 @@ const syncAmbientWrap = (cache: AmbientWrapCache, el: HTMLDivElement | null, wra
     if (!el) return;
     const vis = visible ? "visible" : "hidden";
     const isNew = el !== cache.el || !el.style.transform;
-    if (isNew || Number.isNaN(cache.y) || Math.abs(wrapY - cache.y) > 0.001) {
+    if (visible && (isNew || Number.isNaN(cache.y) || Math.abs(wrapY - cache.y) > 0.001)) {
         cache.y = wrapY;
         el.style.transform = `translate3d(0, ${wrapY}px, 0)`;
     }
     if (isNew || vis !== cache.vis) {
         cache.vis = vis;
         el.style.visibility = vis;
+        el.style.contentVisibility = vis;
+        el.style.willChange = visible ? "transform" : "auto";
     }
     cache.el = el;
 };
@@ -110,14 +117,21 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         let lastScale = NaN;
         const topWrapCache: AmbientWrapCache = { el: null, y: NaN, vis: "" };
         const botWrapCache: AmbientWrapCache = { el: null, y: NaN, vis: "" };
+        let lastTopScrimEl: HTMLDivElement | null = null;
+        let lastTopScrimVis = "";
         let lastFade = NaN;
         let lastBarScaleX = NaN;
+        let lastBarWrapEl: HTMLDivElement | null = null;
+        let lastBarY = NaN;
         let lastAudioEl: HTMLMediaElement | null = null;
         let lastWrittenVol = NaN;
         let cachedDraft: VideoDraft | null = null;
         let cachedRatio: VideoDraft["aspectRatio"] | null = null;
         let cachedTotalDur = 1;
         let cachedDefaultFraming = { zoom: 100, posX: 50, posY: 100 };
+        let lastAspect = NaN;
+        let staticFramingApplied = false;
+        const transitionOut = { fade: 0, audioGain: 1 };
         const frameOut = { zoom: 100, posX: 50, posY: 100 };
         const layout45Out: Frame45Layout = { H_cont: 0, effScale: 1, containerH: 0, panX: 0, topY: 0, mediaY: 0, botInset: 0 };
         const fullBleedOut: FullBleedLayout = { coverW: 0, coverH: 0, finalScale: 1, panX: 0 };
@@ -131,6 +145,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 const rawTotal = getTotalVideoDuration(o.draft);
                 cachedTotalDur = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1;
                 cachedDefaultFraming = getDefaultVideoFraming(o.draft, o.draft.aspectRatio);
+                staticFramingApplied = false;
             }
             const totalDur = cachedTotalDur;
             const rawDt = clamp((now - lastPerfNow) / 1000, 0, 0.05);
@@ -148,9 +163,14 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             const audioOut = o.audioOutputRef?.current;
             const useAudioMaster = Boolean(engineRolling && audioOut && audioOut !== video && audioOut.readyState >= 1 && !audioOut.paused && !audioOut.seeking);
             const clockEl: HTMLMediaElement | null = useAudioMaster ? audioOut! : video;
+            const isSyntheticClock = o.isOutro || o.isImage || !video;
 
-            if (o.isOutro || o.isImage || !video) {
-                if (propChanged && Math.abs(propTime - lastLiveT) > 0.08) {
+            if (isSyntheticClock) {
+                // useVideoPlaybackClock is the authoritative synthetic clock on Photo/Outro/no-video timelines
+                if (o.liveClock) {
+                    liveT = clamp(o.liveClock.getTime(), 0, totalDur);
+                    latestMappedTime = liveT;
+                } else if (propChanged && Math.abs(propTime - lastLiveT) > 0.08) {
                     latestMappedTime = propTime;
                     liveT = propTime;
                 } else {
@@ -223,24 +243,32 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     bar.style.transform = `scaleX(${nextScaleX})`;
                 }
             }
+            const syncProgressWrapY = (y: number) => {
+                const wrap = o.progressWrapRef?.current;
+                if (wrap && (wrap !== lastBarWrapEl || !wrap.style.transform || Number.isNaN(lastBarY) || Math.abs(y - lastBarY) > 0.05)) {
+                    lastBarWrapEl = wrap;
+                    lastBarY = y;
+                    wrap.style.transform = `translate3d(0, ${y}px, 0)`;
+                }
+            };
             o.logoWordmarkDriveRef?.current?.(liveT);
 
             if (o.isOutro) {
                 lastFade = NaN;
                 lastMediaEl = null;
+                staticFramingApplied = false;
+                syncProgressWrapY(computeProgressBarY(o.is916, o.is45, true, o.dimensions.height));
                 if (o.isCameraGlidingRef) o.isCameraGlidingRef.current = false;
-                o.liveClock?.emit(liveT);
                 return;
             }
 
-            // 2. Native-VSync Cosine Fade Overlay & 120Hz Audio Breath-Dip
-            const { fade, audioGain } = evaluateSceneTransition(o.draft, liveT);
+            // 2. Native-VSync Cosine Fade Overlay & 120Hz Audio Breath-Dip (zero-alloc)
+            const { fade, audioGain } = evaluateSceneTransitionInto(o.draft, liveT, transitionOut);
             const fadeEl = o.fadeOverlayRef.current;
-            const fadeVisible = fade > 0.0005;
-            if (fadeEl && (!fadeEl.style.opacity || Number.isNaN(lastFade) || fadeVisible !== (lastFade > 0.0005) || Math.abs(fade - lastFade) > 0.0005)) {
-                lastFade = fade;
-                fadeEl.style.opacity = String(fade);
-                fadeEl.style.visibility = fadeVisible ? 'visible' : 'hidden';
+            const nextFade = fade > 0.0005 ? fade : 0;
+            if (fadeEl && (!fadeEl.style.opacity || Number.isNaN(lastFade) || (nextFade === 0) !== (lastFade === 0) || Math.abs(nextFade - lastFade) > 0.0005)) {
+                lastFade = nextFade;
+                fadeEl.style.opacity = String(nextFade);
             }
             const audioEl = o.audioOutputRef?.current ?? video;
             if (audioEl && !o.isImage && !audioEl.muted) {
@@ -252,19 +280,32 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 }
             }
 
-            const f = o.draft.keyframes?.length ? interpolateKeyframeInto(o.draft.keyframes, liveT, cachedDefaultFraming, frameOut) : cachedDefaultFraming;
-            o.liveClock?.emit(liveT, f.zoom, f.posX, f.posY, o.is45 && Math.round(f.zoom) < 100);
+            const hasKeyframes = Boolean(o.draft.keyframes?.length);
+            const f = hasKeyframes ? interpolateKeyframeInto(o.draft.keyframes, liveT, cachedDefaultFraming, frameOut) : cachedDefaultFraming;
+            // Single authoritative liveClock dispatch per VSync (no-video timelines already emit in useVideoPlaybackClock)
+            if (video || o.isImage) {
+                o.liveClock?.emit(liveT, f.zoom, f.posX, f.posY, is45LetterboxZoom(o.is45 ? "4:5" : "9:16", f.zoom));
+            }
             if (video && !o.isImage && video.seeking && video.style.transform) return;
 
             // 3. Native-VSync Camera Zoom / Pan X / Pos Y, 4:5 Clip-Path, Ambient GPU translate3d & Ken Burns
             const mediaEl = o.isImage ? o.imageRef.current : video;
             if (!mediaEl) return;
 
-            if (o.is45 !== lastIs45) {
+            if (o.is45 !== lastIs45 || o.mediaNaturalAspect !== lastAspect) {
                 lastIs45 = o.is45;
+                lastAspect = o.mediaNaturalAspect;
                 lastMediaEl = null;
+                staticFramingApplied = false;
                 topWrapCache.el = null;
                 botWrapCache.el = null;
+            }
+
+            // Skip redundant 120Hz framing geometry math when static video framing is already applied to this element
+            const barWrapReady = !o.progressWrapRef?.current || Boolean(o.progressWrapRef.current.style.transform);
+            if (!hasKeyframes && !o.isImage && staticFramingApplied && mediaEl === lastMediaEl && mediaEl.style.transform && barWrapReady) {
+                if (o.isCameraGlidingRef) o.isCameraGlidingRef.current = false;
+                return;
             }
 
             const kenBurnsMul = computeKenBurnsMul(o.isImage, liveT, o.sceneStart, o.sceneDuration);
@@ -288,11 +329,11 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     Math.abs(panX - lastPanX) > 0.001 || Math.abs(mediaY - lastTopY) > 0.001 || Math.abs(effScale - lastScale) > 0.00001;
                 if (transformMoved) {
                     lastMediaEl = mediaEl; lastPanX = panX; lastTopY = mediaY; lastScale = effScale;
-                    mediaEl.style.transform = `translate3d(${panX}px, ${mediaY}px, 0) scale(${effScale}) translateZ(0)`;
+                    mediaEl.style.transform = `translate3d(${panX}px, ${mediaY}px, 0) scale(${effScale})`;
                 }
                 if (o.isImage) {
                     if (blurEnabled && o.bgBlurImgRef.current && (transformMoved || !o.bgBlurImgRef.current.style.transform)) {
-                        o.bgBlurImgRef.current.style.transform = `translate3d(${panX}px, 0, 0) scale(${effScale * 1.08}) translateZ(0)`;
+                        o.bgBlurImgRef.current.style.transform = `translate3d(${panX}px, 0, 0) scale(${effScale * 2.16})`;
                     }
                     if (o.clipWrapperRef.current && (transformMoved || !o.clipWrapperRef.current.style.clipPath)) {
                         o.clipWrapperRef.current.style.clipPath = `inset(${topY}px 0 ${botInset}px 0)`;
@@ -304,16 +345,34 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     syncAmbientWrap(topWrapCache, o.topAmbientWrapRef.current, topY + 4 - o.dimensions.height, topVisible);
                     syncAmbientWrap(botWrapCache, o.botAmbientWrapRef.current, Math.max(0, topY + containerH - 4), botVisible);
                 }
+                const topScrimEl = o.topScrimRef?.current;
+                if (topScrimEl) {
+                    const nextScrimVis = topVisible ? "hidden" : "visible";
+                    if (topScrimEl !== lastTopScrimEl || nextScrimVis !== lastTopScrimVis || !topScrimEl.style.visibility) {
+                        lastTopScrimEl = topScrimEl;
+                        lastTopScrimVis = nextScrimVis;
+                        topScrimEl.style.visibility = nextScrimVis;
+                    }
+                }
+                syncProgressWrapY(computeProgressBarY(false, true, false, o.dimensions.height, topY, containerH, o.draft.progressBarAnchor === "canvas"));
             } else {
+                syncProgressWrapY(computeProgressBarY(o.is916, false, false, o.dimensions.height));
+                const topScrimEl = o.topScrimRef?.current;
+                if (topScrimEl && (topScrimEl !== lastTopScrimEl || lastTopScrimVis !== "visible" || !topScrimEl.style.visibility)) {
+                    lastTopScrimEl = topScrimEl;
+                    lastTopScrimVis = "visible";
+                    topScrimEl.style.visibility = "visible";
+                }
                 const { finalScale, panX } = computeFullBleedLayout(o.dimensions, o.mediaNaturalAspect, f, kenBurnsMul, fullBleedOut);
                 if (o.isCameraGlidingRef) {
                     o.isCameraGlidingRef.current = !Number.isNaN(lastScale) && (Math.abs(panX - lastPanX) > 0.05 || Math.abs(finalScale - lastScale) > 0.0002);
                 }
                 if (mediaEl !== lastMediaEl || !mediaEl.style.transform || Number.isNaN(lastPanX) || Math.abs(panX - lastPanX) > 0.001 || Math.abs(finalScale - lastScale) > 0.00001) {
                     lastMediaEl = mediaEl; lastPanX = panX; lastTopY = 0; lastScale = finalScale;
-                    mediaEl.style.transform = `translate3d(${panX}px, 0, 0) scale(${finalScale}) translateZ(0)`;
+                    mediaEl.style.transform = `translate3d(${panX}px, 0, 0) scale(${finalScale})`;
                 }
             }
+            if (!hasKeyframes && !o.isImage) staticFramingApplied = true;
         };
 
         const tick = (now: number) => {

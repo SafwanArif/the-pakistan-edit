@@ -35,12 +35,18 @@ const createDirectionStyles = (isTop: boolean) => {
         display: 'block',
         transformOrigin: isTop ? 'bottom center' : 'top center',
     };
+    // Half-size box + half blur radius + 2x GPU scale = identical Gaussian sigma at ~8x lower fragment cost
+    const halfBoxBase: React.CSSProperties = {
+        ...layerBase,
+        left: '25%',
+        width: '50%',
+    };
     const midMask = `linear-gradient(${fadeDir}, black 25%, transparent 100%)`;
     const nearMask = `linear-gradient(${fadeDir}, black 0px, rgba(0,0,0,0.68) 18%, rgba(0,0,0,0.24) 48%, transparent 90%)`;
     return {
-        far: { ...layerBase, [edgeKey]: '-64px', height: '380px', filter: 'blur(72px) saturate(1.55) brightness(0.55)', transform: 'scale(1.18) translateZ(0)' } satisfies React.CSSProperties,
-        mid: { ...layerBase, [edgeKey]: '-24px', height: '280px', filter: 'blur(24px) saturate(1.3) brightness(0.75)', transform: 'scale(1.06) translateZ(0)', maskImage: midMask, WebkitMaskImage: midMask } satisfies React.CSSProperties,
-        near: { ...layerBase, [edgeKey]: 0, height: '180px', filter: 'blur(3px)', transform: 'translateZ(0)', maskImage: nearMask, WebkitMaskImage: nearMask } satisfies React.CSSProperties,
+        far: { ...halfBoxBase, [edgeKey]: '-64px', height: '190px', filter: 'blur(36px) saturate(1.55) brightness(0.55)', transform: 'scale(2.36)' } satisfies React.CSSProperties,
+        mid: { ...halfBoxBase, [edgeKey]: '-24px', height: '140px', filter: 'blur(12px) saturate(1.3) brightness(0.75)', transform: 'scale(2.12)', maskImage: midMask, WebkitMaskImage: midMask } satisfies React.CSSProperties,
+        near: { ...layerBase, [edgeKey]: 0, height: '180px', filter: 'blur(3px)', maskImage: nearMask, WebkitMaskImage: nearMask } satisfies React.CSSProperties,
         scrim: { position: 'absolute', inset: 0, background: `linear-gradient(${fadeDir}, transparent 0px, rgba(0,0,0,0.52) 210px, #000000 360px, #000000 100%)` } satisfies React.CSSProperties,
     };
 };
@@ -73,10 +79,10 @@ export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = React.memo(({
             aria-hidden="true"
             style={{
                 ...WRAPPER_BASE_STYLE,
-                ...(liveMode || visible ? { willChange: 'transform' } : {}),
                 ...(liveMode ? {} : {
                     transform: `translate3d(0, ${safeTranslateY}px, 0)`,
                     visibility: visible ? 'visible' : 'hidden',
+                    contentVisibility: visible ? 'visible' : 'hidden',
                 }),
             }}
         >

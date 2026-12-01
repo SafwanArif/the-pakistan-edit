@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useId, useMemo, useRef, useState } from "react";
 import {
     VideoDraft,
     SUBTITLE_FONT_OPTIONS,
@@ -13,9 +12,7 @@ import {
     resolveSceneFade,
     getTimelineStructure,
     switchVideoAspectRatio,
-    clamp,
 } from "@/types/news";
-import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 
 type MasterChecklistTab = "seo" | "rewards" | "psychology";
 
@@ -201,29 +198,23 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
     ];
 }
 
-interface MasterChecklistPopoverProps {
+interface MasterChecklistBodyProps {
     draft: VideoDraft;
-    items?: MasterCheckItem[];
-    anchorRef?: React.RefObject<HTMLElement | null>;
-    ignoreSelector?: string;
+    items: MasterCheckItem[];
+    popoverId: string;
     onChange: (draft: VideoDraft) => void;
-    onClose: (reason?: CloseReason) => void;
 }
 
-export const MasterChecklistPopover: React.FC<MasterChecklistPopoverProps> = React.memo(({
+const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
     draft,
-    items: providedItems,
-    anchorRef,
-    ignoreSelector,
+    items,
+    popoverId,
     onChange,
-    onClose,
 }) => {
     const uid = useId();
     const [activeTab, setActiveTab] = useState<MasterChecklistTab>("seo");
     const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-    const popoverRef = useClickOutside(onClose, ignoreSelector, true);
 
-    const items = useMemo(() => providedItems ?? getMasterChecklistItems(draft), [providedItems, draft]);
     const grouped = useMemo(() => {
         const byTab: Record<MasterChecklistTab, { items: MasterCheckItem[]; passed: number }> = {
             seo: { items: [], passed: 0 },
@@ -243,27 +234,6 @@ export const MasterChecklistPopover: React.FC<MasterChecklistPopoverProps> = Rea
     }, [items]);
     const tabItems = grouped.byTab[activeTab].items;
 
-    useLayoutEffect(() => {
-        const updatePosition = () => {
-            const el = popoverRef.current;
-            const anchor = anchorRef?.current ?? el?.parentElement;
-            if (!el || !anchor) return;
-            const rect = anchor.getBoundingClientRect();
-            const elRect = el.getBoundingClientRect();
-            const width = elRect.width || Math.min(360, window.innerWidth - 24);
-            const height = elRect.height || 360;
-            const maxLeft = Math.max(12, window.innerWidth - width - 12);
-            const maxTop = Math.max(12, window.innerHeight - height - 12);
-            el.style.left = `${clamp(rect.left, 12, maxLeft)}px`;
-            el.style.top = `${clamp(rect.bottom + 6, 12, maxTop)}px`;
-        };
-        const ac = new AbortController();
-        updatePosition();
-        window.addEventListener("resize", updatePosition, { signal: ac.signal });
-        window.addEventListener("scroll", updatePosition, { capture: true, passive: true, signal: ac.signal });
-        return () => ac.abort();
-    }, [activeTab, tabItems.length, anchorRef, popoverRef]);
-
     const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
         let nextIdx = idx;
         if (e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_META.length;
@@ -276,13 +246,8 @@ export const MasterChecklistPopover: React.FC<MasterChecklistPopoverProps> = Rea
         tabRefs.current[nextIdx]?.focus();
     };
 
-    const dialog = (
-        <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label="Video Standards Checklist"
-            className="tpe-checklist-popover"
-        >
+    return (
+        <>
             <div className="tpe-flex-row tpe-checklist-header">
                 <span className="tpe-checklist-title tpe-tabular-nums">
                     VIDEO STANDARDS ({grouped.totalPassed}/{items.length})
@@ -290,7 +255,8 @@ export const MasterChecklistPopover: React.FC<MasterChecklistPopoverProps> = Rea
                 <button
                     type="button"
                     aria-label="Close Standards Checklist"
-                    onClick={() => onClose("escape")}
+                    popoverTarget={popoverId}
+                    popoverTargetAction="hide"
                     className="tpe-checklist-close"
                     title="Close Standards Checklist"
                 >
@@ -354,12 +320,10 @@ export const MasterChecklistPopover: React.FC<MasterChecklistPopoverProps> = Rea
                     );
                 })}
             </div>
-        </div>
+        </>
     );
-
-    return typeof document !== "undefined" ? createPortal(dialog, document.body) : dialog;
 });
-MasterChecklistPopover.displayName = "MasterChecklistPopover";
+MasterChecklistBody.displayName = "MasterChecklistBody";
 
 interface MasterChecklistControlProps {
     draft: VideoDraft;
@@ -372,13 +336,8 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
     onChange,
     variant,
 }) => {
-    const uid = useId();
-    const triggerRef = useRef<HTMLButtonElement>(null);
+    const popoverId = useId();
     const [isOpen, setIsOpen] = useState(false);
-    const handleClose = useCallback((reason?: CloseReason) => {
-        setIsOpen(false);
-        if (reason === "escape") triggerRef.current?.focus();
-    }, []);
     const items = useMemo(() => getMasterChecklistItems(draft), [draft]);
     const passed = items.filter((item) => item.passed).length;
     const isMobile = variant === "mobile";
@@ -386,13 +345,11 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
     return (
         <div className={isMobile ? "tpe-checklist-anchor" : "tpe-desktop-checklist-control tpe-checklist-anchor"}>
             <button
-                ref={triggerRef}
                 type="button"
-                data-checklist-trigger={uid}
+                popoverTarget={popoverId}
                 aria-expanded={isOpen}
                 aria-haspopup="dialog"
                 aria-label={`Video standards checklist: ${passed} of ${items.length} checks passed`}
-                onClick={() => setIsOpen((open) => !open)}
                 className="tpe-mode-btn tpe-checklist-trigger"
                 data-variant={variant}
                 data-active={isOpen || passed === items.length}
@@ -401,16 +358,16 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
                 <span aria-hidden="true" className="tpe-checklist-trigger-icon">📋</span>
                 <span className="tpe-tabular-nums">{passed}/{items.length}</span>
             </button>
-            {isOpen && (
-                <MasterChecklistPopover
-                    draft={draft}
-                    items={items}
-                    anchorRef={triggerRef}
-                    ignoreSelector={`[data-checklist-trigger="${uid}"]`}
-                    onChange={onChange}
-                    onClose={handleClose}
-                />
-            )}
+            <div
+                id={popoverId}
+                popover="auto"
+                role="dialog"
+                aria-label="Video Standards Checklist"
+                className="tpe-checklist-popover"
+                onToggle={(e) => setIsOpen(e.newState === "open")}
+            >
+                {isOpen && <MasterChecklistBody draft={draft} items={items} popoverId={popoverId} onChange={onChange} />}
+            </div>
         </div>
     );
 });

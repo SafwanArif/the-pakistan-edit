@@ -1,11 +1,14 @@
-import type { VideoDraft, VideoFraming, VideoKeyframe } from "../types/news";
+import { is45LetterboxZoom, type VideoDraft, type VideoFraming, type VideoKeyframe } from "../types/news";
 import { generateShortId } from "./idUtils";
 import { clamp, finiteOr } from "./sceneTimeline";
 import { interpolateKeyframe, snapTimeToSourceFrame } from "./videoTimeline";
 
+/** Shared playhead proximity tolerance (seconds) for keyframe parking and timeline diamond focus. */
+export const KEYFRAME_PARK_TOLERANCE_SEC = 0.05;
+
 /** Finds the closest parked keyframe at `time` (within `tolerance`) and infers SNAP `PRE` vs `POST`. */
 export const findParkedKeyframe = (
-    keyframes: readonly VideoKeyframe[] | undefined, time: number, tolerance = 0.05
+    keyframes: readonly VideoKeyframe[] | undefined, time: number, tolerance = KEYFRAME_PARK_TOLERANCE_SEC
 ): { index: number; inferredSide: "pre" | "post" | null } => {
     if (!keyframes?.length || !Number.isFinite(time)) return { index: -1, inferredSide: null };
     let bestIdx = -1, bestDist = tolerance, bestSide: "pre" | "post" | null = null;
@@ -58,7 +61,7 @@ export const upsertKeyframe = (
     const id = `kf-${generateShortId()}`;
     keyframes.push(kind === "snap" ? { id, time: roundedTime, ...base, easing: "snap", pre: { ...base } } : { id, time: roundedTime, ...base, easing: "smooth" });
     keyframes.sort((a, b) => a.time - b.time);
-    return { keyframes, nextEditSide: kind === "snap" ? "pre" : undefined };
+    return { keyframes, nextEditSide: kind === "snap" ? "post" : undefined };
 };
 
 /** Moves a keyframe's `PRE` or `POST` timestamp safely without inverting across adjacent keyframes. */
@@ -75,7 +78,12 @@ export const updateKeyframeTime = (
 
     const keyframes = [...draft.keyframes];
     const curr = keyframes[opts.existingIndex]!;
-    const prevKfTime = opts.existingIndex > 0 ? finiteOr(keyframes[opts.existingIndex - 1]?.time, 0) : 0;
+    let prevKfTime = 0;
+    for (let i = 0; i < keyframes.length; i++) {
+        if (i === opts.existingIndex) continue;
+        const kt = keyframes[i]!.time;
+        if (Number.isFinite(kt) && kt <= curr.time && kt > prevKfTime) prevKfTime = kt;
+    }
 
     if (curr.easing === "snap" && opts.side === "pre") {
         const preClamped = clamp(clamped, Math.min(prevKfTime, curr.time), curr.time);
@@ -109,7 +117,7 @@ export const toggleKeyframeEasing = (draft: VideoDraft, existingIndex: number): 
     return keyframes;
 };
 
-/** Updates zoom, pan X, or pos Y on a parked keyframe (honouring `PRE` vs `POST` and 4:5 fill/contain rules). */
+/** Updates zoom, pan X, or pos Y on a parked keyframe (keeping `PRE` and `POST` strictly independent). */
 export const updateKeyframeFraming = (
     draft: VideoDraft,
     opts: {
@@ -124,18 +132,15 @@ export const updateKeyframeFraming = (
     const keyframes = [...draft.keyframes];
     const curr = keyframes[opts.existingIndex]!;
     const nextZoom = opts.field === "zoom" ? opts.val : opts.activeFraming.zoom;
-    const fillAfterChange = !opts.isTopBox45 || Math.round(nextZoom) >= 100;
+    const fillAfterChange = !is45LetterboxZoom(opts.isTopBox45 ? "4:5" : "9:16", nextZoom);
 
     if (curr.easing === "snap" && opts.effectiveEditSide === "pre") {
         const basePre = curr.pre ?? interpolateKeyframe(draft.keyframes, Math.max(0, curr.time - 0.001), opts.defaultFraming);
-        const postMatchesPre = curr.zoom === basePre.zoom && curr.posX === basePre.posX && (curr.posY ?? 100) === (basePre.posY ?? 100);
         const nextPre = { ...basePre, [opts.field]: opts.val };
         const finalPre = fillAfterChange
             ? { ...(curr.pre?.time !== undefined ? { time: curr.pre.time } : {}), zoom: nextPre.zoom, posX: nextPre.posX }
             : nextPre;
-        keyframes[opts.existingIndex] = postMatchesPre
-            ? { ...curr, easing: "snap", zoom: finalPre.zoom, posX: finalPre.posX, posY: finalPre.posY, pre: finalPre }
-            : { ...curr, easing: "snap", pre: finalPre };
+        keyframes[opts.existingIndex] = { ...curr, easing: "snap", pre: finalPre };
     } else {
         const updated: VideoKeyframe = { ...curr, [opts.field]: opts.val };
         keyframes[opts.existingIndex] = fillAfterChange ? { ...updated, posY: undefined } : updated;

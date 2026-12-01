@@ -17,13 +17,13 @@ interface EditorialStepConfig {
 
 const SOCIAL_LOGO_STYLE: CSSProperties = { objectFit: 'contain' };
 
-/** Canonical social token -> Brand Asset PNG lookup shared by EditorialTools and HighlightedText. */
+/** Canonical social token -> Brand Asset SVG lookup shared by EditorialTools and HighlightedText. */
 export const SOCIAL_LOGO_PATHS: Readonly<Record<string, string>> = {
-    '[tt]': '/assets/social/trimmed/tt.png',
-    '[yt]': '/assets/social/trimmed/yt.png',
-    '[ig]': '/assets/social/trimmed/ig.png',
-    '[x]': '/assets/social/trimmed/x.png',
-    '[fb]': '/assets/social/trimmed/fb.png',
+    '[tt]': '/assets/social/trimmed/tt.svg',
+    '[yt]': '/assets/social/trimmed/yt.svg',
+    '[ig]': '/assets/social/trimmed/ig.svg',
+    '[x]': '/assets/social/trimmed/x.svg',
+    '[fb]': '/assets/social/trimmed/fb.svg',
 };
 
 const makeSocialIcon = (token: keyof typeof SOCIAL_LOGO_PATHS, label: string, color: string): SocialIconConfig => ({
@@ -33,7 +33,7 @@ const makeSocialIcon = (token: keyof typeof SOCIAL_LOGO_PATHS, label: string, co
     logo: <Image src={SOCIAL_LOGO_PATHS[token]!} alt="" aria-hidden="true" width={14} height={14} unoptimized style={SOCIAL_LOGO_STYLE} />,
 });
 
-/** Social network quick-insert options backed by official Brand Asset PNGs in public/assets/social/trimmed/. */
+/** Social network quick-insert options backed by official Brand Asset SVGs in public/assets/social/trimmed/. */
 export const SOCIAL_ICONS: readonly SocialIconConfig[] = [
     makeSocialIcon('[tt]', 'TikTok', '#000000'),
     makeSocialIcon('[yt]', 'YouTube', '#FF0000'),

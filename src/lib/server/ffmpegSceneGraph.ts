@@ -169,20 +169,19 @@ export const buildOutroMotionFilters = (
     return { filters, outputLabel: cur };
 };
 
-/** Renders the ratio-aware 4px gold timeline progress bar (top on 9:16, bottom on 4:5/16:9) in native YUV420P. */
+/** Renders the minimalist 6px trackless gold timeline progress line (top on 9:16, bottom on 4:5/16:9) in native YUV420P. */
 export const buildProgressBarFilters = (
     inputLabel: string,
     opts: { width: number; height: number; totalDuration: number; targetFps: number; is916: boolean }
 ): { filters: string[]; outputLabel: string } => {
     const dur = Math.max(0.1, Number.isFinite(opts.totalDuration) ? opts.totalDuration : 0.1);
-    const barH = 4;
+    const barH = 6;
     const barY = opts.is916 ? 0 : Math.max(0, opts.height - barH);
     const durStr = dur.toFixed(3);
     return {
         filters: [
-            `[${inputLabel}]drawbox=x=0:y=${barY}:w=${opts.width}:h=${barH}:color=white@0.12:t=fill[v_pbar_bg]`,
             `color=c=#d1a84b:s=${opts.width}x${barH}:r=${opts.targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v_pbar_fg]`,
-            `[v_pbar_bg][v_pbar_fg]overlay=x='-W+round(W*min(1,t/${durStr}))':y=${barY}:shortest=1,${OVERLAY_OUTPUT_TAIL}[v_pbar]`,
+            `[${inputLabel}][v_pbar_fg]overlay=x='-W+round(W*min(1,t/${durStr}))':y=${barY}:shortest=1,${OVERLAY_OUTPUT_TAIL}[v_pbar]`,
         ],
         outputLabel: "v_pbar",
     };

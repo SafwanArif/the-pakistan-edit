@@ -79,7 +79,7 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({ draft, step = 1, 
                         <div className="tpe-category-tag" dir="auto">
                             <span className="tpe-slash" aria-hidden="true">{"//"}</span> {draft.category || "NEWS"}
                         </div>
-                        <div className="tpe-watermark" translate="no">@thePakistanEdit</div>
+                        <div className="tpe-watermark" translate="no"><span className="tpe-at-glyph">@</span>thePakistanEdit</div>
                     </div>
                 </div>
             ) : (

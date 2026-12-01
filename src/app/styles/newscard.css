@@ -121,6 +121,11 @@
     font-family: var(--tpe-font-geist);
   }
 
+  .tpe-at-glyph {
+    position: relative;
+    inset-block-start: -0.07em;
+  }
+
   .tpe-news-inner {
     padding-inline-start: var(--news-padding);
     padding-inline-end: var(--safe-right);
@@ -251,6 +256,7 @@
 .tpe-news-card[data-step="2"] .tpe-news-content { font-size: 38px; }
 .tpe-news-card[data-platform="instagram"][data-step="2"] .tpe-news-content { font-size: 34px; }
 .tpe-news-card[data-platform="square"][data-step="2"] .tpe-news-content { font-size: 32px; }
+.tpe-news-card[data-platform="tiktok"] :is(.tpe-watermark, .tpe-metadata-cluster) { font-size: 16px; }
 
 @media print {
   .tpe-news-card {

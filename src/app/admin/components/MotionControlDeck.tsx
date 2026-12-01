@@ -346,7 +346,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
                 <div className="tpe-flex-row tpe-motion-channel">
                     <div className="tpe-flex-col tpe-motion-channel-copy">
                         <span className="tpe-motion-channel-title">PROGRESS BAR</span>
-                        <span className="tpe-motion-channel-sub">Gold 4px timeline sweep on preview &amp; export (bottom on 4:5/16:9, top on 9:16)</span>
+                        <span className="tpe-motion-channel-sub">Minimal 6px gold timeline line on preview &amp; export (bottom on 4:5/16:9, top on 9:16)</span>
                     </div>
                     <button
                         type="button"

@@ -180,7 +180,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
                 </div>
                 <div className="tpe-brand-right tpe-flex-col">
                     <div className="tpe-category-tag" dir="auto"><span className="tpe-slash" aria-hidden="true" style={exportMotionMask?.hideSlashes ? { visibility: 'hidden' } : undefined}><span className="tpe-slash-1">/</span><span className="tpe-slash-2">/</span></span> {draft.category || "ANALYSIS"}</div>
-                    <div className="tpe-watermark" translate="no">@thePakistanEdit</div>
+                    <div className="tpe-watermark" translate="no"><span className="tpe-at-glyph">@</span>thePakistanEdit</div>
                 </div>
             </div>
 
@@ -438,10 +438,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
             style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px`, '--safe-right': '140px', cursor: 'pointer' } as React.CSSProperties}
             onClick={() => { if (!onRegisterAudioUnlock) unlockCompanionAudio(); onTogglePlay?.(); }}
         >
-            {/* Ratio-Aware Progress Line */}
+            {/* Minimalist Ratio-Aware Progress Line (no track/container) */}
             {draft.showProgressBar !== false && (
-                <div style={{ position: 'absolute', top: is916 ? 0 : 'auto', bottom: is916 ? 'auto' : 0, left: 0, right: 0, height: '4px', background: 'rgba(255, 255, 255, 0.12)', zIndex: 35, overflow: 'hidden' }}>
-                    <div ref={progressBarRef} style={{ width: '100%', height: '100%', ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }), transformOrigin: 'left center', background: 'var(--ui-accent)', boxShadow: '0 0 12px var(--ui-accent)', transition: (isPlaying || isScrubbing) ? 'none' : 'transform 0.2s ease', willChange: 'transform' }} />
+                <div style={{ position: 'absolute', top: is916 ? 0 : 'auto', bottom: is916 ? 'auto' : 0, left: 0, right: 0, height: '6px', zIndex: 35, overflow: 'hidden', pointerEvents: 'none' }}>
+                    <div ref={progressBarRef} style={{ width: '100%', height: '100%', ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }), transformOrigin: 'left center', background: 'var(--ui-accent)', transition: (isPlaying || isScrubbing) ? 'none' : 'transform 0.2s ease', willChange: 'transform' }} />
                 </div>
             )}
 

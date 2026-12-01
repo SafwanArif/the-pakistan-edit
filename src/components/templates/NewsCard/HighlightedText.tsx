@@ -82,22 +82,39 @@ const TOKEN_STYLES: Record<StyledTokenType, React.CSSProperties> = {
 };
 
 const FLAG_IMG_STYLE: React.CSSProperties = { blockSize: '1.05em', inlineSize: 'auto', verticalAlign: '-0.18em', display: 'inline-block', marginInline: '4px' };
-const SOCIAL_IMG_STYLE: React.CSSProperties = { blockSize: '0.88em', inlineSize: 'auto', verticalAlign: '-0.11em', display: 'inline-block', marginInlineEnd: '4px' };
+const SOCIAL_IMG_STYLE: React.CSSProperties = { blockSize: '1em', inlineSize: 'auto', verticalAlign: '-0.15em', display: 'inline-block', marginInlineEnd: '4px' };
 const TEXT_SPAN_STYLE: React.CSSProperties = { position: 'relative', zIndex: 2 };
+const AT_GLYPH_STYLE: React.CSSProperties = { position: 'relative', insetBlockStart: '-0.07em' };
+const HANDLE_AT_RE = /(^|\s)(@)(?=\S)/g;
+
+const renderTextContent = (value: string): React.ReactNode => {
+    if (!value.includes('@')) return value;
+    const parts: React.ReactNode[] = [];
+    let last = 0;
+    for (const m of value.matchAll(HANDLE_AT_RE)) {
+        const atIdx = (m.index ?? 0) + m[1]!.length;
+        if (atIdx > last) parts.push(value.slice(last, atIdx));
+        parts.push(<span key={atIdx} style={AT_GLYPH_STYLE}>@</span>);
+        last = atIdx + 1;
+    }
+    if (last === 0) return value;
+    if (last < value.length) parts.push(value.slice(last));
+    return parts;
+};
 
 const renderInlineBadge = (key: string, src: string | undefined, style: React.CSSProperties) =>
     src ? <Image key={key} src={src} alt="" aria-hidden="true" width={24} height={24} unoptimized loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer" style={style} /> : null;
 
 const renderTokens = (text: string, depth = 0): React.ReactNode => {
-    if (depth >= MAX_NEST_DEPTH) return <span style={TEXT_SPAN_STYLE}>{text}</span>;
+    if (depth >= MAX_NEST_DEPTH) return <span style={TEXT_SPAN_STYLE}>{renderTextContent(text)}</span>;
     const tokens = tokenize(text);
-    if (tokens.length === 1 && tokens[0]?.type === 'text') return <span style={TEXT_SPAN_STYLE}>{tokens[0].value}</span>;
+    if (tokens.length === 1 && tokens[0]?.type === 'text') return <span style={TEXT_SPAN_STYLE}>{renderTextContent(tokens[0].value)}</span>;
 
     return tokens.map((token, i) => {
         const key = `${depth}-${token.type}-${i}`;
         if (token.type === 'flag') return renderInlineBadge(key, FLAGS[token.value], FLAG_IMG_STYLE);
         if (token.type === 'social') return renderInlineBadge(key, SOCIAL_LOGO_PATHS[token.value], SOCIAL_IMG_STYLE);
-        if (token.type === 'text') return <span key={key} style={TEXT_SPAN_STYLE}>{token.value}</span>;
+        if (token.type === 'text') return <span key={key} style={TEXT_SPAN_STYLE}>{renderTextContent(token.value)}</span>;
         return <span key={key} style={TOKEN_STYLES[token.type]}>{renderTokens(token.value, depth + 1)}</span>;
     });
 };

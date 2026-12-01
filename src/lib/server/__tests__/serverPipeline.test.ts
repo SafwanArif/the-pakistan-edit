@@ -181,15 +181,15 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect((await transcribePost(new Request("http://localhost/api/video/transcribe", { method: "POST", signal: aborted }))).status).toBe(499);
     });
 
-    it("builds ratio-aware 4px gold progress bar filters (bottom on 4:5/16:9, top on 9:16) in BT.709 TV yuv420p", () => {
+    it("builds minimalist 6px trackless gold progress line filters (bottom on 4:5/16:9, top on 9:16) in BT.709 TV yuv420p", () => {
         const bar45 = buildProgressBarFilters("vsub", { width: 1080, height: 1350, totalDuration: 65, targetFps: 30, is916: false });
         expect(bar45.outputLabel).toBe("v_pbar");
-        expect(bar45.filters[0]).toContain("drawbox=x=0:y=1346:w=1080:h=4:color=white@0.12:t=fill");
-        expect(bar45.filters[1]).toContain("color=c=#d1a84b:s=1080x4:r=30");
-        expect(bar45.filters[2]).toContain("overlay=x='-W+round(W*min(1,t/65.000))':y=1346:shortest=1");
+        expect(bar45.filters).toHaveLength(2);
+        expect(bar45.filters[0]).toContain("color=c=#d1a84b:s=1080x6:r=30");
+        expect(bar45.filters[1]).toContain("[vsub][v_pbar_fg]overlay=x='-W+round(W*min(1,t/65.000))':y=1344:shortest=1");
 
         const bar916 = buildProgressBarFilters("v_cat", { width: 1080, height: 1920, totalDuration: 60, targetFps: 30, is916: true });
-        expect(bar916.filters[0]).toContain("y=0:w=1080:h=4");
-        expect(bar916.filters[2]).toContain("y=0:shortest=1");
+        expect(bar916.filters[0]).toContain("s=1080x6:r=30");
+        expect(bar916.filters[1]).toContain("[v_cat][v_pbar_fg]overlay=x='-W+round(W*min(1,t/60.000))':y=0:shortest=1");
     });
 });

@@ -244,23 +244,38 @@ export const spawnExec = (
         let stdout = "";
         let stderr = "";
         let settled = false;
+        let killReason: string | null = null;
+        let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+        let closeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
         const cleanup = () => {
             if (timer) clearTimeout(timer);
+            if (forceKillTimer) { clearTimeout(forceKillTimer); forceKillTimer = null; }
+            if (closeFallbackTimer) { clearTimeout(closeFallbackTimer); closeFallbackTimer = null; }
             options.signal?.removeEventListener("abort", onAbort);
         };
 
-        const killChild = (reason: string) => {
+        const finishReject = (err: Error) => {
             if (settled) return;
             settled = true;
             cleanup();
+            reject(err);
+        };
+
+        const killChild = (reason: string) => {
+            if (settled || killReason !== null) return;
+            killReason = reason;
+            if (timer) clearTimeout(timer);
+            options.signal?.removeEventListener("abort", onAbort);
             try { child.kill("SIGTERM"); } catch { /* exited */ }
-            const forceKill = setTimeout(() => {
+            forceKillTimer = setTimeout(() => {
                 try { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); } catch { /* exited */ }
             }, 3000);
-            forceKill.unref();
-            child.once("exit", () => clearTimeout(forceKill));
-            reject(new Error(reason));
+            forceKillTimer.unref();
+            // Safety fallback in case close never fires after SIGKILL (ensures promise still settles)
+            closeFallbackTimer = setTimeout(() => finishReject(new Error(reason)), 3500);
+            closeFallbackTimer.unref();
+            if (child.exitCode !== null || child.signalCode !== null) finishReject(new Error(reason));
         };
 
         const onAbort = () => killChild(`${bin} aborted by client`);
@@ -274,21 +289,19 @@ export const spawnExec = (
         const errSplitter = options.onStderrLine ? createLineSplitter(options.onStderrLine, /[\r\n]+/, true) : null;
 
         child.stdout.on("data", (text: string) => {
+            if (settled || killReason !== null) return;
             if (outSplitter) outSplitter.push(text);
             else stdout += text;
         });
         child.stderr.on("data", (text: string) => {
+            if (settled || killReason !== null) return;
             stderr = (stderr + text).slice(-4096);
             errSplitter?.push(text);
         });
-        child.on("error", (err) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(err);
-        });
+        child.on("error", (err) => finishReject(killReason ? new Error(killReason) : err));
         child.on("close", (code) => {
             if (settled) return;
+            if (killReason !== null) { finishReject(new Error(killReason)); return; }
             settled = true;
             cleanup();
             outSplitter?.flush();

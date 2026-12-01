@@ -469,23 +469,31 @@ export async function POST(request: Request) {
                 });
             }, signal);
 
+            if (signal.aborted) throw new Error("Export aborted");
             const stat = await fs.promises.stat(outPath);
-            const outIdx = tempFiles.indexOf(outPath);
-            if (outIdx !== -1) tempFiles.splice(outIdx, 1);
+            if (signal.aborted) throw new Error("Export aborted");
             return { outPath, exportId, sizeBytes: stat.size };
+        };
+
+        const detachOutputFromCleanup = (pathToKeep: string) => {
+            const outIdx = tempFiles.indexOf(pathToKeep);
+            if (outIdx !== -1) tempFiles.splice(outIdx, 1);
         };
 
         if (wantsNdjson) {
             streamedCleanupOwned = true;
             return createNdjsonResponse(request.signal, async (send, streamSignal) => {
                 try {
-                    const { exportId, sizeBytes } = await runExportPipeline(streamSignal, (evt) => send(evt));
-                    send({
-                        stage: "DOWNLOADING BROADCAST MP4...",
-                        percent: 95,
-                        downloadUrl: `/api/video/export?id=${encodeURIComponent(exportId)}`,
-                        sizeBytes,
-                    });
+                    const { outPath, exportId, sizeBytes } = await runExportPipeline(streamSignal, (evt) => send(evt));
+                    if (!streamSignal.aborted) {
+                        send({
+                            stage: "DOWNLOADING BROADCAST MP4...",
+                            percent: 95,
+                            downloadUrl: `/api/video/export?id=${encodeURIComponent(exportId)}`,
+                            sizeBytes,
+                        });
+                        if (!streamSignal.aborted) detachOutputFromCleanup(outPath);
+                    }
                 } catch (err) {
                     if (!streamSignal.aborted) {
                         const msg = err instanceof Error ? err.message : "FFmpeg export failed";
@@ -499,6 +507,8 @@ export async function POST(request: Request) {
         }
 
         const { outPath, sizeBytes } = await runExportPipeline(request.signal);
+        if (request.signal.aborted) return new Response(null, { status: 499 });
+        detachOutputFromCleanup(outPath);
         return new Response(createFileWebStream(outPath, { unlinkOnClose: true }), {
             status: 200,
             headers: { "Content-Type": "video/mp4", "Content-Length": String(sizeBytes), "Cache-Control": "no-store" },

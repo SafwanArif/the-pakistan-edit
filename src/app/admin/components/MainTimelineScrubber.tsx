@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { VideoKeyframe, BodyMediaSlice, formatTimecode, clamp, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
@@ -189,6 +189,12 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     useEffect(() => () => {
         onUnmountScrubEnd();
     }, []);
+
+    // Restore live 120Hz playhead & sweep synchronously after any React commit during playback
+    useLayoutEffect(() => {
+        if (!isPlaying || isDragging || !liveClock) return;
+        paintPlayhead(clamp((liveClock.getTime() / safeDuration) * 100, 0, 100));
+    });
 
     // Drive master playhead needle + progress sweep at native 120Hz/144Hz via GPU transforms (0 React renders)
     useEffect(() => {
@@ -469,12 +475,8 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                     <div ref={hoverPillRef} className="tpe-main-scrubber-hover-pill" />
                 </div>
 
-                {/* Top Lane: Dedicated Keyframe Rail (visible when KEYFRAMES drawer is open) */}
-                {showKeyframesLane && (
-                    <div className="tpe-main-scrubber-kf-lane">
-                        <TimelineKeyframeTrack keyframes={keyframes} rangeStart={0} rangeDuration={safeDuration} currentTime={currentTime} isPlaying={isPlaying} size={10} zIndex={4} onJump={onJumpToTime} />
-                    </div>
-                )}
+                {/* Top Lane spacer inside slider height when KEYFRAMES drawer is open (interactive keyframe buttons render as a sibling overlay for ARIA 1.2 compliance) */}
+                {showKeyframesLane && <div className="tpe-main-scrubber-kf-lane" aria-hidden="true" />}
 
                 {/* Main Lane: Segmented Angle-Card Blocks */}
                 <div className="tpe-main-scrubber-rail">
@@ -502,6 +504,12 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
 
                 <TimelinePlayheadNeedle railRef={needleRailRef} pct={pct} active={isPlaying || isDragging} height={showKeyframesLane ? 42 : 26} width={2.5} zIndex={6} />
             </div>
+
+            {showKeyframesLane && (
+                <div className="tpe-main-scrubber-kf-overlay">
+                    <TimelineKeyframeTrack keyframes={keyframes} rangeStart={0} rangeDuration={safeDuration} currentTime={currentTime} isPlaying={isPlaying} size={10} zIndex={4} onJump={onJumpToTime} />
+                </div>
+            )}
 
             {/* Fused draggable Hook & Re-Hook handles below the timeline rail (GPU translate3d) */}
             {handleItems.map((h) => (

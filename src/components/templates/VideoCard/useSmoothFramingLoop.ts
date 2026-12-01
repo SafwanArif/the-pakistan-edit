@@ -25,8 +25,6 @@ import {
     type FullBleedLayout,
 } from "./videoCardGeometry";
 
-export type { AmbientCropRect, AmbientVisibilityState } from "./videoCardGeometry";
-
 interface SmoothFramingLoopOptions {
     draft: VideoDraft;
     is45: boolean;
@@ -41,9 +39,9 @@ interface SmoothFramingLoopOptions {
     mediaNaturalAspect: number;
     dimensions: { width: number; height: number };
     liveTimelineTimeRef: React.RefObject<number>;
-    ambientCropRef: React.MutableRefObject<AmbientCropRect>;
-    ambientVisibilityRef: React.MutableRefObject<AmbientVisibilityState>;
-    isCameraGlidingRef?: React.MutableRefObject<boolean>;
+    ambientCropRef: React.RefObject<AmbientCropRect>;
+    ambientVisibilityRef: React.RefObject<AmbientVisibilityState>;
+    isCameraGlidingRef?: React.RefObject<boolean>;
     videoRef: React.RefObject<HTMLVideoElement | null>;
     audioOutputRef?: React.RefObject<HTMLMediaElement | null>;
     engineStateRef?: React.RefObject<PlaybackEngineState>;
@@ -56,7 +54,7 @@ interface SmoothFramingLoopOptions {
     topAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     botAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     topScrimRef?: React.RefObject<HTMLDivElement | null>;
-    logoWordmarkDriveRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
+    logoWordmarkDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
     liveClock?: LivePlaybackClock;
 }
 
@@ -135,6 +133,44 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         const frameOut = { zoom: 100, posX: 50, posY: 100 };
         const layout45Out: Frame45Layout = { H_cont: 0, effScale: 1, containerH: 0, panX: 0, topY: 0, mediaY: 0, botInset: 0 };
         const fullBleedOut: FullBleedLayout = { coverW: 0, coverH: 0, finalScale: 1, panX: 0 };
+
+        // Hoisted out of applyFrame to avoid per-frame closure allocations at 120Hz
+        const syncProgressWrapY = (wrap: HTMLDivElement | null | undefined, y: number) => {
+            if (wrap && (wrap !== lastBarWrapEl || !wrap.style.transform || Number.isNaN(lastBarY) || Math.abs(y - lastBarY) > 0.05)) {
+                lastBarWrapEl = wrap;
+                lastBarY = y;
+                wrap.style.transform = `translate3d(0, ${y}px, 0)`;
+            }
+        };
+        const syncTopScrimVis = (topScrimEl: HTMLDivElement | null | undefined, visible: boolean) => {
+            if (!topScrimEl) return;
+            const nextVis = visible ? "visible" : "hidden";
+            if (topScrimEl !== lastTopScrimEl || nextVis !== lastTopScrimVis || !topScrimEl.style.visibility) {
+                lastTopScrimEl = topScrimEl;
+                lastTopScrimVis = nextVis;
+                topScrimEl.style.visibility = nextVis;
+            }
+        };
+        const syncMediaTransform = (
+            mediaEl: HTMLElement,
+            panX: number,
+            mediaY: number,
+            scale: number,
+            glidingRef?: React.RefObject<boolean>
+        ): boolean => {
+            if (glidingRef) {
+                glidingRef.current = !Number.isNaN(lastScale) && (
+                    Math.abs(panX - lastPanX) > 0.05 || Math.abs(mediaY - lastTopY) > 0.05 || Math.abs(scale - lastScale) > 0.0002
+                );
+            }
+            const moved = mediaEl !== lastMediaEl || !mediaEl.style.transform || Number.isNaN(lastPanX)
+                || Math.abs(panX - lastPanX) > 0.001 || Math.abs(mediaY - lastTopY) > 0.001 || Math.abs(scale - lastScale) > 0.00001;
+            if (moved) {
+                lastMediaEl = mediaEl; lastPanX = panX; lastTopY = mediaY; lastScale = scale;
+                mediaEl.style.transform = `translate3d(${panX}px, ${mediaY}px, 0) scale(${scale})`;
+            }
+            return moved;
+        };
 
         const applyFrame = (now: number) => {
             const o = optsRef.current;
@@ -243,21 +279,13 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     bar.style.transform = `scaleX(${nextScaleX})`;
                 }
             }
-            const syncProgressWrapY = (y: number) => {
-                const wrap = o.progressWrapRef?.current;
-                if (wrap && (wrap !== lastBarWrapEl || !wrap.style.transform || Number.isNaN(lastBarY) || Math.abs(y - lastBarY) > 0.05)) {
-                    lastBarWrapEl = wrap;
-                    lastBarY = y;
-                    wrap.style.transform = `translate3d(0, ${y}px, 0)`;
-                }
-            };
             o.logoWordmarkDriveRef?.current?.(liveT);
 
             if (o.isOutro) {
                 lastFade = NaN;
                 lastMediaEl = null;
                 staticFramingApplied = false;
-                syncProgressWrapY(computeProgressBarY(o.is916, o.is45, true, o.dimensions.height));
+                syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, o.is45, true, o.dimensions.height));
                 if (o.isCameraGlidingRef) o.isCameraGlidingRef.current = false;
                 return;
             }
@@ -321,16 +349,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 o.ambientVisibilityRef.current.botVisible = botVisible;
                 if (topVisible || botVisible) computeAmbientCropInto(o.dimensions, H_cont, containerH, effScale, panX, o.ambientCropRef.current);
 
-                if (o.isCameraGlidingRef) {
-                    o.isCameraGlidingRef.current = !Number.isNaN(lastScale) && (Math.abs(panX - lastPanX) > 0.05 || Math.abs(mediaY - lastTopY) > 0.05 || Math.abs(effScale - lastScale) > 0.0002);
-                }
-
-                const transformMoved = mediaEl !== lastMediaEl || !mediaEl.style.transform || Number.isNaN(lastPanX) ||
-                    Math.abs(panX - lastPanX) > 0.001 || Math.abs(mediaY - lastTopY) > 0.001 || Math.abs(effScale - lastScale) > 0.00001;
-                if (transformMoved) {
-                    lastMediaEl = mediaEl; lastPanX = panX; lastTopY = mediaY; lastScale = effScale;
-                    mediaEl.style.transform = `translate3d(${panX}px, ${mediaY}px, 0) scale(${effScale})`;
-                }
+                const transformMoved = syncMediaTransform(mediaEl, panX, mediaY, effScale, o.isCameraGlidingRef);
                 if (o.isImage) {
                     if (blurEnabled && o.bgBlurImgRef.current && (transformMoved || !o.bgBlurImgRef.current.style.transform)) {
                         o.bgBlurImgRef.current.style.transform = `translate3d(${panX}px, 0, 0) scale(${effScale * 2.16})`;
@@ -345,32 +364,13 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     syncAmbientWrap(topWrapCache, o.topAmbientWrapRef.current, topY + 4 - o.dimensions.height, topVisible);
                     syncAmbientWrap(botWrapCache, o.botAmbientWrapRef.current, Math.max(0, topY + containerH - 4), botVisible);
                 }
-                const topScrimEl = o.topScrimRef?.current;
-                if (topScrimEl) {
-                    const nextScrimVis = topVisible ? "hidden" : "visible";
-                    if (topScrimEl !== lastTopScrimEl || nextScrimVis !== lastTopScrimVis || !topScrimEl.style.visibility) {
-                        lastTopScrimEl = topScrimEl;
-                        lastTopScrimVis = nextScrimVis;
-                        topScrimEl.style.visibility = nextScrimVis;
-                    }
-                }
-                syncProgressWrapY(computeProgressBarY(false, true, false, o.dimensions.height, topY, containerH, o.draft.progressBarAnchor === "canvas"));
+                syncTopScrimVis(o.topScrimRef?.current, !topVisible);
+                syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(false, true, false, o.dimensions.height, topY, containerH, o.draft.progressBarAnchor === "canvas"));
             } else {
-                syncProgressWrapY(computeProgressBarY(o.is916, false, false, o.dimensions.height));
-                const topScrimEl = o.topScrimRef?.current;
-                if (topScrimEl && (topScrimEl !== lastTopScrimEl || lastTopScrimVis !== "visible" || !topScrimEl.style.visibility)) {
-                    lastTopScrimEl = topScrimEl;
-                    lastTopScrimVis = "visible";
-                    topScrimEl.style.visibility = "visible";
-                }
+                syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, false, false, o.dimensions.height));
+                syncTopScrimVis(o.topScrimRef?.current, true);
                 const { finalScale, panX } = computeFullBleedLayout(o.dimensions, o.mediaNaturalAspect, f, kenBurnsMul, fullBleedOut);
-                if (o.isCameraGlidingRef) {
-                    o.isCameraGlidingRef.current = !Number.isNaN(lastScale) && (Math.abs(panX - lastPanX) > 0.05 || Math.abs(finalScale - lastScale) > 0.0002);
-                }
-                if (mediaEl !== lastMediaEl || !mediaEl.style.transform || Number.isNaN(lastPanX) || Math.abs(panX - lastPanX) > 0.001 || Math.abs(finalScale - lastScale) > 0.00001) {
-                    lastMediaEl = mediaEl; lastPanX = panX; lastTopY = 0; lastScale = finalScale;
-                    mediaEl.style.transform = `translate3d(${panX}px, 0, 0) scale(${finalScale})`;
-                }
+                syncMediaTransform(mediaEl, panX, 0, finalScale, o.isCameraGlidingRef);
             }
             if (!hasKeyframes && !o.isImage) staticFramingApplied = true;
         };

@@ -205,18 +205,7 @@ const drawWordmarkFrame = (
     const oy = cellY + originOffsetY;
     const svgHalfW = 36 * scale;
     const isRtl = sheenDirection === "rtl";
-    const makeFill = (base: string, hi: string, center: number) => {
-        if (sheenProgress < 0 || sheenProgress >= 1) return base;
-        const grad = ctx.createLinearGradient(
-            isRtl ? cx + svgHalfW : cx - svgHalfW, isRtl ? oy + 12 * scale : oy - 14 * scale,
-            isRtl ? cx - svgHalfW : cx + svgHalfW, isRtl ? oy - 14 * scale : oy + 12 * scale
-        );
-        grad.addColorStop(clamp01(center - 0.16), base);
-        grad.addColorStop(clamp01(center), hi);
-        grad.addColorStop(clamp01(center + 0.16), base);
-        return grad;
-    };
-    const drawLine = (text: string, fontPx: number, family: string, trackEm: number, baseY: number, clipTop: number, clipH: number, p: number, fill: string | CanvasGradient) => {
+    const drawLine = (text: string, fontPx: number, family: string, trackEm: number, baseY: number, clipTop: number, clipH: number, p: number, baseColor: string, hiColor: string, sheenCenter: number) => {
         if (p <= 0.001) return;
         ctx.save();
         ctx.beginPath();
@@ -228,12 +217,31 @@ const drawWordmarkFrame = (
         ctx.textAlign = "center";
         ctx.textBaseline = "alphabetic";
         ctx.letterSpacing = `${fontPx * trackEm * scale}px`;
+        const textY = oy + (baseY + (1 - p) * 2.5) * scale;
+        let fill: string | CanvasGradient = baseColor;
+        if (sheenProgress >= 0 && sheenProgress < 1) {
+            // Match SVG linearGradient objectBoundingBox (0%,0% -> 100%,20% LTR / reversed RTL) per text line
+            const m = ctx.measureText(text);
+            const halfW = Math.max(1, m.width / 2);
+            const ascent = m.actualBoundingBoxAscent || fontPx * scale * 0.75;
+            const descent = m.actualBoundingBoxDescent || fontPx * scale * 0.15;
+            const topY = textY - ascent;
+            const lineH = Math.max(1, ascent + descent);
+            const grad = ctx.createLinearGradient(
+                isRtl ? cx + halfW : cx - halfW, isRtl ? topY + lineH * 0.2 : topY,
+                isRtl ? cx - halfW : cx + halfW, isRtl ? topY : topY + lineH * 0.2
+            );
+            grad.addColorStop(clamp01(sheenCenter - 0.16), baseColor);
+            grad.addColorStop(clamp01(sheenCenter), hiColor);
+            grad.addColorStop(clamp01(sheenCenter + 0.16), baseColor);
+            fill = grad;
+        }
         ctx.fillStyle = fill;
-        ctx.fillText(text, cx, oy + (baseY + (1 - p) * 2.5) * scale);
+        ctx.fillText(text, cx, textY);
         ctx.restore();
     };
-    drawLine("PAKISTAN", 13, anchors.pakistanFont, 0.02, 0, -16, 23, wipe.p1, makeFill(anchors.accentColor, "#fff7df", -0.22 + sheenProgress * 1.44));
-    drawLine("EDIT", 8, anchors.editFont, 0.35, 10, -1, 19, wipe.p2, makeFill(anchors.textColor, "#f7e6b8", -0.32 + sheenProgress * 1.44));
+    drawLine("PAKISTAN", 13, anchors.pakistanFont, 0.02, 0, -16, 23, wipe.p1, anchors.accentColor, "#fff7df", -0.22 + sheenProgress * 1.44);
+    drawLine("EDIT", 8, anchors.editFont, 0.35, 10, -1, 19, wipe.p2, anchors.textColor, "#f7e6b8", -0.32 + sheenProgress * 1.44);
 };
 
 /** Renders one compact RGBA PNG sprite sheet combining optional 0.62s Intro Wipe, settled rest frame, and optional 0.70s Gold Sheen sweep. */

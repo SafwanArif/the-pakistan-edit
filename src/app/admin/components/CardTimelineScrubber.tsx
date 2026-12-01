@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { VideoKeyframe, formatTimecode, clamp } from "@/types/news";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture, stopEventPropagation } from "../utils/domUtils";
@@ -84,6 +84,12 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
         }
     }, []);
 
+    // Restore live 120Hz needle, fill, and timestamp synchronously after any React commit during playback
+    useLayoutEffect(() => {
+        if (!isSceneActive || !isPlaying || isDragging || !liveClock || safeDuration <= 0) return;
+        paintDom(liveClock.getTime() - safeStart);
+    });
+
     // Glide active scene card scrubber needle, fill bar, and timestamp at native 120Hz (0 React renders)
     useEffect(() => {
         if (!isSceneActive || !isPlaying || isDragging || !liveClock || safeDuration <= 0) return;
@@ -146,67 +152,69 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
                 </span>
             </div>
 
-            <div
-                ref={trackRef}
-                className="tpe-scrubber tpe-card-scrubber-hit"
-                role="slider"
-                aria-label={`${sceneLabel} timeline scrubber`}
-                aria-orientation="horizontal"
-                draggable={false}
-                aria-valuemin={safeStart}
-                aria-valuemax={resolvedEnd}
-                aria-valuenow={Math.round(currentTime * 10) / 10}
-                aria-valuetext={`${formatTimecode(safeLocalTime)} of ${durLabel}s`}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                    const step = e.shiftKey ? 2 : 0.5;
-                    const live = isSceneActive && isPlaying && liveClock ? clamp(liveClock.getTime(), safeStart, maxT) : currentTime;
-                    const next = e.key === "ArrowRight" || e.key === "ArrowUp" ? clamp(live + step, safeStart, maxT)
-                        : e.key === "ArrowLeft" || e.key === "ArrowDown" ? clamp(live - step, safeStart, maxT)
-                        : e.key === "Home" ? safeStart
-                        : e.key === "End" ? maxT : null;
-                    if (next === null) return;
-                    e.preventDefault();
-                    if (Math.abs(next - live) > 0.001) onSeek(next);
-                }}
-                onPointerDown={(e) => {
-                    if (!isPrimaryPointer(e) || isDraggingRef.current) return;
-                    safeSetPointerCapture(e.currentTarget, e.pointerId);
-                    activePointerIdRef.current = e.pointerId;
-                    dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
-                    lastSentSeekRef.current = null;
-                    latestDragTimeRef.current = null;
-                    isDraggingRef.current = true;
-                    setIsDragging(true);
-                    onScrubStart?.();
-                    scrubAtClientX(e.clientX);
-                }}
-                onPointerMove={(e) => {
-                    if (isDraggingRef.current && e.pointerId === activePointerIdRef.current) scrubAtClientX(e.clientX);
-                }}
-                onPointerUp={(e) => {
-                    if (!isDraggingRef.current || e.pointerId !== activePointerIdRef.current) return;
-                    isDraggingRef.current = false;
-                    safeReleasePointerCapture(e.currentTarget, e.pointerId);
-                    finishDrag(computeTimeAtClientX(e.clientX) ?? latestDragTimeRef.current ?? currentTime);
-                }}
-                onPointerCancel={handleCancelDrag}
-                onLostPointerCapture={() => handleCancelDrag()}
-                title={`Scrub inside ${sceneLabel} (${formatTimecode(safeStart)} – ${formatTimecode(resolvedEnd)})`}
-            >
-                <div className="tpe-card-scrubber-rail">
-                    {fadeInPct > 0 && <div className="tpe-card-scrubber-fade" data-side="left" style={{ inlineSize: `${fadeInPct}%` }} />}
-                    {fadeOutPct > 0 && <div className="tpe-card-scrubber-fade" data-side="right" style={{ inlineSize: `${fadeOutPct}%` }} />}
-                    <div
-                        ref={fillRef}
-                        className="tpe-card-scrubber-fill"
-                        data-active={isSceneActive}
-                        data-live={(isSceneActive && isPlaying) || isDragging}
-                        style={{ transform: `scaleX(${pct / 100})` }}
-                    />
+            <div className="tpe-card-scrubber-track-wrap">
+                <div
+                    ref={trackRef}
+                    className="tpe-scrubber tpe-card-scrubber-hit"
+                    role="slider"
+                    aria-label={`${sceneLabel} timeline scrubber`}
+                    aria-orientation="horizontal"
+                    draggable={false}
+                    aria-valuemin={safeStart}
+                    aria-valuemax={resolvedEnd}
+                    aria-valuenow={Math.round(currentTime * 10) / 10}
+                    aria-valuetext={`${formatTimecode(safeLocalTime)} of ${durLabel}s`}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                        const step = e.shiftKey ? 2 : 0.5;
+                        const live = isSceneActive && isPlaying && liveClock ? clamp(liveClock.getTime(), safeStart, maxT) : currentTime;
+                        const next = e.key === "ArrowRight" || e.key === "ArrowUp" ? clamp(live + step, safeStart, maxT)
+                            : e.key === "ArrowLeft" || e.key === "ArrowDown" ? clamp(live - step, safeStart, maxT)
+                            : e.key === "Home" ? safeStart
+                            : e.key === "End" ? maxT : null;
+                        if (next === null) return;
+                        e.preventDefault();
+                        if (Math.abs(next - live) > 0.001) onSeek(next);
+                    }}
+                    onPointerDown={(e) => {
+                        if (!isPrimaryPointer(e) || isDraggingRef.current) return;
+                        safeSetPointerCapture(e.currentTarget, e.pointerId);
+                        activePointerIdRef.current = e.pointerId;
+                        dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
+                        lastSentSeekRef.current = null;
+                        latestDragTimeRef.current = null;
+                        isDraggingRef.current = true;
+                        setIsDragging(true);
+                        onScrubStart?.();
+                        scrubAtClientX(e.clientX);
+                    }}
+                    onPointerMove={(e) => {
+                        if (isDraggingRef.current && e.pointerId === activePointerIdRef.current) scrubAtClientX(e.clientX);
+                    }}
+                    onPointerUp={(e) => {
+                        if (!isDraggingRef.current || e.pointerId !== activePointerIdRef.current) return;
+                        isDraggingRef.current = false;
+                        safeReleasePointerCapture(e.currentTarget, e.pointerId);
+                        finishDrag(computeTimeAtClientX(e.clientX) ?? latestDragTimeRef.current ?? currentTime);
+                    }}
+                    onPointerCancel={handleCancelDrag}
+                    onLostPointerCapture={() => handleCancelDrag()}
+                    title={`Scrub inside ${sceneLabel} (${formatTimecode(safeStart)} – ${formatTimecode(resolvedEnd)})`}
+                >
+                    <div className="tpe-card-scrubber-rail">
+                        {fadeInPct > 0 && <div className="tpe-card-scrubber-fade" data-side="left" style={{ inlineSize: `${fadeInPct}%` }} />}
+                        {fadeOutPct > 0 && <div className="tpe-card-scrubber-fade" data-side="right" style={{ inlineSize: `${fadeOutPct}%` }} />}
+                        <div
+                            ref={fillRef}
+                            className="tpe-card-scrubber-fill"
+                            data-active={isSceneActive}
+                            data-live={(isSceneActive && isPlaying) || isDragging}
+                            style={{ transform: `scaleX(${pct / 100})` }}
+                        />
+                    </div>
+                    <TimelinePlayheadNeedle railRef={needleRailRef} pct={pct} active={isSceneActive || isDragging} height={isDragging ? 13 : 11} zIndex={3} />
                 </div>
                 <TimelineKeyframeTrack keyframes={keyframes} rangeStart={safeStart} rangeDuration={safeDuration} currentTime={currentTime} isPlaying={isPlaying} onJump={handleJumpKeyframe} />
-                <TimelinePlayheadNeedle railRef={needleRailRef} pct={pct} active={isSceneActive || isDragging} height={isDragging ? 13 : 11} zIndex={3} />
             </div>
         </div>
     );

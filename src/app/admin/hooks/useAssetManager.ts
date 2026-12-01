@@ -14,6 +14,7 @@ const DEFAULT_IMAGE_FRAMING = {
     snapMode: "height" as const,
     imagePosX: 50,
     imagePosY: 50,
+    imagePosY_Square: 50,
 };
 
 const cacheAsset = (url: string, entry: { image: string; w: number; h: number }) => {
@@ -31,7 +32,7 @@ const cacheAsset = (url: string, entry: { image: string; w: number; h: number })
 export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     const [resolving, setResolving] = useState(false);
     const activeRequests = useRef(new Set<string>());
-    const inFlightImages = useRef(new Set<HTMLImageElement>());
+    const inFlightImages = useRef(new Set<{ img: HTMLImageElement; cancel: () => void }>());
     const slideGenRef = useRef(new Map<number, number>());
     const isMountedRef = useRef(true);
     const draftRef = useRef(draft);
@@ -47,7 +48,10 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
         const images = inFlightImages.current;
         return () => {
             isMountedRef.current = false;
-            images.forEach((img) => { img.onload = null; img.onerror = null; img.src = ""; });
+            for (const entry of Array.from(images)) {
+                entry.img.src = "";
+                entry.cancel();
+            }
             images.clear();
         };
     }, []);
@@ -65,13 +69,20 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     const loadImageDimensions = (src: string): Promise<{ w: number; h: number } | null> =>
         new Promise((resolveImg) => {
             const img = new Image();
-            inFlightImages.current.add(img);
+            let settled = false;
+            const entry = {
+                img,
+                cancel: () => done(null),
+            };
             const done = (dims: { w: number; h: number } | null) => {
+                if (settled) return;
+                settled = true;
                 img.onload = null;
                 img.onerror = null;
-                inFlightImages.current.delete(img);
+                inFlightImages.current.delete(entry);
                 resolveImg(dims);
             };
+            inFlightImages.current.add(entry);
             img.onload = () => done({ w: img.naturalWidth || img.width || 1080, h: img.naturalHeight || img.height || 1350 });
             img.onerror = () => done(null);
             img.src = src;

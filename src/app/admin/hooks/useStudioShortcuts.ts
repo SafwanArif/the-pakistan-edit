@@ -55,11 +55,12 @@ export const resolveStudioShortcutSeek = (
 export const useStudioShortcuts = (ctx: StudioShortcutContext) => {
     const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
         if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
-        if (document.querySelector("dialog[open]")) return;
+        if (document.querySelector("dialog[open], [popover]:popover-open")) return;
         const target = e.target instanceof HTMLElement ? e.target : null;
         if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
 
         if (e.code === "Space") {
+            if (target?.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="checkbox"], [role="switch"]')) return;
             e.preventDefault();
             if (!e.repeat) ctx.togglePlay();
             return;

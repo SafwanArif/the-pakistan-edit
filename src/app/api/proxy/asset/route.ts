@@ -66,6 +66,7 @@ const isPrivateIpv6 = (ip: string): boolean => {
         || g0 === 0x2002 // 6to4 IPv4 tunnel
         || (g0 & 0xfe00) === 0xfc00 // fc00::/7 unique local
         || (g0 & 0xffc0) === 0xfe80 // fe80::/10 link-local
+        || (g0 & 0xffc0) === 0xfec0 // fec0::/10 deprecated site-local
         || (g0 & 0xff00) === 0xff00; // ff00::/8 multicast
 };
 
@@ -99,9 +100,19 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
     }
 
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
+
     if (net.isIP(cleanHost) === 0) {
         try {
-            const resolved = await dns.lookup(cleanHost, { all: true });
+            const resolved = await new Promise<Array<{ address: string }>>((resolveDns, rejectDns) => {
+                if (signal.aborted) { rejectDns(new Error("DNS lookup aborted")); return; }
+                const onAbort = () => rejectDns(new Error("DNS lookup aborted"));
+                signal.addEventListener("abort", onAbort, { once: true });
+                dns.lookup(cleanHost, { all: true }).then(
+                    (res) => { signal.removeEventListener("abort", onAbort); resolveDns(res); },
+                    (err) => { signal.removeEventListener("abort", onAbort); rejectDns(err); }
+                );
+            });
             if (resolved.length === 0 || resolved.some((entry) => isPrivateOrReservedHost(entry.address))) {
                 return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
             }
@@ -111,9 +122,6 @@ export async function GET(request: Request) {
     }
 
     try {
-        const signal = typeof AbortSignal.any === "function"
-            ? AbortSignal.any([request.signal, AbortSignal.timeout(10_000)])
-            : AbortSignal.timeout(10_000);
         const response = await fetch(parsedUrl.toString(), {
             signal,
             redirect: "error",

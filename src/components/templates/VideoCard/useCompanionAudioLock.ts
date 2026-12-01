@@ -130,10 +130,13 @@ export const useCompanionAudioLock = ({
             video.muted = ctx.effectiveMuted;
             video.volume = computeEffectiveVolume(ctx.draft, currentTimeRef.current);
             audioOutputRef.current = video;
+            if (engineStateRef.current === 'buffering' && !video.paused && ctx.isPlaying && !ctx.isScrubbing && !ctx.isOutro) {
+                engineStateRef.current = 'playing';
+            }
         }
         avDiagRef.current.companionAudioActive = false;
         avDiagRef.current.companionAudioFallback = permanent;
-    }, [audioOutputRef, avDiagRef, ctxRef, currentTimeRef, getActiveVideo, resetDriftTrackers]);
+    }, [audioOutputRef, avDiagRef, ctxRef, currentTimeRef, engineStateRef, getActiveVideo, resetDriftTrackers]);
 
     const fallbackOnAudioPlayError = useCallback((err: unknown) => {
         avDiagRef.current.lastError = formatMediaError(err);
@@ -258,13 +261,17 @@ export const useCompanionAudioLock = ({
         audio.volume = computeEffectiveVolume(ctxRef.current.draft, currentTimeRef.current);
 
         if (unlockPromiseRef.current && !(await waitStep(unlockPromiseRef.current))) return true;
-        if (audio.readyState < 1 && !(await waitStep(waitForMediaEvent(audio, ["loadedmetadata", "canplay"], { signal, timeoutMs: 2500, predicate: () => audio.readyState >= 1 })))) return true;
+        if (!isDecoupledActive()) return false;
+        if (audio.readyState < 1 && !(await waitStep(waitForMediaEvent(audio, ["loadedmetadata", "canplay", "error"], { signal, timeoutMs: 2500, predicate: () => audio.readyState >= 1 || !isDecoupledActive() })))) return true;
+        if (!isDecoupledActive()) return false;
         if (!audio.paused) audio.pause();
         if (audio.readyState >= 1) {
             const initialTarget = clampMediaTarget(video.currentTime, getSafeDuration(audio, video));
             if (!(await waitStep(seekMediaElement(audio, initialTarget, { signal, toleranceSec: 0.045, timeoutMs: 2000 })))) return true;
         }
-        if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["canplay", "canplaythrough"], { signal, timeoutMs: 2000, predicate: () => !audio.seeking && audio.readyState >= 3 })))) return true;
+        if (!isDecoupledActive()) return false;
+        if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["canplay", "canplaythrough", "error"], { signal, timeoutMs: 2000, predicate: () => (!audio.seeking && audio.readyState >= 3) || !isDecoupledActive() })))) return true;
+        if (!isDecoupledActive()) return false;
 
         // Audio-First Synchronized Launch: wake the OS/browser audio output sink BEFORE rolling muted <video>
         // so audio cold-start latency never lets <video> race 150-400ms ahead on blob: scrub/hook seeks.

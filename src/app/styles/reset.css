@@ -21,6 +21,7 @@
   font-size-adjust: from-font;
   scrollbar-gutter: stable;
   overscroll-behavior-x: none;
+  dynamic-range-limit: constrained;
 }
 
 :where(input:not([type="range"]), textarea, button, select) {

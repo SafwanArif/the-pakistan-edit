@@ -45,7 +45,7 @@ const paintTieredStack = (
     if (paintFar) get2dCtx(far)?.drawImage(near, 0, 0);
 };
 
-export interface AmbientCanvasRefs {
+interface AmbientCanvasRefs {
     far: RefObject<HTMLCanvasElement | null>;
     mid: RefObject<HTMLCanvasElement | null>;
     near: RefObject<HTMLCanvasElement | null>;
@@ -59,7 +59,6 @@ interface UseAmbientCanvasPainterOptions {
     ambientBlurActive: boolean;
     ambientCrop: AmbientCropRect;
     ambientVisibility: AmbientVisibilityState;
-    enableAmbientBlur?: boolean;
     ctxRef: RefObject<VideoSyncRuntimeCtx>;
     isCameraGlidingRef: RefObject<boolean>;
     isHeavyVideo?: boolean;
@@ -71,7 +70,7 @@ interface UseAmbientCanvasPainterOptions {
  * and Hierarchical Temporal Rate Shading (`1/1` near, `1/2` mid, `1/4` far) plus instant `0% Energy` bypass.
  */
 export const useAmbientCanvasPainter = ({
-    videoSrc, ambientBlurActive, ambientCrop, ambientVisibility, enableAmbientBlur,
+    videoSrc, ambientBlurActive, ambientCrop, ambientVisibility,
     ctxRef, isCameraGlidingRef, isHeavyVideo = false, getActiveVideo,
 }: UseAmbientCanvasPainterOptions) => {
     const far = useRef<HTMLCanvasElement>(null);
@@ -81,6 +80,7 @@ export const useAmbientCanvasPainter = ({
     const topMid = useRef<HTMLCanvasElement>(null);
     const topNear = useRef<HTMLCanvasElement>(null);
     const ambientCanvases = useMemo<AmbientCanvasRefs>(() => ({ far, mid, near, topFar, topMid, topNear }), []);
+    const mountedCanvasesRef = useRef<Set<HTMLCanvasElement>>(new Set());
 
     const lastAmbientPaintRef = useRef(0);
     const ambientTickCountRef = useRef(0);
@@ -95,15 +95,29 @@ export const useAmbientCanvasPainter = ({
     useLayoutEffect(() => {
         configRef.current.ambientBlurActive = ambientBlurActive;
         configRef.current.isHeavyVideo = isHeavyVideo;
-    }, [ambientBlurActive, isHeavyVideo]);
-
-    // Release Canvas2D GPU backing textures immediately on unmount (e.g. switching studio modes)
-    useEffect(() => () => {
+        const mounted = mountedCanvasesRef.current;
         for (const ref of Object.values(ambientCanvases)) {
-            const c = ref.current;
-            if (c) { c.width = 0; c.height = 0; }
+            if (ref.current) mounted.add(ref.current);
         }
-    }, [ambientCanvases]);
+        for (const c of mounted) {
+            if (!c.isConnected) {
+                c.width = 0;
+                c.height = 0;
+                mounted.delete(c);
+            }
+        }
+    }, [ambientBlurActive, isHeavyVideo, ambientCanvases]);
+
+    // Release Canvas2D GPU backing textures immediately on real unmount (React 19 detaches refs before passive cleanup)
+    useEffect(() => {
+        const mounted = mountedCanvasesRef.current;
+        return () => {
+            for (const c of mounted) {
+                if (!c.isConnected) { c.width = 0; c.height = 0; }
+            }
+            mounted.clear();
+        };
+    }, []);
 
     // Clear ambient reflection canvases and reset paint cache whenever the video source is cleared or replaced
     useEffect(() => {
@@ -121,11 +135,7 @@ export const useAmbientCanvasPainter = ({
     }, [videoSrc, ambientBlurActive, ambientCanvases]);
 
     const paintAmbientCanvas = useCallback((video: HTMLVideoElement, force = false) => {
-        if (
-            !configRef.current.ambientBlurActive ||
-            ctxRef.current.draft.enableAmbientBlur === false ||
-            video.readyState < 2 || !video.videoWidth || !video.videoHeight
-        ) return;
+        if (!configRef.current.ambientBlurActive || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
         const { topVisible, botVisible } = ambientVisibilityRef.current;
         if (!topVisible) paintedTopRef.current = false;
         if (!botVisible) paintedBotRef.current = false;
@@ -165,7 +175,7 @@ export const useAmbientCanvasPainter = ({
                 paintedTopRef.current = true;
             }
         } catch { /* ignore cross-origin canvas taint */ }
-    }, [ctxRef, isCameraGlidingRef]);
+    }, [isCameraGlidingRef]);
 
     // Repaint ambient canvases immediately whenever framing, blur toggle, or cached source changes while paused/scrubbing
     const { xFrac, wFrac, yFrac, hFrac } = ambientCrop;
@@ -184,7 +194,7 @@ export const useAmbientCanvasPainter = ({
         }
         const video = getActiveVideo();
         if (video) paintAmbientCanvas(video, true);
-    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible, enableAmbientBlur, ctxRef, getActiveVideo, paintAmbientCanvas]);
+    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible, ctxRef, getActiveVideo, paintAmbientCanvas]);
 
     return { ambientCropRef, ambientVisibilityRef, ambientCanvases, paintAmbientCanvas };
 };

@@ -20,6 +20,37 @@ import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 
+const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = React.memo(({ value, sceneId, onCommit }) => {
+    const buffered = useBufferedInput({
+        resetKey: `${sceneId}:${value}`,
+        onCommit: (raw) => {
+            const trimmed = raw.trim();
+            const nextUrl = trimmed || undefined;
+            if ((nextUrl ?? "") !== value) onCommit(nextUrl);
+        },
+    });
+    return (
+        <input
+            type="text"
+            inputMode="url"
+            enterKeyHint="done"
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            autoComplete="off"
+            aria-label="Scene media override URL"
+            placeholder="Override URL or upload clip/photo..."
+            value={buffered.draftText ?? value}
+            onFocus={(e) => buffered.handleFocus(e, value)}
+            onChange={(e) => buffered.handleChange(e.target.value)}
+            onBlur={buffered.handleBlur}
+            onKeyDown={buffered.handleKeyDown}
+            className="tpe-scene-broll-input"
+        />
+    );
+});
+SceneMediaUrlInput.displayName = "SceneMediaUrlInput";
+
 const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (next: number) => void }> = React.memo(({ value, maxDur, onCommit }) => {
     const buffered = useBufferedInput({
         onCommit: (raw) => {
@@ -382,26 +413,14 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     <span className="tpe-scene-broll-tag" data-custom={Boolean(scene.mediaUrl)}>
                         {scene.mediaUrl ? 'CUSTOM' : 'MASTER'}
                     </span>
-                    <input
-                        type="text"
-                        inputMode="url"
-                        enterKeyHint="done"
-                        spellCheck={false}
-                        autoCorrect="off"
-                        autoCapitalize="off"
-                        aria-label="Scene media override URL"
-                        placeholder="Override URL or upload clip/photo..."
+                    <SceneMediaUrlInput
                         value={scene.mediaUrl || ''}
-                        onChange={(e) => {
-                            const nextUrl = e.target.value || undefined;
-                            onUpdateScene(idx, {
-                                mediaUrl: nextUrl,
-                                mediaName: undefined,
-                                ...(hasVideo && !nextUrl ? { mediaType: 'video' } : {}),
-                            });
-                        }}
-                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                        className="tpe-scene-broll-input"
+                        sceneId={scene.id}
+                        onCommit={(nextUrl) => onUpdateScene(idx, {
+                            mediaUrl: nextUrl,
+                            mediaName: undefined,
+                            ...(hasVideo && !nextUrl ? { mediaType: 'video' } : {}),
+                        })}
                     />
                     <label className="tpe-upload-label tpe-scene-broll-upload" title="Upload custom video or photo for this angle">
                         UPLOAD

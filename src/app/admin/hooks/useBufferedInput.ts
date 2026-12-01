@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 
 export interface UseBufferedInputOptions {
     /** Called on blur / Enter with the uncommitted text when edit was not cancelled. */
@@ -19,6 +19,7 @@ export interface UseBufferedInputOptions {
 export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSelect = false }: UseBufferedInputOptions) {
     const [draftText, setDraftText] = useState<string | null>(null);
     const [prevResetKey, setPrevResetKey] = useState(resetKey);
+    const draftTextRef = useRef<string | null>(null);
     const cancelRef = useRef(false);
     const selectRafRef = useRef<number | null>(null);
 
@@ -27,23 +28,32 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         if (draftText !== null) setDraftText(null);
     }
 
+    useLayoutEffect(() => {
+        draftTextRef.current = null;
+    }, [resetKey]);
+
     useEffect(() => () => {
         if (selectRafRef.current !== null) cancelAnimationFrame(selectRafRef.current);
     }, []);
 
     const startEdit = useCallback((initialValue: string) => {
         cancelRef.current = false;
+        draftTextRef.current = initialValue;
         setDraftText(initialValue);
     }, []);
 
     const clearEdit = useCallback(() => {
         cancelRef.current = false;
+        draftTextRef.current = null;
         setDraftText(null);
     }, []);
 
     const handleFocus = (e: FocusEvent<HTMLInputElement>, initialValue?: string) => {
         cancelRef.current = false;
-        if (initialValue !== undefined) setDraftText(initialValue);
+        if (initialValue !== undefined) {
+            draftTextRef.current = initialValue;
+            setDraftText(initialValue);
+        }
         const el = e.currentTarget;
         if (deferSelect) {
             if (selectRafRef.current !== null) cancelAnimationFrame(selectRafRef.current);
@@ -56,12 +66,22 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         }
     };
 
-    const handleChange = (raw: string) => setDraftText(sanitize ? sanitize(raw) : raw);
+    const handleChange = (raw: string) => {
+        const next = sanitize ? sanitize(raw) : raw;
+        draftTextRef.current = next;
+        setDraftText(next);
+    };
 
     const handleBlur = () => {
-        if (cancelRef.current) { cancelRef.current = false; setDraftText(null); return; }
-        if (draftText === null) return;
-        const raw = draftText;
+        if (cancelRef.current) {
+            cancelRef.current = false;
+            draftTextRef.current = null;
+            setDraftText(null);
+            return;
+        }
+        const raw = draftTextRef.current;
+        if (raw === null) return;
+        draftTextRef.current = null;
         setDraftText(null);
         onCommit(raw);
     };
@@ -75,6 +95,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
             e.preventDefault();
             e.nativeEvent.stopImmediatePropagation();
             cancelRef.current = true;
+            draftTextRef.current = null;
             setDraftText(null);
             e.currentTarget.blur();
             onExit?.();

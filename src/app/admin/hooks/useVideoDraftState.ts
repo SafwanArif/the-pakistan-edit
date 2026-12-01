@@ -150,8 +150,6 @@ export const useVideoDraftState = () => {
                 revokeBlobUrl(audioUrl);
                 return;
             }
-            releaseVideoSource(previousUrl);
-            replaceCompanionAudioUrl(audioUrl);
             const base = resetClipBoundFields(videoDraftRef.current);
             const clipDuration = validDuration(meta?.duration) ?? validDuration(inspected?.durationSec) ?? validDuration(base.videoDuration) ?? 60;
             const ratio = meta?.aspectRatio ?? inferAspectRatioFromDimensions(inspected?.mediaInfo.width, inspected?.mediaInfo.height) ?? base.aspectRatio;
@@ -162,9 +160,11 @@ export const useVideoDraftState = () => {
             }
             if (controller.signal.aborted) {
                 revokeBlobUrl(fallbackUrl);
-                replaceCompanionAudioUrl(undefined);
+                revokeBlobUrl(audioUrl);
                 return;
             }
+            releaseVideoSource(previousUrl);
+            replaceCompanionAudioUrl(audioUrl);
             void commitDraft({
                 ...base,
                 videoUrl: fallbackUrl,

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isAbortError, setExportStatus, type ExportProgressState, type ExportStatusCallback } from "../utils/exportStatus";
+import { clearExportStatusTimer, isAbortError, setExportStatus, type ExportProgressState, type ExportStatusCallback } from "../utils/exportStatus";
 
 interface RunExportOptions {
     replaceActive?: boolean;
@@ -16,6 +16,7 @@ export const useExportController = () => {
     useEffect(() => () => {
         exportAbortRef.current?.abort();
         exportAbortRef.current = null;
+        clearExportStatusTimer();
     }, []);
 
     const closeExport = useCallback(() => {
@@ -50,11 +51,9 @@ export const useExportController = () => {
         try {
             await task(onStatus, controller.signal);
         } catch (err) {
-            if (!isAbortError(err)) {
+            if (!controller.signal.aborted && !isAbortError(err)) {
                 console.error(errorTag, err);
-                if (!controller.signal.aborted) {
-                    setExportStatus(onStatus, `Export Error: ${err instanceof Error ? err.message : "Export failed"}`, 4000);
-                }
+                setExportStatus(onStatus, { status: `Export Error: ${err instanceof Error ? err.message : "Export failed"}`, percent: null });
             }
         } finally {
             if (exportAbortRef.current === controller) {

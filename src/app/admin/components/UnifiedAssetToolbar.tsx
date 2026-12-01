@@ -53,6 +53,7 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                 snapMode: 'height',
                 imagePosX: 50,
                 imagePosY: 50,
+                imagePosY_Square: 50,
             }, draft));
         }
         setUrlInput("");

@@ -12,7 +12,7 @@ Broadcast video & editorial studio with 1:1 visual, framing, color, and loudness
 
 ### Playback, Scrubbing & Capture
 - **120Hz `rAF` PLL (`useSmoothFramingLoop.ts`):** Never replace with `requestVideoFrameCallback` (`rVFC` clamps glides to 24/30fps).
-- **Dual-Deck Sync (`useVideoElementSync.ts`):** Keep standby `!seeking` barrier, `fastSeek()`, unmount decoder release (`pause`/`removeAttribute("src")`/`load`), and background-tab audio (no `visibilitychange` auto-pause).
+- **Dual-Deck Sync (`useVideoElementSync.ts`):** Keep standby `!seeking` barrier, `safeSetMediaTime` + `keyframeTimes`, unmount decoder release (`pause`/`removeAttribute("src")`/`load`), and background-tab audio (no `visibilitychange` auto-pause).
 - **Controls:** Keep pointer capture on scrubbers (`setPointerCapture`/`onLostPointerCapture`/`onPointerCancel`) and physical `e.code` hotkeys (`Space`, `KeyK`, `KeyC`) for Urdu layouts.
 - **PNG Capture:** `pixelRatio: 2` for Carousel, `pixelRatio: 1` transparent overlays for FFmpeg; gate on `document.fonts.ready`, cache `getFontEmbedCSS()` per batch, `cacheBust: false`, `8000ms` timeout in `#export-capture-surface`.
 

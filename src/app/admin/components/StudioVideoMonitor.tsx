@@ -270,12 +270,21 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
         if (next) s.updateDraft({ ...s.draft, keyframes: next });
     }, []);
 
-    // Re-apply live 120Hz timecode synchronously after any React commit during playback so controlled input never snaps backwards
+    // Re-apply live 120Hz timecode & framing telemetry synchronously after any React commit during playback
     useLayoutEffect(() => {
-        if (!isPlaying || effectiveIsScrubbing || !liveClock || timeDraftText !== null) return;
-        const input = timeInputRef.current;
-        if (input && document.activeElement !== input) {
-            input.value = formatTimecode(liveClock.getTime());
+        if (!isPlaying || effectiveIsScrubbing || !liveClock) return;
+        const frame = liveClock.getFrame();
+        if (timeDraftText === null) {
+            const input = timeInputRef.current;
+            if (input && document.activeElement !== input) {
+                input.value = formatTimecode(frame.time);
+            }
+        }
+        const btn = telemetryBtnRef.current;
+        if (btn && frame.zoom !== undefined && frame.posX !== undefined) {
+            const nextText = formatTelemetryLabel(frame.zoom, frame.posX, frame.posY, Boolean(frame.isLetterbox));
+            if (btn.firstChild) btn.firstChild.nodeValue = nextText;
+            else btn.textContent = nextText;
         }
     });
 
@@ -310,7 +319,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                 }
             }
         };
-        paintDom(liveClock.getTime());
+        const initFrame = liveClock.getFrame();
+        paintDom(initFrame.time, initFrame.zoom, initFrame.posX, initFrame.posY, initFrame.isLetterbox);
         const unsub = liveClock.subscribe((frame) => paintDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox));
         return () => {
             unsub();

@@ -39,14 +39,14 @@ export const metadata: Metadata = {
   openGraph: {
     title: "The Pakistan Edit",
     description: "Institutional Content Engine v2027",
-    images: ['/og-image.png'],
+    images: ['/apple-icon.png'],
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
     title: "The Pakistan Edit",
     description: "Institutional Content Engine v2027",
-    images: ['/og-image.png'],
+    images: ['/apple-icon.png'],
   },
   robots: { index: false, follow: false },
   other: { "darkreader-lock": "" },

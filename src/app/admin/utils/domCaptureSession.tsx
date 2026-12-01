@@ -1,0 +1,167 @@
+import React from "react";
+import { getFontEmbedCSS, toBlob } from "html-to-image";
+import { assertNotAborted, isAbortError } from "./exportStatus";
+
+const raceWithAbortAndTimeout = <T,>(
+    work: Promise<T>,
+    timeoutMs: number,
+    timeoutMessage: string,
+    signal?: AbortSignal
+): Promise<T> => {
+    assertNotAborted(signal);
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal?.aborted ? new DOMException("Export cancelled", "AbortError") : new Error(timeoutMessage));
+        if (combined.aborted) { onAbort(); return; }
+        combined.addEventListener("abort", onAbort, { once: true });
+        work.then(
+            (v) => { combined.removeEventListener("abort", onAbort); resolve(v); },
+            (err) => { combined.removeEventListener("abort", onAbort); reject(err); }
+        );
+    });
+};
+
+const nextFrame = (signal?: AbortSignal): Promise<void> =>
+    new Promise((resolve, reject) => {
+        if (signal?.aborted) { reject(new DOMException("Export cancelled", "AbortError")); return; }
+        const onAbort = () => { cancelAnimationFrame(rafId); reject(new DOMException("Export cancelled", "AbortError")); };
+        const rafId = requestAnimationFrame(() => { signal?.removeEventListener("abort", onAbort); resolve(); });
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+const decodeImageThen = (img: HTMLImageElement, done: () => void) => {
+    if (img.naturalWidth > 0 && typeof img.decode === "function") {
+        void img.decode().catch(() => {}).finally(done);
+    } else {
+        done();
+    }
+};
+
+/** Waits deterministically for React 19 commit, decoded `<img>` bitmaps, and paint frames (`P130`, `P144`, `P152`, `P159`). */
+const waitForCaptureReady = async (node: HTMLElement, signal?: AbortSignal): Promise<void> => {
+    await nextFrame(signal);
+    if (!node.firstElementChild) await nextFrame(signal);
+    assertNotAborted(signal);
+
+    const images = Array.from(node.querySelectorAll("img"));
+    if (images.length > 0) {
+        await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            let loaded = 0;
+            const finish = (err?: unknown) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onAbort);
+                for (const img of images) { img.onload = null; img.onerror = null; }
+                if (err !== undefined) reject(err);
+                else resolve();
+            };
+            const onAbort = () => finish(new DOMException("Export cancelled", "AbortError"));
+            const timer = setTimeout(() => finish(), 8000);
+            signal?.addEventListener("abort", onAbort, { once: true });
+
+            const check = () => { if (++loaded >= images.length) finish(); };
+            for (const img of images) {
+                if (img.complete) decodeImageThen(img, check);
+                else {
+                    img.onload = () => decodeImageThen(img, check);
+                    img.onerror = check;
+                }
+            }
+        });
+    }
+    await nextFrame(signal);
+};
+
+export interface DomCaptureSession {
+    capture: (
+        element: React.ReactNode,
+        config: {
+            width: number;
+            height: number;
+            pixelRatio: number;
+            backgroundColor: string;
+            timeoutMessage: string;
+            quality?: number;
+            skipAutoScale?: boolean;
+            style?: Record<string, string>;
+            onAfterReady?: (rootEl: HTMLElement) => void;
+        },
+        signal?: AbortSignal
+    ) => Promise<Blob | null>;
+    dispose: () => void;
+}
+
+/**
+ * Shared off-screen React capture session inside `#export-capture-surface`.
+ * Kept isolated from `NewsCard` so Video exports never bundle Carousel templates.
+ */
+export const createDomCaptureSession = async (
+    options: { fallbackToBody?: boolean; transparent?: boolean; signal?: AbortSignal } = {}
+): Promise<DomCaptureSession> => {
+    assertNotAborted(options.signal);
+    const container = document.getElementById("export-capture-surface")
+        ?? (options.fallbackToBody ? document.body : null);
+    if (!container) throw new Error("CRITICAL_FAULT: Capture surface not found in DOM.");
+
+    await document.fonts.ready;
+    assertNotAborted(options.signal);
+    const { createRoot } = await import("react-dom/client");
+    assertNotAborted(options.signal);
+
+    const temp = document.createElement("div");
+    temp.style.cssText = `position:fixed;top:0;left:0;z-index:-9999;pointer-events:none;${options.transparent ? "background:transparent;" : ""}`;
+    container.appendChild(temp);
+    const root = createRoot(temp);
+    let cachedFontEmbedCSS: string | undefined;
+
+    return {
+        async capture(element, config, signal) {
+            assertNotAborted(signal);
+            temp.style.width = `${config.width}px`;
+            temp.style.height = `${config.height}px`;
+            root.render(
+                <div id="export-freeze-frame" style={options.transparent ? { background: "transparent" } : undefined}>
+                    <style>{`* { transition: none !important; animation: none !important; }`}</style>
+                    {element}
+                </div>
+            );
+            await waitForCaptureReady(temp, signal);
+            config.onAfterReady?.(temp);
+            if (cachedFontEmbedCSS === undefined) {
+                cachedFontEmbedCSS = await raceWithAbortAndTimeout(
+                    getFontEmbedCSS(temp, { cacheBust: false }),
+                    8000,
+                    "FONT_EMBED_TIMEOUT",
+                    signal
+                ).catch((err) => {
+                    if (isAbortError(err)) throw err;
+                    return "";
+                });
+                assertNotAborted(signal);
+            }
+            return raceWithAbortAndTimeout(
+                toBlob(temp, {
+                    width: config.width,
+                    height: config.height,
+                    pixelRatio: config.pixelRatio,
+                    quality: config.quality,
+                    cacheBust: false,
+                    fontEmbedCSS: cachedFontEmbedCSS || undefined,
+                    backgroundColor: config.backgroundColor,
+                    skipAutoScale: config.skipAutoScale,
+                    style: config.style,
+                }),
+                8000,
+                config.timeoutMessage,
+                signal
+            );
+        },
+        dispose() {
+            try { root.unmount(); }
+            finally { temp.remove(); }
+        },
+    };
+};

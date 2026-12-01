@@ -1,4 +1,4 @@
-interface LivePlaybackFrame {
+export interface LivePlaybackFrame {
     time: number;
     zoom?: number;
     posX?: number;
@@ -14,6 +14,7 @@ export interface LivePlaybackClock {
     setTime: (time: number) => void;
     subscribe: (listener: LivePlaybackListener) => () => void;
     getTime: () => number;
+    getFrame: () => Readonly<LivePlaybackFrame>;
 }
 
 /**
@@ -43,6 +44,9 @@ export const createLivePlaybackClock = (initialTime = 0): LivePlaybackClock => {
         },
         getTime() {
             return frame.time;
+        },
+        getFrame() {
+            return frame;
         },
     };
 };

@@ -304,6 +304,17 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         seekTo(sceneBoundariesRef.current[sceneBoundariesRef.current.length - 1]?.end ?? 0);
     }, [isMobileDrawerOpen, onChange, seekTo]);
 
+    const handleToggleOutroSheen = useCallback(() => {
+        const cur = draftRef.current;
+        onChange({ ...cur, outroSheen: cur.outroSheen === false });
+    }, [onChange]);
+
+    const handleToggleOutroSheenDirection = useCallback(() => {
+        const cur = draftRef.current;
+        const dir = cur.outroSheenDirection ?? cur.sheenDirection ?? "ltr";
+        onChange({ ...cur, outroSheenDirection: dir === "rtl" ? "ltr" : "rtl" });
+    }, [onChange]);
+
     const handleRemoveOutro = useCallback(() => {
         onChange({ ...draftRef.current, enableOutro: false });
     }, [onChange]);
@@ -559,7 +570,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                                 globalShowSubtitles={globalShowSubtitles}
                                 keyframes={draft.keyframes}
                                 localTime={localTime}
-                                currentMediaTime={scene.clipStartOffset !== undefined ? 0 : currentMediaTime}
+                                currentMediaTime={isSceneActive && scene.clipStartOffset === undefined ? currentMediaTime : 0}
                                 getLiveMediaTime={getLiveMediaTime}
                                 liveClock={liveClock}
                                 isPlaying={isPlaying}
@@ -604,11 +615,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                                 outroStart={outroStart}
                                 isOutroActive={isOutroActive}
                                 onSeekOutro={seekTo}
-                                onToggleOutroSheen={() => onChange({ ...draft, outroSheen: draft.outroSheen === false })}
-                                onToggleOutroSheenDirection={() => {
-                                    const cur = draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr";
-                                    onChange({ ...draft, outroSheenDirection: cur === "rtl" ? "ltr" : "rtl" });
-                                }}
+                                onToggleOutroSheen={handleToggleOutroSheen}
+                                onToggleOutroSheenDirection={handleToggleOutroSheenDirection}
                                 onRemoveOutro={handleRemoveOutro}
                             />
                         </div>

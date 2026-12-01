@@ -4,8 +4,8 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
 import { compute45FrameLayout, getInitialMediaAspect } from "@/components/templates/VideoCard/videoCardGeometry";
 import { sanitize, getAnchorKeyword } from "./textUtils";
-import { createDomCaptureSession } from "./exportEngine";
-import { assertNotAborted, isAbortError, setExportStatus, type ExportStatusCallback } from "./exportStatus";
+import { createDomCaptureSession } from "./domCaptureSession";
+import { assertNotAborted, setExportStatus, type ExportStatusCallback } from "./exportStatus";
 import { postFormDataNdjson } from "./ndjsonStream";
 import {
     measureMotionAnchorsFromDom,
@@ -16,15 +16,6 @@ import {
     type ExportMotionManifest,
     type MeasuredMotionAnchors,
 } from "./exportMotionSprites";
-
-const handleVideoExportCatch = (err: unknown, signal: AbortSignal | undefined, onStatus: ExportStatusCallback, tag: string) => {
-    if (signal?.aborted || isAbortError(err)) {
-        setExportStatus(onStatus, null);
-        return;
-    }
-    console.error(tag, err);
-    setExportStatus(onStatus, { status: `Export Error: ${err instanceof Error ? err.message : "Unknown export error"}`, percent: null });
-};
 
 const formatMb = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -119,8 +110,7 @@ export const runVideoOverlayExport = async (
     const aspectRatios: VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
     const zip = new JSZip();
 
-    try {
-        assertNotAborted(signal);
+    assertNotAborted(signal);
         const anchorKW = getAnchorKeyword(draft.headline || draft.category || "video");
         zip.file("seo-metadata.txt", `THE PAKISTAN EDIT - VIDEO OVERLAY BUNDLE\n\nANCHOR: ${anchorKW}\nCATEGORY: ${draft.category}\nTAG: the-pakistan-edit-video`);
 
@@ -163,9 +153,6 @@ export const runVideoOverlayExport = async (
         assertNotAborted(signal);
         downloadBlob(zipBlob, `tpe-video-overlays-${anchorKW}.zip`);
         setExportStatus(onStatus, { status: "Overlays exported successfully!", percent: 100 }, 1500);
-    } catch (err: unknown) {
-        handleVideoExportCatch(err, signal, onStatus, "VIDEO_OVERLAY_EXPORT_ERROR:");
-    }
 };
 
 /** Exports a broadcast-grade H.264 / 48kHz AAC MP4 via native server-side FFmpeg compositing with live progress & brand motion. */
@@ -180,8 +167,7 @@ export const runVideoMP4Export = async (
     const motionFlags = resolveExportMotionFlags(draft);
     const targetFps = Math.round(draft.sourceMediaInfo?.nominalFps || draft.sourceFps || 30);
 
-    try {
-        assertNotAborted(signal);
+    assertNotAborted(signal);
         setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
         if (!draft.videoUrl?.includes("/api/video/ingest")) {
             throw new Error(
@@ -343,7 +329,4 @@ export const runVideoMP4Export = async (
         assertNotAborted(signal);
         downloadBlob(mp4Blob, `the-pakistan-edit-${getAnchorKeyword(draft.headline || draft.category || "video")}.mp4`);
         setExportStatus(onStatus, { status: "✅ Broadcast MP4 exported!", percent: 100 }, 2000);
-    } catch (err: unknown) {
-        handleVideoExportCatch(err, signal, onStatus, "VIDEO_MP4_EXPORT_ERROR:");
-    }
 };

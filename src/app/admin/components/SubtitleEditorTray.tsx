@@ -131,9 +131,9 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         }
     }
 
-    const latestRef = useRef({ draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice });
+    const latestRef = useRef({ draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice, pendingSuggestions, cleanupEdit });
     useLayoutEffect(() => {
-        latestRef.current = { draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice };
+        latestRef.current = { draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice, pendingSuggestions, cleanupEdit };
     });
 
     useEffect(() => {
@@ -168,8 +168,8 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                 changed = true;
                 return { ...s, start, end };
             }
-            const safeEnd = maxDur ? clamp(nextSec, 0, maxDur) : Math.max(0, nextSec);
-            const end = round2(Math.max(s.start + 0.1, safeEnd));
+            const rawEnd = Math.max(s.start + 0.1, Math.max(0, nextSec));
+            const end = round2(maxDur ? Math.min(maxDur, rawEnd) : rawEnd);
             if (end === s.end) return s;
             changed = true;
             return { ...s, end };
@@ -304,60 +304,69 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         seekToMediaTime(allFillerSuggestions[0]!.start);
     };
 
-    const advanceReview = (nextList: FillerSuggestion[], nextIndex: number) => {
+    const advanceReview = useCallback((nextList: FillerSuggestion[], nextIndex: number) => {
         setCleanupEdit(null);
         if (!nextList.length) { setActiveSubPanel(null); return; }
         const clamped = ((nextIndex % nextList.length) + nextList.length) % nextList.length;
         setReviewIdx(clamped);
         seekToMediaTime(nextList[clamped]!.start);
-    };
+    }, [seekToMediaTime]);
 
-    const handleAcceptSuggestion = (s: FillerSuggestion) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
-        pushUndo(allSubs);
+    const commitCleanupStep = useCallback((segmentId: string, nextSubs: SubtitleSegment[] | null, skipId?: boolean) => {
+        const { draft: latestDraft, onChange: commit, pendingSuggestions: pending, clampedReviewIdx: curIdx } = latestRef.current;
+        pushUndo(latestDraft.subtitles || []);
+        if (nextSubs) {
+            setTrackedCleanupSubs(nextSubs);
+            setDeletedNotice(null);
+            dropRowHistoryKey(segmentId);
+            commit({ ...latestDraft, subtitles: nextSubs });
+        }
+        if (skipId) setSkippedIds((prev) => (prev.includes(segmentId) ? prev : [...prev, segmentId]));
+        const remaining = pending.filter((item) => item.segmentId !== segmentId);
+        advanceReview(remaining, Math.min(curIdx, Math.max(0, remaining.length - 1)));
+    }, [advanceReview, pushUndo]);
+
+    const handlePrevReview = useCallback(() => {
+        advanceReview(latestRef.current.pendingSuggestions, latestRef.current.clampedReviewIdx - 1);
+    }, [advanceReview]);
+
+    const handleNextReview = useCallback(() => {
+        advanceReview(latestRef.current.pendingSuggestions, latestRef.current.clampedReviewIdx + 1);
+    }, [advanceReview]);
+
+    const handleDoneReview = useCallback(() => {
+        setCleanupEdit(null);
+        setActiveSubPanel(null);
+    }, []);
+
+    const handleAcceptSuggestion = useCallback((s: FillerSuggestion) => {
+        const allSubs = latestRef.current.draft.subtitles || [];
         const nextSubs = s.afterText
             ? allSubs.map((seg) => (seg.id === s.segmentId ? { ...seg, text: s.afterText } : seg))
             : allSubs.filter((seg) => seg.id !== s.segmentId);
-        setTrackedCleanupSubs(nextSubs);
-        setDeletedNotice(null);
-        dropRowHistoryKey(s.segmentId);
-        commit({ ...latestDraft, subtitles: nextSubs });
-        const remaining = pendingSuggestions.filter((item) => item.segmentId !== s.segmentId);
-        advanceReview(remaining, Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1)));
-    };
+        commitCleanupStep(s.segmentId, nextSubs);
+    }, [commitCleanupStep]);
 
-    const handleKeepSuggestion = (s: FillerSuggestion) => {
+    const handleKeepSuggestion = useCallback((s: FillerSuggestion) => {
+        commitCleanupStep(s.segmentId, null, true);
+    }, [commitCleanupStep]);
+
+    const handleSaveCleanupEdit = useCallback((s: FillerSuggestion) => {
+        const edit = latestRef.current.cleanupEdit;
+        if (!edit || edit.segmentId !== s.segmentId) return;
+        const trimmed = edit.text.trim();
         const allSubs = latestRef.current.draft.subtitles || [];
-        pushUndo(allSubs);
-        setSkippedIds((prev) => [...prev, s.segmentId]);
-        const remaining = pendingSuggestions.filter((item) => item.segmentId !== s.segmentId);
-        advanceReview(remaining, Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1)));
-    };
-
-    const handleSaveCleanupEdit = (s: FillerSuggestion) => {
-        if (!cleanupEdit || cleanupEdit.segmentId !== s.segmentId) return;
-        const trimmed = cleanupEdit.text.trim();
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
-        pushUndo(allSubs);
         const nextSubs = trimmed
             ? allSubs.map((seg) => (seg.id === s.segmentId ? { ...seg, text: trimmed } : seg))
             : allSubs.filter((seg) => seg.id !== s.segmentId);
-        setTrackedCleanupSubs(nextSubs);
-        setDeletedNotice(null);
-        dropRowHistoryKey(s.segmentId);
-        commit({ ...latestDraft, subtitles: nextSubs });
-        setSkippedIds((prev) => (prev.includes(s.segmentId) ? prev : [...prev, s.segmentId]));
-        const remaining = pendingSuggestions.filter((item) => item.segmentId !== s.segmentId);
-        advanceReview(remaining, Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1)));
-    };
+        commitCleanupStep(s.segmentId, nextSubs, true);
+    }, [commitCleanupStep]);
 
-    const handleRemoveAllFillers = () => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
+    const handleRemoveAllFillers = useCallback(() => {
+        const { draft: latestDraft, onChange: commit, pendingSuggestions: pending } = latestRef.current;
         const allSubs = latestDraft.subtitles || [];
         pushUndo(allSubs);
-        const byId = new Map(pendingSuggestions.map((s) => [s.segmentId, s.afterText]));
+        const byId = new Map(pending.map((s) => [s.segmentId, s.afterText]));
         const nextSubs = allSubs
             .map((seg) => (byId.has(seg.id) ? { ...seg, text: byId.get(seg.id)! } : seg))
             .filter((seg) => seg.text.trim().length > 0);
@@ -367,7 +376,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         commit({ ...latestDraft, subtitles: nextSubs });
         setCleanupEdit(null);
         setActiveSubPanel(null);
-    };
+    }, [pushUndo]);
 
     const handleFontSizeChange = useCallback((v: number) => {
         const { draft: latestDraft, onChange: commit } = latestRef.current;
@@ -605,9 +614,9 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                     cleanupEdit={cleanupEdit}
                     canUndo={undoStack.length > 0}
                     onSeek={seekToMediaTime}
-                    onPrev={() => advanceReview(pendingSuggestions, clampedReviewIdx - 1)}
-                    onNext={() => advanceReview(pendingSuggestions, clampedReviewIdx + 1)}
-                    onDone={() => { setCleanupEdit(null); setActiveSubPanel(null); }}
+                    onPrev={handlePrevReview}
+                    onNext={handleNextReview}
+                    onDone={handleDoneReview}
                     onChangeEdit={setCleanupEdit}
                     onSaveEdit={handleSaveCleanupEdit}
                     onAccept={handleAcceptSuggestion}

@@ -76,12 +76,11 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
     segments, onUpdateText, onUpdateTiming, onRemoveSeg, onSeekMedia, onToggleSpeaker, onJoinNext, onInsertAdjacent, onSplitDual, onMergeDual, alteredIds, onUndoRow, deletedNotice, onUndoDelete, onDismissDelete, focusRowId, onDidFocusRow, searchMatchIds, activeSearchRowId, searchScrollNonce,
 }) => {
     const [rowPrompt, setRowPrompt] = useState<{ id: string; mode: RowPromptMode } | null>(null);
-    const inputRefs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
-    const rowWrapRefs = useRef<Record<string, HTMLDivElement | null>>({});
+    const listRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (!focusRowId) return;
-        const el = inputRefs.current[focusRowId];
+        const el = listRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-sub-row="${CSS.escape(focusRowId)}"] .tpe-sub-text-input`);
         if (el) {
             el.focus();
             el.scrollIntoView({ block: 'nearest' });
@@ -91,7 +90,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
 
     useEffect(() => {
         if (!activeSearchRowId) return;
-        const rowEl = rowWrapRefs.current[activeSearchRowId];
+        const rowEl = listRef.current?.querySelector<HTMLDivElement>(`[data-sub-row="${CSS.escape(activeSearchRowId)}"]`);
         if (rowEl) rowEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }, [activeSearchRowId, searchScrollNonce]);
 
@@ -116,7 +115,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
     );
 
     return (
-        <div onClick={stopEventPropagation} className="tpe-sub-list">
+        <div ref={listRef} onClick={stopEventPropagation} className="tpe-sub-list">
             {segments.map((seg, idx) => {
                 const isDual = isDualSpeakerCue(seg.text);
                 const isMultiline = isDual || seg.text.includes('\n');
@@ -132,13 +131,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                 return (
                     <React.Fragment key={seg.id}>
                         {deletedNotice && deletedNotice.index === idx && renderDeletedRow()}
-                        <div
-                            ref={(el) => {
-                                rowWrapRefs.current[seg.id] = el;
-                                return () => { delete rowWrapRefs.current[seg.id]; };
-                            }}
-                            className="tpe-flex-col tpe-sub-row-wrap"
-                        >
+                        <div data-sub-row={seg.id} className="tpe-flex-col tpe-sub-row-wrap">
                             <div
                                 className="tpe-flex-row tpe-sub-row"
                                 data-altered={isAltered}
@@ -172,10 +165,6 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                                 )}
                                 {isMultiline ? (
                                     <textarea
-                                        ref={(el) => {
-                                            inputRefs.current[seg.id] = el;
-                                            return () => { delete inputRefs.current[seg.id]; };
-                                        }}
                                         dir="auto"
                                         rows={2}
                                         autoCapitalize="sentences"
@@ -187,10 +176,6 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                                     />
                                 ) : (
                                     <input
-                                        ref={(el) => {
-                                            inputRefs.current[seg.id] = el;
-                                            return () => { delete inputRefs.current[seg.id]; };
-                                        }}
                                         type="text"
                                         dir="auto"
                                         enterKeyHint="done"

@@ -55,7 +55,7 @@ export const useDualDeckLifecycle = (ctxRef: RefObject<{ isPlaying: boolean }>) 
         rVfcHandleRef.current = { el, id: el.requestVideoFrameCallback(rVfcCallbackRef.current) };
     }, [cancelRvfc, ctxRef]);
 
-    const syncMountedDecks = useCallback((useStandbyDeck: boolean) => {
+    const syncMountedDecks = useCallback((useStandbyDeck: boolean): boolean => {
         const prevPrimary = lastPrimaryElRef.current;
         const prevStandby = lastStandbyElRef.current;
         lastPrimaryElRef.current = videoRef.current;
@@ -63,11 +63,14 @@ export const useDualDeckLifecycle = (ctxRef: RefObject<{ isPlaying: boolean }>) 
         if (prevPrimary && prevPrimary !== videoRef.current) releaseDetachedDeck(prevPrimary);
         if (prevStandby && prevStandby !== standbyVideoRef.current) releaseDetachedDeck(prevStandby);
 
-        if ((!activeVideoRef.current || !activeVideoRef.current.isConnected || (!useStandbyDeck && activeDeckRef.current === 1)) && videoRef.current) {
+        const forcedFallback = !useStandbyDeck && activeDeckRef.current === 1;
+        if ((!activeVideoRef.current || !activeVideoRef.current.isConnected || forcedFallback) && videoRef.current) {
             activeVideoRef.current = videoRef.current;
             activeDeckRef.current = 0;
             setDeckVisibility(videoRef.current, true);
+            return forcedFallback;
         }
+        return false;
     }, [releaseDetachedDeck]);
 
     const resetDecksToPrimary = useCallback(() => {

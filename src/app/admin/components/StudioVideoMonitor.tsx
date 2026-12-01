@@ -457,7 +457,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                 <div className="tpe-flex-row tpe-monitor-head-left">
                     <div className="tpe-mode-cluster tpe-monitor-aspect-switcher tpe-monitor-aspect-bg" role="group" aria-label="Target aspect ratio">
                         <span className="tpe-monitor-platform-logo">
-                            <Image src="/assets/social/trimmed/tt-primary-white.png" alt="TikTok" width={52} height={14} className="tpe-monitor-platform-logo-image tpe-monitor-logo-img" />
+                            <Image src="/assets/social/logos-trimmed/tt-primary-white.png" alt="TikTok" width={52} height={14} className="tpe-monitor-platform-logo-image tpe-monitor-logo-img" />
                         </span>
                         {ASPECT_OPTIONS.map((opt) => (
                             <button

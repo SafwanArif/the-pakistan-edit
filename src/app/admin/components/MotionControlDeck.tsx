@@ -374,7 +374,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
                         const isPlacementLockedToCanvas = !isCurrentFrameLetterbox;
                         const isCanvasPinned = isPlacementLockedToCanvas || draft.progressBarAnchor === 'canvas';
                         return (
-                            <div className="tpe-flex-col tpe-framing-section-tight">
+                            <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
                                 <div className="tpe-flex-row tpe-motion-channel-head">
                                     <span className="tpe-motion-channel-title">4:5 PLACEMENT</span>
                                     <div

@@ -71,15 +71,16 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
         ));
 
     return (
-        <div onClick={stopEventPropagation} className="tpe-offset-trimmer" data-active={isCardActive} data-has-offset={hasOffset}>
-            <div className="tpe-flex-row tpe-offset-header">
-                <span className="tpe-flex-row tpe-offset-label">{MODE_LABELS[mode].title}</span>
+        <div onClick={stopEventPropagation} className="tpe-dashed-card" data-active={isCardActive} data-elevated={hasOffset}>
+            <div className="tpe-row-between">
+                <span className="tpe-flex-row tpe-kicker tpe-offset-label" data-tone="accent">{MODE_LABELS[mode].title}</span>
                 {hasOffset && (
                     <button
                         type="button"
                         aria-label="Reset clip start offset to 00:00.0"
                         title="Reset to clip start (00:00.0)"
-                        className="tpe-asset-btn tpe-offset-reset"
+                        className="tpe-asset-btn tpe-icon-btn"
+                        data-size="xs"
                         onClick={() => { buffered.clearEdit(); onSetOffset(sceneIdx, undefined, true); }}
                     >
                         ↺
@@ -87,7 +88,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
                 )}
             </div>
 
-            <div className="tpe-flex-row tpe-offset-controls">
+            <div className="tpe-row-between tpe-offset-controls">
                 {hasOffset ? (
                     <div className="tpe-offset-nudges">
                         {renderNudges(NEG_NUDGES)}
@@ -123,13 +124,13 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
                         >
                             🎯 {MODE_LABELS[mode].cta} ({formatTimecode(currentMediaTime)})
                         </button>
-                        <span className="tpe-offset-hint">Scrub monitor & click Set</span>
+                        <span className="tpe-hint" data-italic="true">Scrub monitor & click Set</span>
                     </>
                 )}
             </div>
 
             {hasOffset && (
-                <div className="tpe-offset-summary tpe-tabular-nums">
+                <div className="tpe-hint tpe-tabular-nums">
                     {isHook ? 'Hook clip:' : 'Starts at:'} <strong>{formatTimecode(safeOffset)}</strong>
                     {showRangeEnd && <> → <strong>{formatTimecode(safeOffset + sceneDuration)}</strong></>}
                 </div>

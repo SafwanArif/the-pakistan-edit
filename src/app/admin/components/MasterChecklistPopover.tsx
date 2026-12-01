@@ -248,8 +248,8 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
 
     return (
         <>
-            <div className="tpe-flex-row tpe-checklist-header">
-                <span className="tpe-checklist-title tpe-tabular-nums">
+            <div className="tpe-row-between tpe-checklist-header">
+                <span className="tpe-kicker tpe-tabular-nums" data-tone="accent">
                     VIDEO STANDARDS ({grouped.totalPassed}/{items.length})
                 </span>
                 <button
@@ -257,7 +257,7 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
                     aria-label="Close Standards Checklist"
                     popoverTarget={popoverId}
                     popoverTargetAction="hide"
-                    className="tpe-checklist-close"
+                    className="tpe-ghost-btn tpe-checklist-close"
                     title="Close Standards Checklist"
                 >
                     ✕
@@ -340,10 +340,9 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
     const [isOpen, setIsOpen] = useState(false);
     const items = useMemo(() => getMasterChecklistItems(draft), [draft]);
     const passed = items.filter((item) => item.passed).length;
-    const isMobile = variant === "mobile";
 
     return (
-        <div className={isMobile ? "tpe-checklist-anchor" : "tpe-desktop-checklist-control tpe-checklist-anchor"}>
+        <div className="tpe-rel">
             <button
                 type="button"
                 popoverTarget={popoverId}
@@ -363,7 +362,7 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
                 popover="auto"
                 role="dialog"
                 aria-label="Video Standards Checklist"
-                className="tpe-checklist-popover"
+                className="tpe-popover-surface tpe-checklist-popover"
                 onToggle={(e) => setIsOpen(e.newState === "open")}
             >
                 {isOpen && <MasterChecklistBody draft={draft} items={items} popoverId={popoverId} onChange={onChange} />}

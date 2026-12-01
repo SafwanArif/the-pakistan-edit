@@ -663,7 +663,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                         type="button"
                         disabled={searchMatches.length === 0}
                         onClick={() => cycleSearchMatch(-1)}
-                        className="tpe-mode-btn tpe-sub-search-nav"
+                        className="tpe-mode-btn tpe-icon-btn tpe-sub-search-nav"
                         aria-label="Previous subtitle match"
                         title="Previous match (Shift+Enter)"
                     >
@@ -673,7 +673,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                         type="button"
                         disabled={searchMatches.length === 0}
                         onClick={() => cycleSearchMatch(1)}
-                        className="tpe-mode-btn tpe-sub-search-nav"
+                        className="tpe-mode-btn tpe-icon-btn tpe-sub-search-nav"
                         aria-label="Next subtitle match"
                         title="Next match (Enter)"
                     >
@@ -682,7 +682,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                     <button
                         type="button"
                         onClick={closeSearch}
-                        className="tpe-mode-btn tpe-sub-search-nav"
+                        className="tpe-mode-btn tpe-icon-btn tpe-sub-search-nav"
                         aria-label="Close subtitle search"
                         title="Close search (Esc)"
                     >

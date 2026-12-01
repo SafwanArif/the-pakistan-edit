@@ -53,7 +53,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
     const modeLabel = mode === "carousel" ? "CAROUSEL" : "VIDEO";
 
     return (
-        <div className="tpe-ribbon-menu">
+        <div className="tpe-rel tpe-ribbon-menu">
             <button
                 type="button"
                 disabled={disabled}
@@ -74,7 +74,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                 popover="auto"
                 role="menu"
                 aria-label="Mode and draft options"
-                className="tpe-asset-tray-expanded tpe-flex-col tpe-ribbon-menu-tray"
+                className="tpe-popover-surface tpe-flex-col tpe-ribbon-menu-tray"
                 onToggle={(e) => {
                     const open = e.newState === "open";
                     setIsOpen(open);
@@ -105,7 +105,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                 })}
 
                 <div role="separator" className="tpe-ribbon-sep" />
-                <div className="tpe-glossary-header">TEXT FORMATTING</div>
+                <div className="tpe-kicker tpe-glossary-header" data-tone="accent">TEXT FORMATTING</div>
                 {FX_GLOSSARY_ITEMS.map(([token, label, fx]) => (
                     <div key={token} className="tpe-flex-row tpe-glossary-row">
                         <code className="tpe-glossary-code">{token}</code>

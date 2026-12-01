@@ -229,18 +229,18 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
             onClick={() => { if (bounds && !isSceneActive) onSeekTo(bounds.start); }}
             style={{ "--role-color": roleColor } as React.CSSProperties}
         >
-            <div className="tpe-flex-row tpe-scene-card-row">
+            <div className="tpe-row-between tpe-scene-card-row">
                 <div className="tpe-flex-row tpe-scene-card-head-left">
                     <span className="tpe-scene-card-label">{sceneLabel}</span>
                     {isSceneActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
                 </div>
 
-                <div className="tpe-flex-row tpe-scene-card-actions" onClick={stopEventPropagation} ref={isChecklistOpen ? checklistRef : undefined}>
+                <div className="tpe-flex-row tpe-rel tpe-scene-card-actions" onClick={stopEventPropagation} ref={isChecklistOpen ? checklistRef : undefined}>
                     {(idx === 0 || isReHook || isSetup) && (
                         <>
                             <button
                                 type="button"
-                                className="tpe-asset-btn tpe-scene-checklist-btn"
+                                className="tpe-asset-btn tpe-icon-btn tpe-scene-checklist-btn"
                                 data-active={isChecklistOpen}
                                 aria-label={checklistTitle}
                                 aria-expanded={isChecklistOpen}
@@ -268,20 +268,20 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         <button type="button" aria-pressed={!isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={!isVideoMode} onClick={() => { if (isVideoMode) onUpdateScene(idx, { mediaType: 'image' }); }} title="Kinetic Ken Burns drift (100% to 104% continuous zoom)">🖼️ PHOTO</button>
                     </div>
                     {canDelete && (
-                        <button type="button" aria-label={`Delete ${sceneLabel} scene`} onClick={() => onDeleteScene(idx)} className="tpe-asset-btn tpe-asset-btn-danger tpe-storyboard-remove-btn" title="Delete scene"><CloseIcon width={16} height={16} /></button>
+                        <button type="button" aria-label={`Delete ${sceneLabel} scene`} onClick={() => onDeleteScene(idx)} className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn" title="Delete scene"><CloseIcon width={16} height={16} /></button>
                     )}
                 </div>
             </div>
 
             {/* Duration Timer & Actions */}
-            <div className="tpe-flex-row tpe-scene-card-row" onClick={stopEventPropagation}>
+            <div className="tpe-row-between tpe-scene-card-row" onClick={stopEventPropagation}>
                 <div className="tpe-flex-row tpe-scene-dur-group">
-                    <button type="button" disabled={scene.duration <= 2} aria-label="Decrease duration 1s" onClick={() => stepDuration(-1)} className="tpe-asset-btn tpe-scene-dur-step" title="Decrease 1s">-</button>
+                    <button type="button" disabled={scene.duration <= 2} aria-label="Decrease duration 1s" onClick={() => stepDuration(-1)} className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step" title="Decrease 1s">-</button>
                     <div className="tpe-scene-dur-box">
                         <SceneDurationInput value={scene.duration} maxDur={maxDur} onCommit={handleCommitDuration} />
                         <span className="tpe-scene-dur-unit">s</span>
                     </div>
-                    <button type="button" disabled={scene.duration >= maxDur} aria-label="Increase duration 1s" onClick={() => stepDuration(1)} className="tpe-asset-btn tpe-scene-dur-step" title="Increase 1s">+</button>
+                    <button type="button" disabled={scene.duration >= maxDur} aria-label="Increase duration 1s" onClick={() => stepDuration(1)} className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step" title="Increase 1s">+</button>
                 </div>
                 <div className="tpe-flex-row tpe-scene-meta-actions">
                     {!isVideoMode && <span className="tpe-scene-kb-badge">KEN BURNS ✨</span>}
@@ -327,9 +327,9 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
 
             {/* Scoped Angle Subtitles Tab */}
             {isSubsOpen && bounds && hasSubtitles && (
-                <div onClick={stopEventPropagation} className="tpe-scene-subs-tray">
-                    <div className="tpe-flex-row tpe-scene-card-row">
-                        <span className="tpe-scene-subs-label tpe-tabular-nums">CARD CAPTIONS ({cardSubs.length})</span>
+                <div onClick={stopEventPropagation} className="tpe-flex-col tpe-inset-box tpe-scene-subs-tray">
+                    <div className="tpe-row-between tpe-scene-card-row">
+                        <span className="tpe-kicker tpe-tabular-nums">CARD CAPTIONS ({cardSubs.length})</span>
                         <button
                             type="button"
                             aria-pressed={cardCcOn}
@@ -342,7 +342,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         </button>
                     </div>
                     {!cardCcOn ? (
-                        <div className="tpe-scene-subs-empty">Captions are OFF for this card — toggle CC: ON above to show master subtitles.</div>
+                        <div className="tpe-hint" data-italic="true">Captions are OFF for this card — toggle CC: ON above to show master subtitles.</div>
                     ) : cardSubs.length > 0 ? (
                         <SubtitleRowList
                             segments={cardSubs}
@@ -351,7 +351,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             onSeekMedia={handleSeekSub}
                         />
                     ) : (
-                        <div className="tpe-scene-subs-empty">No speech detected in this angle window.</div>
+                        <div className="tpe-hint" data-italic="true">No speech detected in this angle window.</div>
                     )}
                 </div>
             )}
@@ -378,7 +378,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
             )}
 
             {/* Side-by-side Clip Start Trimmer & Fade Control (all scene cards) */}
-            <div className={hasVideo ? "tpe-storyboard-controls-grid" : "tpe-scene-single-control-grid"}>
+            <div className="tpe-storyboard-controls-grid" data-single={!hasVideo}>
                 {hasVideo && (
                     <ClipOffsetTrimmer
                         sceneIdx={idx}
@@ -431,7 +431,8 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             type="button"
                             aria-label="Revert to master clip"
                             onClick={() => onUpdateScene(idx, { mediaUrl: undefined, mediaName: undefined, ...(hasVideo ? { mediaType: 'video' } : {}) })}
-                            className="tpe-asset-btn tpe-asset-btn-danger tpe-scene-broll-revert"
+                            className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn"
+                            data-size="xs"
                             title="Revert to master clip"
                         >
                             ✕

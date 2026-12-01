@@ -75,13 +75,14 @@ const downloadMp4WithProgress = async (
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let received = 0;
     let lastPct = -1;
+    let completed = false;
     try {
         while (true) {
             assertNotAborted(signal);
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) { completed = true; break; }
             if (value) {
-                chunks.push(new Uint8Array(value));
+                chunks.push(value.buffer instanceof ArrayBuffer ? (value as Uint8Array<ArrayBuffer>) : new Uint8Array(value));
                 received += value.byteLength;
                 const dlPct = Math.min(99, Math.round(95 + (received / totalBytes) * 4));
                 if (dlPct !== lastPct) {
@@ -95,6 +96,7 @@ const downloadMp4WithProgress = async (
             }
         }
     } finally {
+        if (!completed) await reader.cancel().catch(() => {});
         reader.releaseLock();
     }
     return new Blob(chunks, { type: "video/mp4" });

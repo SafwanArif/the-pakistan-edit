@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useLayoutEffect, useRef } from "react";
+import React from "react";
 import { Draft, VideoDraft, PostMode, clamp } from "@/types/news";
 import { useEditorialSelection } from "../hooks/useEditorialSelection";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -44,43 +44,19 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
 }) => {
     const { selection } = useEditorialSelection();
     const isMobile = useMediaQuery("(max-width: 900px)");
-    const stateRef = useRef({
-        postMode,
-        carouselDraft,
-        onCarouselChange,
-        videoDraft,
-        onVideoChange,
-        activeSceneTime,
-        fieldId: selection?.fieldId ?? "",
-    });
-    useLayoutEffect(() => {
-        stateRef.current = {
-            postMode,
-            carouselDraft,
-            onCarouselChange,
-            videoDraft,
-            onVideoChange,
-            activeSceneTime,
-            fieldId: selection?.fieldId ?? "",
-        };
-    });
 
-    const handleUpdate = useCallback((newVal: string) => {
-        const s = stateRef.current;
-        if (!s.fieldId) return;
-        const videoMode = s.postMode === 'video' || s.fieldId.startsWith('video-');
-        if (videoMode) {
-            if (s.videoDraft && s.onVideoChange) {
-                s.onVideoChange(VideoDraftResolver.set(s.fieldId, newVal, s.videoDraft, s.activeSceneTime));
-            }
-        } else if (s.carouselDraft && s.onCarouselChange) {
-            s.onCarouselChange(DraftResolver.set(s.fieldId, newVal, s.carouselDraft));
-        }
-    }, []);
-
-    if (!selection) return null;
+    if (!selection || selection.fieldId === "category" || selection.fieldId === "video-category") return null;
 
     const isVideo = postMode === 'video' || selection.fieldId.startsWith('video-');
+    const handleUpdate = (newVal: string) => {
+        if (isVideo) {
+            if (videoDraft && onVideoChange) {
+                onVideoChange(VideoDraftResolver.set(selection.fieldId, newVal, videoDraft, activeSceneTime));
+            }
+        } else if (carouselDraft && onCarouselChange) {
+            onCarouselChange(DraftResolver.set(selection.fieldId, newVal, carouselDraft));
+        }
+    };
     const val = isVideo
         ? (videoDraft ? VideoDraftResolver.get(selection.fieldId, videoDraft, activeSceneTime) : "")
         : (carouselDraft ? (DraftResolver.get(selection.fieldId, carouselDraft) as string) : "");

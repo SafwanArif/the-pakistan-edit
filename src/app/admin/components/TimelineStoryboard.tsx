@@ -475,7 +475,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                 role={isMobileDrawerOpen ? "region" : undefined}
                 aria-label={isMobileDrawerOpen ? "Scenes drawer" : "Timeline Storyboard"}
                 data-mobile-open={isMobileDrawerOpen}
-                className="tpe-flex-col tpe-storyboard-pane tpe-storyboard-aside"
+                className="tpe-flex-col tpe-storyboard-pane"
             >
                 <div className="tpe-mobile-scenes-header">
                     <div className="tpe-flex-row tpe-storyboard-head-left">
@@ -501,12 +501,12 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                         <button type="button" aria-label="Next card" disabled={mobileSceneIndex >= carouselItemCount - 1} onClick={() => handleMobileSceneNavigate(1)} className="tpe-cycle-arrow" title="Next card">
                             <ChevronRightIcon />
                         </button>
-                        <button type="button" aria-label="Close Scenes drawer" onClick={() => handleCloseDrawer("escape")} className="tpe-asset-btn tpe-storyboard-close" title="Close Scenes drawer">×</button>
+                        <button type="button" aria-label="Close Scenes drawer" onClick={() => handleCloseDrawer("escape")} className="tpe-asset-btn tpe-icon-btn" data-size="lg" title="Close Scenes drawer">×</button>
                     </div>
                 </div>
 
                 {/* Timeline Control HUD */}
-                <div className="tpe-flex-col tpe-storyboard-timeline-hud tpe-storyboard-hud">
+                <div className="tpe-flex-col tpe-storyboard-hud">
                     <div className="tpe-flex-row tpe-storyboard-hud-row">
                         {onTogglePlaybackMode && (
                             <PlaybackModeControl
@@ -521,9 +521,9 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
 
                 {/* Scene Storyboard Rack */}
                 {sceneUploadWarning && (
-                    <div role="status" aria-live="polite" className="tpe-flex-row tpe-storyboard-warn">
+                    <div role="status" aria-live="polite" className="tpe-row-between tpe-storyboard-warn">
                         <span>{sceneUploadWarning}</span>
-                        <button type="button" aria-label="Dismiss warning" onClick={() => setSceneUploadWarning(null)} className="tpe-storyboard-warn-close">×</button>
+                        <button type="button" aria-label="Dismiss warning" onClick={() => setSceneUploadWarning(null)} className="tpe-ghost-btn tpe-storyboard-warn-close">×</button>
                     </div>
                 )}
                 <div

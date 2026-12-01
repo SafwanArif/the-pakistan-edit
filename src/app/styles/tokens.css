@@ -48,7 +48,6 @@
   --ui-pre: #38bdf8;
   --ui-outro: #fb7185;
   --ui-danger: oklch(65% 0.22 25);
-  --ui-error: var(--ui-danger);
 
   --tpe-font-inter: var(--font-inter-tight), sans-serif;
   --tpe-font-playfair: var(--font-playfair-display), serif;

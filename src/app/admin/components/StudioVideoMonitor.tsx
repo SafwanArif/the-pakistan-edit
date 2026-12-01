@@ -489,11 +489,11 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     return (
         <section aria-label="Video Monitor" aria-busy={Boolean(isLoadingStream)} className="tpe-flex-col tpe-monitor-shell">
             {/* Monitor Header */}
-            <div className="tpe-flex-row tpe-monitor-header tpe-monitor-head-bar">
+            <div className="tpe-flex-row tpe-monitor-header">
                 <div className="tpe-flex-row tpe-monitor-head-left">
-                    <div className="tpe-mode-cluster tpe-monitor-aspect-switcher tpe-monitor-aspect-bg" role="group" aria-label="Target aspect ratio">
+                    <div className="tpe-mode-cluster tpe-monitor-aspect-switcher" role="group" aria-label="Target aspect ratio">
                         <span className="tpe-monitor-platform-logo">
-                            <Image src="/assets/social/logos-trimmed/tt-primary-white.png" alt="TikTok" width={52} height={14} className="tpe-monitor-platform-logo-image tpe-monitor-logo-img" />
+                            <Image src="/assets/social/logos-trimmed/tt-primary-white.png" alt="TikTok" width={52} height={14} className="tpe-monitor-platform-logo-image" />
                         </span>
                         {ASPECT_OPTIONS.map((opt) => (
                             <button
@@ -517,14 +517,15 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
                         aria-pressed={showAvDiag}
                         aria-label={showAvDiag ? "Hide live A/V sync diagnostics" : `Show live A/V sync diagnostics (${dimensions.width}×${dimensions.height})`}
                         onClick={() => setShowAvDiag((v) => !v)}
-                        className="tpe-monitor-status-pill tpe-monitor-diag-pill tpe-tabular-nums"
+                        className="tpe-monitor-status-pill tpe-tabular-nums"
+                        data-tone="diag"
                         title={draft.sourceMediaInfo
                             ? `Tap for live A/V sync diag · Source: ${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} @ ${draft.sourceMediaInfo.exactFps}fps${draft.sourceMediaInfo.videoCodec ? ` · ${draft.sourceMediaInfo.videoCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.audioCodec ? `+${draft.sourceMediaInfo.audioCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.maxGopSec ? ` · ${draft.sourceMediaInfo.maxGopSec}s GOP` : ''}${draft.sourceMediaInfo.videoBitrate ? ` · ${(draft.sourceMediaInfo.videoBitrate / 1_000_000).toFixed(1)} Mbps` : ''}${draft.sourceMediaInfo.isHdr ? ' · HDR→BT.709' : ''}`
                             : `Tap for live A/V sync diag · Export canvas: ${dimensions.width}×${dimensions.height}`}
                     >
                         {showAvDiag ? (avDiagText || "DIAG...") : `${dimensions.width}×${dimensions.height}`}
                     </button>
-                    <div className="tpe-monitor-status-pill tpe-monitor-mode-pill tpe-tabular-nums">
+                    <div className="tpe-monitor-status-pill tpe-tabular-nums" data-tone="mode">
                         {isTopBox45
                             ? (Math.round(activeFraming.zoom) === 0 ? '📺 CONTAIN (0%)' : Math.round(activeFraming.zoom) === 100 ? '📱 FILL (100%)' : `🔍 ZOOM ${Math.round(activeFraming.zoom)}%`)
                             : (draft.aspectRatio === '16:9' ? '🖥 LANDSCAPE' : '📱 FULL BLEED')}
@@ -606,7 +607,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
             </div>
 
             {/* Docked Studio Transport Bar */}
-            <div className="tpe-flex-col tpe-transport-bar tpe-transport-dock">
+            <div className="tpe-flex-col tpe-transport-dock">
                 {/* Row 1: Full-width Master Scrubber */}
                 <div data-keep-tool-tab="true">
                     <MainTimelineScrubber

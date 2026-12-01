@@ -199,7 +199,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
 
             {isVolumeOpen && (
                 <div role="group" aria-label="Volume controls" className="tpe-deck-surface tpe-flex-col tpe-framing-vol-deck">
-                    <div className="tpe-flex-row tpe-framing-vol-row">
+                    <div className="tpe-row-between tpe-framing-vol-row">
                         <div className="tpe-flex-row tpe-framing-vol-left">
                             <button
                                 type="button"
@@ -213,7 +213,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                                         ...(!nextMuted && (draft.volume ?? 1) <= 0 ? { volume: 1 } : {}),
                                     });
                                 }}
-                                className="tpe-asset-btn tpe-framing-mute-btn"
+                                className="tpe-asset-btn tpe-icon-btn"
+                                data-size="md"
                                 title={isCurrentlyMuted ? "Unmute Native Audio" : "Mute Native Audio"}
                             >
                                 {isCurrentlyMuted ? <VolumeMuteIcon width={12} height={12} /> : <VolumeIcon width={12} height={12} />}
@@ -260,8 +261,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
             {/* Nested Layout Drawer */}
             {isLayoutOpen && (
                 <div className="tpe-deck-surface tpe-flex-col tpe-framing-layout-deck">
-                    <span className="tpe-framing-heading">HEADING PLACEMENT · {aspectRatio}</span>
-                    <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
+                    <span className="tpe-kicker">HEADING PLACEMENT · {aspectRatio}</span>
+                    <div className="tpe-row-center tpe-nested-capsule" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
                         {HEADLINE_PRESETS.map((p) => (
                             <button
                                 key={p.id}
@@ -282,8 +283,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                     </div>
                     {hasUploadedVideo && (
                         <>
-                            <div className="tpe-flex-col tpe-framing-section">
-                                <span className="tpe-framing-heading">DEFAULT FRAMING · {aspectRatio}</span>
+                            <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
+                                <span className="tpe-kicker">DEFAULT FRAMING · {aspectRatio}</span>
                                 <div className="tpe-flex-row tpe-framing-sliders-row">
                                     <FramingControlTrio
                                         isTopBox45={aspectRatio === '4:5'}
@@ -305,13 +306,13 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                                         onPosYChange={onDefaultPosY}
                                     />
                                 </div>
-                                <span className="tpe-framing-hint">
+                                <span className="tpe-hint">
                                     Sets framing without creating keyframes. Existing keyframes override it where they apply.
                                 </span>
                             </div>
                             {aspectRatio === '4:5' && (
-                                <div className="tpe-flex-col tpe-framing-section-tight">
-                                    <span className="tpe-framing-heading">4:5 BACKGROUND TREATMENT</span>
+                                <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
+                                    <span className="tpe-kicker">4:5 BACKGROUND TREATMENT</span>
                                     <div className="tpe-flex-row tpe-framing-ambient-row">
                                         <button
                                             type="button"
@@ -326,7 +327,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                                         >
                                             AMBIENT BLUR
                                         </button>
-                                        <span className="tpe-framing-hint">
+                                        <span className="tpe-hint">
                                             {isAmbientBlurLockedOff
                                                 ? "Off at ≥100% zoom — zoom out (<100%) to toggle."
                                                 : "Disabled removes the background blur layers."}

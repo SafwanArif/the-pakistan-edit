@@ -51,8 +51,8 @@ const InlineTimeInput: React.FC<{
     });
     return (
         <div className="tpe-flex-row tpe-sub-time-group">
-            <span className="tpe-sub-time-lbl">{label}</span>
-            <button type="button" onClick={() => onCommit(round2(value - 0.1))} className="tpe-mode-btn tpe-sub-nudge-btn" aria-label={`Decrease ${label} by 0.1s`} title="-0.1s">−</button>
+            <span className="tpe-kicker">{label}</span>
+            <button type="button" onClick={() => onCommit(round2(value - 0.1))} className="tpe-mode-btn tpe-icon-btn tpe-sub-nudge-btn" data-size="xs" aria-label={`Decrease ${label} by 0.1s`} title="-0.1s">−</button>
             <input
                 type="text"
                 inputMode="decimal"
@@ -66,7 +66,7 @@ const InlineTimeInput: React.FC<{
                 onBlur={handleBlur}
                 className="tpe-tabular-nums tpe-sub-time-edit"
             />
-            <button type="button" onClick={() => onCommit(round2(value + 0.1))} className="tpe-mode-btn tpe-sub-nudge-btn" aria-label={`Increase ${label} by 0.1s`} title="+0.1s">+</button>
+            <button type="button" onClick={() => onCommit(round2(value + 0.1))} className="tpe-mode-btn tpe-icon-btn tpe-sub-nudge-btn" data-size="xs" aria-label={`Increase ${label} by 0.1s`} title="+0.1s">+</button>
         </div>
     );
 };
@@ -107,7 +107,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                 </button>
             )}
             {onDismissDelete && (
-                <button type="button" aria-label="Dismiss removed notice" onClick={onDismissDelete} className="tpe-asset-btn tpe-sub-del-btn" title="Dismiss">
+                <button type="button" aria-label="Dismiss removed notice" onClick={onDismissDelete} className="tpe-asset-btn tpe-icon-btn tpe-sub-del-btn" title="Dismiss">
                     ×
                 </button>
             )}
@@ -229,7 +229,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                                     type="button"
                                     aria-label="Delete subtitle line"
                                     onClick={() => { setRowPrompt(null); onRemoveSeg(seg.id); }}
-                                    className="tpe-asset-btn tpe-asset-btn-danger tpe-sub-del-btn"
+                                    className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn tpe-sub-del-btn"
                                     title="Delete subtitle line"
                                 >
                                     ×
@@ -237,7 +237,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                             </div>
 
                             {activeMode === 'time' && onUpdateTiming && (
-                                <div className="tpe-flex-row tpe-sub-inline-bar" role="region" aria-label={`Timing for ${formatTimecode(seg.start)}`}>
+                                <div className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar" role="region" aria-label={`Timing for ${formatTimecode(seg.start)}`}>
                                     <InlineTimeInput label="IN" value={seg.start} onCommit={(v) => onUpdateTiming(seg.id, 'start', v)} />
                                     <InlineTimeInput label="OUT" value={seg.end} onCommit={(v) => onUpdateTiming(seg.id, 'end', v)} />
                                     <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label="Close timing controls">×</button>
@@ -245,7 +245,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                             )}
 
                             {activeMode === 'add' && (
-                                <div className="tpe-flex-row tpe-sub-inline-bar" role="region" aria-label="Add or join subtitle options">
+                                <div className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar" role="region" aria-label="Add or join subtitle options">
                                     {canJoinNext && onJoinNext && (
                                         <button type="button" onClick={() => { setRowPrompt(null); onJoinNext(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">
                                             JOIN NEXT
@@ -266,7 +266,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                             )}
 
                             {activeMode === 'dual' && (
-                                <div className="tpe-flex-row tpe-sub-inline-bar" role="region" aria-label="Dual speaker options">
+                                <div className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar" role="region" aria-label="Dual speaker options">
                                     {onSplitDual && (
                                         <button type="button" onClick={() => { setRowPrompt(null); onSplitDual(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">
                                             SPLIT LINE

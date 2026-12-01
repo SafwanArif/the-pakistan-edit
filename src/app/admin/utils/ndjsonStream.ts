@@ -85,11 +85,19 @@ export const postFormDataNdjson = <T extends { error?: string }>(
 
         const parseLine = (line: string) => {
             if (!line.trim() || settled) return;
+            let evt: T;
             try {
-                const evt = JSON.parse(line) as T;
-                if (evt.error) { finishReject(new Error(evt.error)); return; }
+                evt = JSON.parse(line) as T;
+            } catch {
+                return; /* wait for complete NDJSON line */
+            }
+            if (evt.error) { finishReject(new Error(evt.error)); return; }
+            if (xhr.status >= 400) return;
+            try {
                 handlers.onEvent(evt);
-            } catch { /* wait for complete NDJSON line */ }
+            } catch (err) {
+                finishReject(err instanceof Error ? err : new Error(String(err)));
+            }
         };
         const parseChunk = (flushFinal = false) => {
             const text = xhr.responseText || "";
@@ -98,7 +106,8 @@ export const postFormDataNdjson = <T extends { error?: string }>(
             const lines = remaining.split("\n");
             if (lines.length > 1) {
                 parsedOffset = text.lastIndexOf("\n") + 1;
-                for (const line of lines.slice(0, -1)) parseLine(line);
+                lines.pop();
+                for (const line of lines) parseLine(line);
             }
             if (flushFinal) {
                 const tail = text.slice(parsedOffset);

@@ -48,13 +48,13 @@ export const FadePresetControl: React.FC<FadePresetControlProps> = React.memo(({
         <div
             onClick={stopEventPropagation}
             title="2026–2027 Fade Presets (or OFF for 0.00s hard cut)"
-            className="tpe-fade-control"
-            data-enabled={enabled}
+            className="tpe-dashed-card"
+            data-elevated={enabled}
             data-active={isCardActive}
         >
-            <div className="tpe-fade-header">
-                <div className="tpe-fade-head-left">
-                    <span className="tpe-fade-title">🌑 FADE</span>
+            <div className="tpe-row-between tpe-fade-header">
+                <div className="tpe-flex-row tpe-fade-head-left">
+                    <span className="tpe-kicker tpe-fade-title" data-tone="accent">🌑 FADE</span>
                     <div className="tpe-mode-cluster tpe-fade-side-cluster" role="group" aria-label="Fade side">
                         {sideOptions.map((opt) => (
                             <button
@@ -76,7 +76,8 @@ export const FadePresetControl: React.FC<FadePresetControlProps> = React.memo(({
                     type="button"
                     aria-pressed={enabled}
                     aria-label={enabled ? "Fade Active (click to Hard Cut 0.00s)" : "Hard Cut 0.00s (click to enable Fade)"}
-                    className="tpe-asset-btn tpe-fade-power"
+                    className="tpe-asset-btn tpe-icon-btn"
+                    data-size="xs"
                     data-active={enabled}
                     onClick={() => onUpdate(sceneIdx, isIn ? { fadeIn: !fadeInEnabled } : { fadeOut: !fadeOutEnabled })}
                     title={enabled ? "Fade Active (click to Hard Cut 0.00s)" : "Hard Cut 0.00s (click to enable Fade)"}
@@ -103,9 +104,9 @@ export const FadePresetControl: React.FC<FadePresetControlProps> = React.memo(({
                     ))}
                 </div>
             ) : (
-                <span className="tpe-fade-hardcut">Hard cut (0.00s)</span>
+                <span className="tpe-hint" data-italic="true">Hard cut (0.00s)</span>
             )}
-            <div className="tpe-fade-footer">
+            <div className="tpe-flex-row tpe-hint tpe-fade-footer">
                 {activeHint ? <span>{activeHint}:</span> : <span>Duration:</span>}
                 <strong className="tpe-tabular-nums">{enabled ? `${duration.toFixed(2)}s` : '0.00s'}</strong>
             </div>

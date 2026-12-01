@@ -79,19 +79,19 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
         className="tpe-scene-card tpe-outro-card"
         data-active={isOutroActive}
     >
-        <div className="tpe-flex-row tpe-scene-card-row">
+        <div className="tpe-row-between tpe-scene-card-row">
             <div className="tpe-flex-row tpe-scene-card-head-left">
                 <span className="tpe-scene-card-label">
                     {String(sceneCount + 1).padStart(2, '0')}. OUTRO
                 </span>
-                {isOutroActive && <span className="tpe-outro-playing-pill">PLAYING</span>}
+                {isOutroActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
             </div>
             <div className="tpe-flex-row tpe-scene-card-head-left" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
                 <span className="tpe-tabular-nums tpe-outro-dur">{outroDuration}s</span>
                 <button
                     type="button"
                     aria-label="Remove Outro"
-                    className="tpe-asset-btn tpe-asset-btn-danger tpe-storyboard-remove-btn"
+                    className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn"
                     onClick={onRemoveOutro}
                     title="Remove Outro"
                 >
@@ -106,8 +106,8 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
             {isOutroActive && <div className="tpe-outro-edit-hint">✎ EDITING IN TOP BAR</div>}
         </div>
         {onToggleOutroSheen && (
-            <div className="tpe-flex-row tpe-outro-sheen-tile" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
-                <span className="tpe-outro-sheen-label">✦ OUTRO SHEEN</span>
+            <div className="tpe-row-between tpe-inset-box tpe-outro-sheen-tile" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
+                <span className="tpe-kicker" data-tone="accent">✦ OUTRO SHEEN</span>
                 <div className="tpe-flex-row tpe-outro-sheen-actions">
                     {outroSheen && onToggleOutroSheenDirection && (
                         <button

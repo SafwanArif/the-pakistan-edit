@@ -290,7 +290,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                 </div>
 
                 {/* Export Cluster (Native Top-Layer Popover) */}
-                <div className="tpe-nav-cluster tpe-export-cluster">
+                <div className="tpe-nav-cluster tpe-rel">
                     <button
                         type="button"
                         popoverTarget={exportMenuId}
@@ -303,7 +303,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                         {isExporting ? "EXPORTING..." : "EXPORT"}
                     </button>
 
-                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" className="tpe-asset-tray-expanded tpe-flex-col tpe-export-menu">
+                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
                         <button
                             type="button"
                             role="menuitem"

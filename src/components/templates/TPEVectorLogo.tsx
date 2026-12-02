@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useId, useLayoutEffect, useRef } from "react";
-import { clamp, DEFAULT_STAR_CUES } from "@/types/news";
+import React, { useCallback, useId, useLayoutEffect, useRef } from "react";
+import { DEFAULT_STAR_CUES } from "@/types/news";
 import {
     CIRCLE_PATH_R3, REST_CUE_STATE, WORDMARK_SHEEN_DURATION, WORDMARK_WIPE_DURATION,
-    buildLogoEmblemPath, clamp01, evaluateEmblemCue, evaluateWordmarkWipe,
+    buildLogoEmblemPath, clamp01, easeInOutCubic, evaluateEmblemCue, evaluateWordmarkWipe,
     getCueTotalDuration, getLogoEmblemState, getStarDotTransform, getWordmarkSheenState,
+    resolveLogoMotionParams,
     type LogoMotionConfig, type SheenDirection,
 } from "@/utils/starMorphMath";
 
@@ -22,7 +23,7 @@ interface TPEVectorLogoProps {
     showWordmark?: boolean;
     animateWordmark?: boolean;
     wordmarkStartTime?: number;
-    externalDriveRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
+    externalDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
     motionConfig?: LogoMotionConfig;
     decorative?: boolean;
     exportMask?: LogoExportMask;
@@ -71,13 +72,12 @@ interface SheenDomRefs {
     g2: SVGLinearGradientElement | null;
     sg1: Array<SVGStopElement | null>;
     sg2: Array<SVGStopElement | null>;
-    activeRef: React.MutableRefObject<boolean>;
-    dirRef: React.MutableRefObject<SheenDirection>;
+    activeRef: React.RefObject<boolean>;
     uid: string;
 }
 
 const applySheenDom = (refs: SheenDomRefs, progress: number, direction: SheenDirection = "ltr"): void => {
-    const { t1, t2, g1, g2, sg1, sg2, activeRef, dirRef, uid } = refs;
+    const { t1, t2, g1, g2, sg1, sg2, activeRef, uid } = refs;
     if (!t1 || !t2) return;
     if (progress < 0 || progress >= 1) {
         if (activeRef.current) {
@@ -90,7 +90,6 @@ const applySheenDom = (refs: SheenDomRefs, progress: number, direction: SheenDir
     const rtl = direction === "rtl";
     const x1 = rtl ? "100%" : "0%";
     if (g1 && g1.getAttribute("x1") !== x1) {
-        dirRef.current = direction;
         for (const g of [g1, g2]) {
             if (!g) continue;
             g.setAttribute("x1", x1);
@@ -131,7 +130,6 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
     const settledSheenNonceRef = useRef(motionConfig?.sheenPreviewNonce ?? 0);
     const dotCacheRef = useRef<DotRenderCache>(resetDotCache());
     const sheenActiveRef = useRef(false);
-    const sheenDirRef = useRef<SheenDirection>(motionConfig?.sheenDirection ?? "ltr");
     const rect1Ref = useRef<SVGRectElement>(null);
     const rect2Ref = useRef<SVGRectElement>(null);
     const text1Ref = useRef<SVGTextElement>(null);
@@ -141,6 +139,13 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
     const dotPathRef = useRef<SVGPathElement>(null);
     const sg1StopsRef = useRef<Array<SVGStopElement | null>>([null, null, null]);
     const sg2StopsRef = useRef<Array<SVGStopElement | null>>([null, null, null]);
+
+    const readSheenRefs = useCallback((): SheenDomRefs => ({
+        t1: text1Ref.current, t2: text2Ref.current,
+        g1: grad1Ref.current, g2: grad2Ref.current,
+        sg1: sg1StopsRef.current, sg2: sg2StopsRef.current,
+        activeRef: sheenActiveRef, uid,
+    }), [uid]);
 
     const wordmarkClipOn = animateWordmark && (motionConfig?.enableWordmark !== false);
 
@@ -156,20 +161,13 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         const originMs = performance.now();
         let rafId = 0;
 
-        const getRefs = (): SheenDomRefs => ({
-            t1: text1Ref.current, t2: text2Ref.current,
-            g1: grad1Ref.current, g2: grad2Ref.current,
-            sg1: sg1StopsRef.current, sg2: sg2StopsRef.current,
-            activeRef: sheenActiveRef, dirRef: sheenDirRef, uid,
-        });
-
         const restoreSheen = () => {
             isSheenPreviewingRef.current = false;
             const cur = propsRef.current;
             const st = !cur.animateWordmark
                 ? getWordmarkSheenState(cur.wordmarkStartTime, cur.motionConfig?.sheenCues, cur.motionConfig?.sheenDirection)
                 : { progress: -1, direction: cur.motionConfig?.sheenDirection ?? "ltr" };
-            applySheenDom(getRefs(), st.progress, st.direction);
+            applySheenDom(readSheenRefs(), st.progress, st.direction);
         };
 
         const previewDir = propsRef.current.motionConfig?.sheenDirection ?? "ltr";
@@ -180,14 +178,13 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
                 restoreSheen();
                 return;
             }
-            const u = local / WORDMARK_SHEEN_DURATION;
-            applySheenDom(getRefs(), u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2, previewDir);
+            applySheenDom(readSheenRefs(), easeInOutCubic(local / WORDMARK_SHEEN_DURATION), previewDir);
             rafId = requestAnimationFrame(tickSheen);
         };
 
         rafId = requestAnimationFrame(tickSheen);
         return () => { cancelAnimationFrame(rafId); restoreSheen(); };
-    }, [motionConfig?.sheenPreviewNonce, showWordmark, uid]);
+    }, [motionConfig?.sheenPreviewNonce, showWordmark, readSheenRefs]);
 
     useLayoutEffect(() => {
         const previewNonce = motionConfig?.previewNonce ?? 0;
@@ -199,13 +196,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         if (!previewNonce || previewNonce === settledPreviewNonceRef.current || !dotEl) return;
 
         isPreviewingRef.current = true;
-        const cfg = propsRef.current.motionConfig;
-        const morphDur = clamp(cfg?.morphDuration ?? 0.45, 0.15, 2.0);
-        const holdDur = clamp(cfg?.holdDuration ?? 0.5, 0, 5.0);
-        const starScale = safeStarScale(cfg);
-        const spinMode = cfg?.spinMode ?? 'ccw';
-        const sequence = cfg?.sequence ?? 'star-crescent';
-        const holdFeel = cfg?.holdFeel ?? 'drift';
+        const { morphDur, holdDur, starScale, spinMode, sequence, holdFeel } = resolveLogoMotionParams(propsRef.current.motionConfig);
         const total = getCueTotalDuration(morphDur, holdDur, sequence);
         const originMs = performance.now();
         let rafId = 0;
@@ -259,11 +250,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
                     const st = forceRest
                         ? { progress: -1, direction: cfg?.sheenDirection ?? ("ltr" as const) }
                         : getWordmarkSheenState(safeElapsed, cfg?.sheenCues, cfg?.sheenDirection);
-                    applySheenDom(
-                        { t1: text1Ref.current, t2: text2Ref.current, g1: grad1Ref.current, g2: grad2Ref.current, sg1: sg1StopsRef.current, sg2: sg2StopsRef.current, activeRef: sheenActiveRef, dirRef: sheenDirRef, uid },
-                        st.progress,
-                        st.direction
-                    );
+                    applySheenDom(readSheenRefs(), st.progress, st.direction);
                 }
             }
             if (dotEl && !isPreviewingRef.current) {
@@ -290,9 +277,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         const originMs = performance.now();
         const baseOffset = Number.isFinite(propsRef.current.wordmarkStartTime) ? Math.max(0, propsRef.current.wordmarkStartTime) : 0;
         const cfg = propsRef.current.motionConfig;
-        const morphDur = clamp(cfg?.morphDuration ?? 0.45, 0.15, 2.0);
-        const holdDur = clamp(cfg?.holdDuration ?? 0.5, 0, 5.0);
-        const sequence = cfg?.sequence ?? 'star-crescent';
+        const { morphDur, holdDur, sequence } = resolveLogoMotionParams(cfg);
         const cues = cfg?.enableLogo === false ? [] : (cfg?.starCues ?? DEFAULT_STAR_CUES);
         const sheenCues = showWordmark ? (cfg?.sheenCues ?? []) : [];
         const wordmarkActive = showWordmark && cfg?.enableWordmark !== false;
@@ -320,7 +305,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         };
         rafId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(rafId);
-    }, [animateWordmark, showWordmark, wordmarkClipOn, externalDriveRef, uid]);
+    }, [animateWordmark, showWordmark, wordmarkClipOn, externalDriveRef, readSheenRefs]);
 
     useLayoutEffect(() => {
         if (animateWordmark) return;
@@ -329,16 +314,12 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         }
         if (showWordmark && !isSheenPreviewingRef.current) {
             const st = getWordmarkSheenState(propsRef.current.wordmarkStartTime, propsRef.current.motionConfig?.sheenCues, propsRef.current.motionConfig?.sheenDirection);
-            applySheenDom(
-                { t1: text1Ref.current, t2: text2Ref.current, g1: grad1Ref.current, g2: grad2Ref.current, sg1: sg1StopsRef.current, sg2: sg2StopsRef.current, activeRef: sheenActiveRef, dirRef: sheenDirRef, uid },
-                st.progress,
-                st.direction
-            );
+            applySheenDom(readSheenRefs(), st.progress, st.direction);
         }
     }, [
         animateWordmark, showWordmark, wordmarkStartTime, motionConfig?.enableLogo, motionConfig?.starCues, motionConfig?.sheenCues, motionConfig?.sheenDirection,
         motionConfig?.morphDuration, motionConfig?.holdDuration, motionConfig?.starScale,
-        motionConfig?.spinMode, motionConfig?.sequence, motionConfig?.holdFeel, uid,
+        motionConfig?.spinMode, motionConfig?.sequence, motionConfig?.holdFeel, readSheenRefs,
     ]);
 
     const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;

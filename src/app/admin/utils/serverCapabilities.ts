@@ -7,10 +7,7 @@ let serverIngestPromise: Promise<boolean> | null = null;
  */
 export const canUseServerIngest = (): Promise<boolean> => {
     if (serverIngestPromise) return serverIngestPromise;
-    const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(4000)
-        : undefined;
-    serverIngestPromise = fetch("/api/health", { cache: "no-store", signal })
+    serverIngestPromise = fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(4000) })
         .then(async (res) => {
             if (!res.ok) { serverIngestPromise = null; return true; }
             const data = (await res.json()) as { capabilities?: { localIngest?: boolean } };

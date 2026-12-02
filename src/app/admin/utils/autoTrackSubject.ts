@@ -56,20 +56,25 @@ const setCachedFaceScan = (key: string, detected: boolean) => {
 export const getCachedFaceScan = (videoUrl: string, hookStartSec: number): boolean | undefined =>
     videoUrl ? FACE_SCAN_CACHE.get(getFaceScanCacheKey(videoUrl, hookStartSec)) : undefined;
 
-const seekVideoFrame = (video: HTMLVideoElement, timeSec: number, signal?: AbortSignal): Promise<void> =>
-    new Promise((resolve) => {
-        if (signal?.aborted || Math.abs(video.currentTime - timeSec) < 0.001) { resolve(); return; }
-        const ac = new AbortController();
-        const finish = () => {
-            clearTimeout(timer);
-            ac.abort();
-            resolve();
-        };
-        const timer = setTimeout(finish, 1200);
-        video.addEventListener("seeked", finish, { once: true, signal: ac.signal });
-        signal?.addEventListener("abort", finish, { once: true, signal: ac.signal });
-        video.currentTime = timeSec;
-    });
+const waitForVideoEvent = (
+    video: HTMLVideoElement,
+    eventName: "seeked" | "loadeddata",
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    rejectOnFailure: boolean
+): Promise<void> => new Promise((resolve, reject) => {
+    const ac = new AbortController();
+    const done = (err?: Error) => {
+        clearTimeout(timer);
+        ac.abort();
+        if (err && rejectOnFailure) reject(err);
+        else resolve();
+    };
+    const timer = setTimeout(() => done(new Error(`Video ${eventName} timed out`)), timeoutMs);
+    video.addEventListener(eventName, () => done(), { once: true, signal: ac.signal });
+    if (rejectOnFailure) video.addEventListener("error", () => done(new Error("Video load failed")), { once: true, signal: ac.signal });
+    signal?.addEventListener("abort", () => done(new DOMException("Scan aborted", "AbortError")), { once: true, signal: ac.signal });
+});
 
 /** Samples the first 0.5s of the Hook window to detect whether a human face or foreground subject appears. */
 export const detectFaceInHookWindow = async (
@@ -92,21 +97,7 @@ export const detectFaceInHookWindow = async (
     video.src = videoUrl;
 
     try {
-        await new Promise<void>((resolve, reject) => {
-            if (signal?.aborted) { reject(new DOMException("Scan aborted", "AbortError")); return; }
-            if (video.readyState >= 2) { resolve(); return; }
-            const ac = new AbortController();
-            const settle = (err?: Error) => {
-                clearTimeout(timer);
-                ac.abort();
-                if (err) reject(err);
-                else resolve();
-            };
-            const timer = setTimeout(() => settle(new Error("Video load timed out")), 6000);
-            video.addEventListener("loadeddata", () => settle(), { once: true, signal: ac.signal });
-            video.addEventListener("error", () => settle(new Error("Video load failed")), { once: true, signal: ac.signal });
-            signal?.addEventListener("abort", () => settle(new DOMException("Scan aborted", "AbortError")), { once: true, signal: ac.signal });
-        });
+        if (video.readyState < 2) await waitForVideoEvent(video, "loadeddata", 6000, signal, true);
 
         if (signal?.aborted || !video.videoWidth || !video.videoHeight) return false;
         const w = 160;
@@ -128,7 +119,11 @@ export const detectFaceInHookWindow = async (
         for (const offset of [0.05, 0.45]) {
             if (signal?.aborted) return false;
             const t = clamp(safeStart + offset, 0, Math.max(0, vDur - 0.05));
-            await seekVideoFrame(video, t, signal);
+            if (Math.abs(video.currentTime - t) >= 0.001) {
+                const wait = waitForVideoEvent(video, "seeked", 1200, signal, false);
+                video.currentTime = t;
+                await wait;
+            }
             if (signal?.aborted) return false;
             ctx.drawImage(video, 0, 0, w, h);
             if (detector) {

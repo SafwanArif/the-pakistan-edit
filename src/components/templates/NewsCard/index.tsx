@@ -3,7 +3,7 @@
 import React from "react";
 import { clamp, type Draft } from "@/types/news";
 import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
-import { useNewsCardState } from "@/app/admin/hooks/useNewsCardState";
+import { getEffectiveSlideAsset } from "@/app/admin/utils/dataAccessors";
 import { AssetLayer } from "./AssetLayer";
 import { HighlightedText } from "./HighlightedText";
 import { TPEVectorLogo } from "../TPEVectorLogo";
@@ -32,7 +32,15 @@ const renderMeta = (prefix: string, text: string) => (
 export const NewsCard: React.FC<NewsCardProps> = React.memo(({ draft, step = 1, platform = 'instagram' }) => {
     const totalSteps = 2 + (Array.isArray(draft.extraSlides) ? draft.extraSlides.length : 0);
     const safeStep = Number.isFinite(step) ? clamp(Math.trunc(step), 1, totalSteps) : 1;
-    const { heading, content, sourcePrefix, sourceText, photoPrefix, photoText, asset, type } = useNewsCardState(draft, safeStep);
+    const asset = getEffectiveSlideAsset(safeStep, draft);
+    const type = safeStep === 1 ? "bulletin" : "narrative";
+    const extra = safeStep >= 3 ? draft.extraSlides?.[safeStep - 3] : undefined;
+    const heading = safeStep === 1 ? draft.headline : (safeStep === 2 ? "" : (extra?.heading || draft.category));
+    const content = safeStep === 2 ? (draft.summary || "") : (extra?.content || "");
+    const sourcePrefix = safeStep === 2 ? (draft.sourcePrefix || "SOURCE:") : (extra?.sourcePrefix || "SOURCE:");
+    const sourceText = safeStep === 2 ? (draft.sourceName || "") : (extra?.sourceName || "");
+    const photoPrefix = asset.creditPrefix || "PHOTO:";
+    const photoText = asset.imageCredit || "";
     const dimensions = OMNI_CONFIG[platform] ?? OMNI_CONFIG.instagram;
 
     const progressBars = (

@@ -4,7 +4,11 @@ import fs from "fs";
 import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFileWebStream, createNdjsonResponse, parseFfmpegProgressPercent, probeMediaFile, SAFE_MEDIA_ID_RE, spawnExec } from "@/lib/server/videoMedia";
+import {
+    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
+    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError,
+    probeMediaFile, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec,
+} from "@/lib/server/videoMedia";
 import type { SourceFrameIndex, SourceMediaInfo } from "@/types/news";
 
 export const runtime = "nodejs";
@@ -124,35 +128,23 @@ const runLosslessVideoIngest = async (
         : "RE-ENCODING AUDIO TO 48KHZ AAC & MOVING MOOV ATOM";
     onStage?.(`${baseLabel}... 0%`);
 
-    let lastPct = -1;
-    let latestSpeed = "";
     const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
     const inlineAudioSidecar = mediaInfo.hasAudio && copyAudio;
     await spawnExec("ffmpeg", [
         "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
         ...(stripEditList && !copyAudio ? ["-ignore_editlist", "1"] : []),
-        "-i", inputPath, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-c:v", "copy",
+        "-i", inputPath, "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn", "-c:v", "copy",
         ...(copyAudio ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]),
         "-movflags", "+faststart", outputPath,
         ...(inlineAudioSidecar ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", sidecarPath] : []),
     ], {
         signal,
         timeoutMs: 180_000,
-        onStdoutLine: onStage ? (line) => {
-            const trimmed = line.trim();
-            if (trimmed.startsWith("speed=")) {
-                const sp = trimmed.slice(6).trim();
-                if (sp && sp !== "N/A") latestSpeed = sp;
-            } else if (trimmed === "progress=end") {
-                onStage("FINALIZING MOOV ATOM (+FASTSTART)... 99%");
-            } else {
-                const pct = parseFfmpegProgressPercent(trimmed, durationSec, 99);
-                if (pct !== null && pct !== lastPct) {
-                    lastPct = pct;
-                    onStage(`${baseLabel}... ${pct}%${latestSpeed ? ` (${latestSpeed})` : ""}`);
-                }
-            }
-        } : undefined,
+        onStdoutLine: onStage ? createFfmpegProgressListener(durationSec, {
+            maxPct: 99,
+            onEnd: () => onStage("FINALIZING MOOV ATOM (+FASTSTART)... 99%"),
+            onUpdate: ({ pct, speed }) => onStage(`${baseLabel}... ${pct}%${speed ? ` (${speed})` : ""}`),
+        }) : undefined,
     });
 
     onStage?.(inlineAudioSidecar ? "INDEXING SOURCE FRAMES..." : "INDEXING SOURCE FRAMES & AUDIO RAIL...");
@@ -181,11 +173,11 @@ const pruneCacheDir = async (keepFilename: string): Promise<void> => {
 
         await Promise.all(entries.map(async (entry) => {
             if (!entry.isFile() || keepNames.has(entry.name)) return;
+            if (entry.name.endsWith(FRAME_LOG_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: FRAME_LOG_SUFFIX }); return; }
+            if (entry.name.endsWith(AUDIO_SIDECAR_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: AUDIO_SIDECAR_SUFFIX }); return; }
             const fullPath = path.join(CACHE_DIR, entry.name);
             const stat = await fs.promises.stat(fullPath).catch(() => null);
             if (!stat) return;
-            if (entry.name.endsWith(FRAME_LOG_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: FRAME_LOG_SUFFIX }); return; }
-            if (entry.name.endsWith(AUDIO_SIDECAR_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: AUDIO_SIDECAR_SUFFIX }); return; }
             if (!SAFE_MEDIA_ID_RE.test(entry.name)) { if (now - stat.mtimeMs > STALE_TEMP_AGE_MS) staleTemps.push(fullPath); return; }
             mediaFiles.push({ name: entry.name, mtimeMs: stat.mtimeMs });
         }));
@@ -229,9 +221,8 @@ const resolveMediaFile = async (request: Request): Promise<{ filePath: string; t
     if (!SAFE_MEDIA_ID_RE.test(id)) return NextResponse.json({ error: "Invalid video id" }, { status: 400 });
     const basePath = path.join(CACHE_DIR, path.basename(id));
     if (url.searchParams.get("track") === "audio") {
-        const sidecarPath = `${basePath}${AUDIO_SIDECAR_SUFFIX}`;
-        const sidecarStat = await fs.promises.stat(sidecarPath).catch(() => null);
-        if (sidecarStat?.isFile() && sidecarStat.size > 0) return { filePath: sidecarPath, totalSize: sidecarStat.size, contentType: "audio/mp4" };
+        const sidecar = await resolveAudioSidecar(basePath);
+        if (sidecar) return { filePath: sidecar.path, totalSize: sidecar.size, contentType: "audio/mp4" };
     }
     const stat = await fs.promises.stat(basePath).catch(() => null);
     return stat?.isFile() ? { filePath: basePath, totalSize: stat.size, contentType: "video/mp4" } : NextResponse.json({ error: "Video not found" }, { status: 404 });
@@ -250,8 +241,8 @@ const finalizeIngestedMedia = async (
 
 /** Stores uploaded video with lossless `-c:v copy` + smart AAC sync for HTTP 206 streaming. */
 export async function POST(request: Request) {
-    if (process.env.VERCEL === "1") return NextResponse.json({ error: "Server video ingest is unavailable on serverless deployments." }, { status: 501 });
-    if (request.signal.aborted) return new Response(null, { status: 499 });
+    const blocked = guardLocalMediaRoute(request, "Server video ingest is unavailable on serverless deployments.");
+    if (blocked) return blocked;
 
     const contentLength = Number(request.headers.get("content-length") || 0);
     if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES + 1024 * 1024) {
@@ -309,10 +300,7 @@ export async function POST(request: Request) {
         return NextResponse.json(await finalizeIngestedMedia(rawPath, outPath, mediaName, file.size, stripEditList, undefined, request.signal));
     } catch (error) {
         if (mediaName) await unlinkMediaWithSidecars(mediaName);
-        if (request.signal.aborted) return new Response(null, { status: 499 });
-        const message = error instanceof Error ? error.message : "Video ingest failed";
-        console.error("VIDEO_INGEST_ERROR:", message);
-        return NextResponse.json({ error: message }, { status: 500 });
+        return handleRouteError(request, error, "VIDEO_INGEST_ERROR", "Video ingest failed");
     } finally {
         if (rawPath) await fs.promises.unlink(rawPath).catch(() => {});
     }

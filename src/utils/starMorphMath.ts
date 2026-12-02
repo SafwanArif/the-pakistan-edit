@@ -76,8 +76,18 @@ interface EmblemCueState {
 }
 
 export const easeOutQuart = (t: number): number => { const u = 1 - t; return 1 - u * u * u * u; };
-const easeInOutCubic = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+export const easeInOutCubic = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 export const clamp01 = (v: number): number => clamp(v, 0, 1);
+
+/** Normalizes logo emblem motion parameters once for live SVG preview and FFmpeg sprite export. */
+export const resolveLogoMotionParams = (cfg?: LogoMotionConfig) => ({
+    morphDur: clamp(finiteOr(cfg?.morphDuration, 0.45), 0.15, 2.0),
+    holdDur: clamp(finiteOr(cfg?.holdDuration, 0.5), 0, 5.0),
+    starScale: clamp(finiteOr(cfg?.starScale, 100), 50, 200),
+    spinMode: cfg?.spinMode ?? "ccw" as StarSpinMode,
+    sequence: cfg?.sequence ?? "star-crescent" as StarSequenceMode,
+    holdFeel: cfg?.holdFeel ?? "drift" as StarHoldFeel,
+});
 
 export const CIRCLE_PATH_R3 = "M 0 -3 A 3 3 0 1 1 0 3 A 3 3 0 1 1 0 -3 Z";
 const DOT_BASE_X = 32;
@@ -173,12 +183,17 @@ export const buildLogoEmblemPath = (shapeA: EmblemShape, shapeB: EmblemShape, mi
     return `${d} Z`;
 };
 
+/** Computes the vertical lift (in SVG units) keeping the expanding emblem's bottom anchored on y=42. */
+export const getStarDotLiftY = (expandFactor: number, scalePct = 100): number => {
+    const m = clamp01(finiteOr(expandFactor, 0));
+    const scaleMul = clamp(finiteOr(scalePct, 100), 50, 200) / 100;
+    return Math.max(0, (STAR_OUTER_RADIUS * scaleMul - DOT_RADIUS) * m);
+};
+
 /** Returns SVG transform lifting the expanding emblem so its lowest point stays anchored on y=42. */
 export const getStarDotTransform = (expandFactor: number, angleDeg: number, scalePct = 100): string => {
-    const m = clamp01(finiteOr(expandFactor, 0));
     const safeAngle = finiteOr(angleDeg, 0);
-    const scaleMul = clamp(finiteOr(scalePct, 100), 50, 200) / 100;
-    const liftY = Math.max(0, (STAR_OUTER_RADIUS * scaleMul - DOT_RADIUS) * m);
+    const liftY = getStarDotLiftY(expandFactor, scalePct);
     const base = liftY > 0.001 ? `translate(${DOT_BASE_X} ${(DOT_BASE_Y - liftY).toFixed(3)})` : `translate(${DOT_BASE_X} ${DOT_BASE_Y})`;
     return Math.abs(safeAngle) > 0.01 ? `${base} rotate(${safeAngle.toFixed(2)})` : base;
 };
@@ -256,11 +271,7 @@ export const getLogoEmblemState = (elapsed: number, cfg?: LogoMotionConfig): Emb
     if (!Number.isFinite(elapsed) || cfg?.enableLogo === false) return REST_CUE_STATE;
     const cues = cfg?.starCues ?? DEFAULT_STAR_CUES;
     if (!cues.length) return REST_CUE_STATE;
-    const morphDur = clamp(finiteOr(cfg?.morphDuration, 0.45), 0.15, 2.0);
-    const holdDur = clamp(finiteOr(cfg?.holdDuration, 0.5), 0, 5.0);
-    const spinMode = cfg?.spinMode ?? "ccw";
-    const sequence = cfg?.sequence ?? "star-crescent";
-    const holdFeel = cfg?.holdFeel ?? "drift";
+    const { morphDur, holdDur, spinMode, sequence, holdFeel } = resolveLogoMotionParams(cfg);
     const total = getCueTotalDuration(morphDur, holdDur, sequence);
 
     for (let i = 0; i < cues.length; i++) {

@@ -1,6 +1,6 @@
-import { clamp, getDefaultVideoFraming, interpolateKeyframe, resolveAudioBoundaryModes, resolveSceneFade, type TimelineScene, type VideoDraft } from "@/types/news";
+import { clamp, resolveAudioBoundaryModes, resolveSceneFade, type TimelineScene, type VideoDraft } from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
-import { buildAudioFadeFilters, buildSceneFramingPlan } from "./ffmpegFilters";
+import { buildAudioFadeFilters, buildSceneFramingPlan, foldPiecewiseTimeExpr } from "./ffmpegFilters";
 import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
 interface SceneFilterContext {
@@ -28,10 +28,28 @@ interface SceneFilterContext {
 }
 
 export const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
-const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/90000";
+export const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/90000";
 const HDR_TONEMAP = ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
 
 const snapEven = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+
+const resolve45ContainGeometry = (srcW: number, srcH: number, canvasW: number, canvasH: number) => {
+    const w = Number.isFinite(srcW) && srcW > 0 ? srcW : canvasW;
+    const h = Number.isFinite(srcH) && srcH > 0 ? srcH : canvasH;
+    const hContain = Math.min(canvasH, Math.round(canvasW / (w / h)));
+    return { hContain, scaleFill: Math.max(1.0, canvasH / Math.max(1, hContain)) };
+};
+
+const buildScaledCropExpr = (
+    W: number, H: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, kenBurnsExpr: string
+): string => {
+    const scalePart = zoomExpr
+        ? `scale=w='ceil(${W}*${zoomExpr}/2)*2':h='ceil(${H}*${zoomExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
+        : staticZFactor > 1.005
+            ? `scale=${snapEven(W * staticZFactor)}:${snapEven(H * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
+            : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos`;
+    return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'${kenBurnsExpr}`;
+};
 
 const buildAmbientSpillFilter = (
     W: number, inputPad: string, outputPad: string, cropH: number, cropY: number, blurW: number, spillH: number, preScale = ""
@@ -49,44 +67,78 @@ const buildSpriteCropFilter = (inputIdx: number, meta: SpriteTrackMeta, idxExpr:
     return `[${inputIdx}:v]format=rgba,${cropExpr}[${outLabel}]`;
 };
 
-const buildEmblemIndexExpr = (meta: EmblemSpriteMeta): string => {
-    const maxActive = Math.max(1, meta.frameCount - 1);
-    let expr = "0";
-    for (let i = meta.cues.length - 1; i >= 0; i--) {
-        const start = Math.max(0, meta.cues[i]!);
-        const end = start + meta.cueDuration;
-        const frameIdx = `min(${maxActive},max(1,floor((t-${start.toFixed(3)})*${meta.fps})+1))`;
-        expr = `if(between(t,${start.toFixed(3)},${end.toFixed(3)}),${frameIdx},${expr})`;
+const wrapCueWindowExpr = (
+    baseExpr: string,
+    cues: readonly number[] | undefined,
+    duration: number,
+    buildFrameExpr: (startStr: string) => string
+): string => {
+    if (!cues?.length) return baseExpr;
+    let expr = baseExpr;
+    for (let i = cues.length - 1; i >= 0; i--) {
+        const start = Math.max(0, cues[i]!);
+        const startStr = start.toFixed(3);
+        expr = `if(between(t,${startStr},${(start + duration).toFixed(3)}),${buildFrameExpr(startStr)},${expr})`;
     }
     return expr;
+};
+
+const buildEmblemIndexExpr = (meta: EmblemSpriteMeta): string => {
+    const maxActive = Math.max(1, meta.frameCount - 1);
+    return wrapCueWindowExpr("0", meta.cues, meta.cueDuration, (s) => `min(${maxActive},max(1,floor((t-${s})*${meta.fps})+1))`);
 };
 
 const buildWordmarkIndexExpr = (meta: WordmarkSpriteMeta): string => {
-    let expr = String(meta.restIndex);
-    const applySheenTrack = (cues: readonly number[] | undefined, startIdx: number | undefined) => {
-        if (meta.sheenFrames <= 0 || !cues?.length || startIdx === undefined) return;
-        const sheenMax = startIdx + meta.sheenFrames - 1;
-        for (let i = cues.length - 1; i >= 0; i--) {
-            const start = Math.max(0, cues[i]!);
-            const end = start + meta.sheenDuration;
-            const sIdx = `min(${sheenMax},max(${startIdx},${startIdx}+floor((t-${start.toFixed(3)})*${meta.fps})))`;
-            expr = `if(between(t,${start.toFixed(3)},${end.toFixed(3)}),${sIdx},${expr})`;
-        }
+    const applySheen = (base: string, cues: readonly number[] | undefined, startIdx: number | undefined): string => {
+        if (meta.sheenFrames <= 0 || startIdx === undefined) return base;
+        const maxIdx = startIdx + meta.sheenFrames - 1;
+        return wrapCueWindowExpr(base, cues, meta.sheenDuration, (s) => `min(${maxIdx},max(${startIdx},${startIdx}+floor((t-${s})*${meta.fps})))`);
     };
-    applySheenTrack(meta.rtlSheenCues, meta.rtlSheenStartIndex);
-    applySheenTrack(meta.sheenCues, meta.sheenStartIndex);
+    let expr = applySheen(applySheen(String(meta.restIndex), meta.rtlSheenCues, meta.rtlSheenStartIndex), meta.sheenCues, meta.sheenStartIndex);
     if (meta.enableWipe && meta.wipeFrames > 0) {
         const wipeDur = (meta.wipeFrames / meta.fps).toFixed(3);
-        const wipeMax = meta.wipeFrames - 1;
-        const wIdx = `min(${wipeMax},max(0,floor(t*${meta.fps})))`;
-        expr = `if(lt(t,${wipeDur}),${wIdx},${expr})`;
+        expr = `if(lt(t,${wipeDur}),min(${meta.wipeFrames - 1},max(0,floor(t*${meta.fps}))),${expr})`;
     }
     return expr;
 };
 
-export interface GlobalMotionOverlayInputs {
+interface LogoSpritePair {
     emblem?: { inputIdx: number; meta: EmblemSpriteMeta };
     wordmark?: { inputIdx: number; meta: WordmarkSpriteMeta };
+}
+
+const appendLogoSprites = (
+    inputLabel: string,
+    sprites: LogoSpritePair,
+    prefix: string,
+    enableArg: string,
+    filters: string[]
+): string => {
+    let cur = inputLabel;
+    if (sprites.emblem) {
+        const { inputIdx, meta } = sprites.emblem;
+        const ovLabel = `ov_${prefix}_emb`;
+        const outLabel = `v_${prefix}_emb`;
+        filters.push(
+            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), ovLabel),
+            `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[${outLabel}]`,
+        );
+        cur = outLabel;
+    }
+    if (sprites.wordmark) {
+        const { inputIdx, meta } = sprites.wordmark;
+        const ovLabel = `ov_${prefix}_wm`;
+        const outLabel = `v_${prefix}_wm`;
+        filters.push(
+            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), ovLabel),
+            `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[${outLabel}]`,
+        );
+        cur = outLabel;
+    }
+    return cur;
+};
+
+export interface GlobalMotionOverlayInputs extends LogoSpritePair {
     slashes?: { inputIdx: number; meta: SlashMotionMeta };
     mainDuration: number;
     hasOutro: boolean;
@@ -101,26 +153,8 @@ export const buildGlobalMotionFilters = (
     motion: GlobalMotionOverlayInputs
 ): { filters: string[]; outputLabel: string } => {
     const filters: string[] = [];
-    let cur = inputLabel;
     const enableArg = motion.hasOutro ? `:eof_action=pass:enable='lt(t,${motion.mainDuration.toFixed(3)})'` : "";
-
-    if (motion.emblem) {
-        const { inputIdx, meta } = motion.emblem;
-        filters.push(
-            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), "ov_emblem"),
-            `[${cur}][ov_emblem]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[v_mot_emb]`,
-        );
-        cur = "v_mot_emb";
-    }
-
-    if (motion.wordmark) {
-        const { inputIdx, meta } = motion.wordmark;
-        filters.push(
-            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), "ov_wordmark"),
-            `[${cur}][ov_wordmark]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[v_mot_wm]`,
-        );
-        cur = "v_mot_wm";
-    }
+    let cur = appendLogoSprites(inputLabel, motion, "mot", enableArg, filters);
 
     if (motion.slashes) {
         const { inputIdx, meta } = motion.slashes;
@@ -144,30 +178,10 @@ export const buildGlobalMotionFilters = (
 /** Composites animated Outro logo & wordmark sprites onto the Outro video stream before its fade-in. */
 export const buildOutroMotionFilters = (
     inputLabel: string,
-    motion: {
-        emblem?: { inputIdx: number; meta: EmblemSpriteMeta };
-        wordmark?: { inputIdx: number; meta: WordmarkSpriteMeta };
-    }
+    motion: LogoSpritePair
 ): { filters: string[]; outputLabel: string } => {
     const filters: string[] = [];
-    let cur = inputLabel;
-    if (motion.emblem) {
-        const { inputIdx, meta } = motion.emblem;
-        filters.push(
-            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), "ov_outro_emb"),
-            `[${cur}][ov_outro_emb]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight[v_outro_emb]`,
-        );
-        cur = "v_outro_emb";
-    }
-    if (motion.wordmark) {
-        const { inputIdx, meta } = motion.wordmark;
-        filters.push(
-            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), "ov_outro_wm"),
-            `[${cur}][ov_outro_wm]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight[v_outro_wm]`,
-        );
-        cur = "v_outro_wm";
-    }
-    return { filters, outputLabel: cur };
+    return { filters, outputLabel: appendLogoSprites(inputLabel, motion, "outro", "", filters) };
 };
 
 const shiftFfmpegTimeExpr = (expr: string, offsetSec: number): string =>
@@ -185,13 +199,8 @@ export const build45ProgressBarYExpr = (
     const barMaxY = Math.max(0, canvasH - PROGRESS_BAR_HEIGHT_PX);
     if (!sceneGeoms.length || mainDuration <= 0) return String(barMaxY);
 
-    const resolveContainH = (srcW: number, srcH: number): number => {
-        const w = Number.isFinite(srcW) && srcW > 0 ? srcW : canvasW;
-        const h = Number.isFinite(srcH) && srcH > 0 ? srcH : canvasH;
-        return Math.min(canvasH, Math.round(canvasW / (w / h)));
-    };
-    const formatSpanY = (start: number, dur: number, hContain: number, shiftToGlobal: boolean): string => {
-        const scaleFill = Math.max(1.0, canvasH / Math.max(1, hContain));
+    const formatSpanY = (start: number, dur: number, srcW: number, srcH: number, shiftToGlobal: boolean): string => {
+        const { hContain, scaleFill } = resolve45ContainGeometry(srcW, srcH, canvasW, canvasH);
         const plan = buildSceneFramingPlan(draft, start, dur, { is45: true, canvasH, hContain, scaleFill });
         const boxH = plan.boxHInfo!;
         const topY = plan.topYInfo!;
@@ -202,25 +211,22 @@ export const build45ProgressBarYExpr = (
         return shiftToGlobal ? shiftFfmpegTimeExpr(raw, start) : raw;
     };
 
-    const firstHContain = resolveContainH(sceneGeoms[0]!.srcWidth, sceneGeoms[0]!.srcHeight);
-    const uniformAspect = sceneGeoms.every((g) => resolveContainH(g.srcWidth, g.srcHeight) === firstHContain);
+    const firstHContain = resolve45ContainGeometry(sceneGeoms[0]!.srcWidth, sceneGeoms[0]!.srcHeight, canvasW, canvasH).hContain;
+    const uniformAspect = sceneGeoms.every((g) => resolve45ContainGeometry(g.srcWidth, g.srcHeight, canvasW, canvasH).hContain === firstHContain);
 
     let mainExpr: string;
     if (uniformAspect) {
-        mainExpr = formatSpanY(0, mainDuration, firstHContain, false);
+        mainExpr = formatSpanY(0, mainDuration, sceneGeoms[0]!.srcWidth, sceneGeoms[0]!.srcHeight, false);
     } else {
         const segs: { end: number; expr: string }[] = [];
         for (const g of sceneGeoms) {
-            const expr = formatSpanY(g.start, g.dur, resolveContainH(g.srcWidth, g.srcHeight), true);
+            const expr = formatSpanY(g.start, g.dur, g.srcWidth, g.srcHeight, true);
             const end = g.start + g.dur;
             const prev = segs[segs.length - 1];
             if (prev && prev.expr === expr) prev.end = end;
             else segs.push({ end, expr });
         }
-        mainExpr = segs[segs.length - 1]!.expr;
-        for (let idx = segs.length - 2; idx >= 0; idx--) {
-            mainExpr = `if(lt(t,${segs[idx]!.end.toFixed(4)}),${segs[idx]!.expr},${mainExpr})`;
-        }
+        mainExpr = foldPiecewiseTimeExpr(segs.slice(0, -1), segs[segs.length - 1]!.expr);
     }
 
     if (hasOutro && mainExpr !== String(barMaxY)) {
@@ -263,15 +269,14 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps}`;
 
     const filters: string[] = [];
-    const hContain = is45 ? Math.min(H, Math.round(W / (safeSrcW / safeSrcH))) : H;
-    const scaleFill = is45 ? Math.max(1.0, H / Math.max(1, hContain)) : 1;
+    const { hContain, scaleFill } = is45 ? resolve45ContainGeometry(safeSrcW, safeSrcH, W, H) : { hContain: H, scaleFill: 1 };
     const framingPlan = buildSceneFramingPlan(
         draft,
         start,
         dur,
         is45 ? { is45: true, canvasH: H, hContain, scaleFill } : undefined
     );
-    const { posXExpr, zoomExpr } = framingPlan;
+    const { posXExpr, zoomExpr, staticZoomFactor } = framingPlan;
     const vLabel = `v_base_${i}`;
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:v]`;
     const mediaPrep = isImage
@@ -329,14 +334,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
             }
         } else {
             const boxH = Math.min(H, snapEven(boxHInfo.minH));
-            const staticFraming = interpolateKeyframe(draft.keyframes, start + dur * 0.5, getDefaultVideoFraming(draft, draft.aspectRatio));
-            const staticZFactor = Math.max(1.0, (Number.isFinite(staticFraming.zoom) ? staticFraming.zoom : 0) / 100);
-            const scalePart = zoomExpr
-                ? `scale=w='ceil(${W}*${zoomExpr}/2)*2':h='ceil(${boxH}*${zoomExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
-                : staticZFactor > 1.005
-                    ? `scale=${snapEven(W * staticZFactor)}:${snapEven(boxH * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
-                    : `scale=${W}:${boxH}:force_original_aspect_ratio=increase:flags=lanczos`;
-            const fgBox = `${scalePart},crop=${W}:${boxH}:x='(iw-${W})*${posXExpr}':y='(ih-${boxH})/2'${kenBurns(boxH)}`;
+            const fgBox = buildScaledCropExpr(W, boxH, zoomExpr, staticZoomFactor, posXExpr, kenBurns(boxH));
 
             if (boxH < H - 2) {
                 const fgOverlayY = topYInfo.isConstant ? String(staticTopY) : `'${topYInfo.expr}'`;
@@ -368,17 +366,11 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                 filters.push(`${vInputPad}${mediaPrep},${fgBox}[${vLabel}]`);
             }
         }
-    } else if (zoomExpr) {
-        filters.push(`${vInputPad}${mediaPrep},scale=w='ceil(${W}*${zoomExpr}/2)*2':h='ceil(${H}*${zoomExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'${kenBurns(H)}[${vLabel}]`);
-    } else {
-        const framing = interpolateKeyframe(draft.keyframes, start + dur * 0.5, getDefaultVideoFraming(draft, draft.aspectRatio));
-        const zFactor = Math.max(1.0, (Number.isFinite(framing.zoom) ? framing.zoom : 100) / 100);
+    } else if (!zoomExpr && !isImage && safeSrcW === W && safeSrcH === H && staticZoomFactor <= 1.005) {
         // Fast-path: native-resolution video at 100% zoom skips no-op Lanczos scale+crop (20-35% faster + zero resample loss)
-        if (!isImage && safeSrcW === W && safeSrcH === H && zFactor <= 1.005) {
-            filters.push(`${vInputPad}${mediaPrep},setsar=1[${vLabel}]`);
-        } else {
-            filters.push(`${vInputPad}${mediaPrep},scale=${snapEven(W * zFactor)}:${snapEven(H * zFactor)}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'${kenBurns(H)}[${vLabel}]`);
-        }
+        filters.push(`${vInputPad}${mediaPrep},setsar=1[${vLabel}]`);
+    } else {
+        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, zoomExpr, staticZoomFactor, posXExpr, kenBurns(H))}[${vLabel}]`);
     }
 
     const { inDur, outDur } = resolveSceneFade(scenes, i);

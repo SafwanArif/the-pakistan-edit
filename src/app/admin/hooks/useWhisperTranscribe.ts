@@ -36,7 +36,7 @@ export function useWhisperTranscribe(
         latestRef.current = { draft, onChange, onCompletedForUrl, isTranscribing };
     });
 
-    const cancelTranscribe = useCallback(() => {
+    const resetRunState = useCallback(() => {
         abortRef.current?.abort();
         abortRef.current = null;
         setIsTranscribing(false);
@@ -53,13 +53,9 @@ export function useWhisperTranscribe(
     useEffect(() => {
         if (prevVideoUrlRef.current === draft.videoUrl) return;
         prevVideoUrlRef.current = draft.videoUrl;
-        abortRef.current?.abort();
-        abortRef.current = null;
-        setIsTranscribing(false);
-        setProgress(null);
-        setElapsedSec(0);
+        resetRunState();
         setErrorMsg(null);
-    }, [draft.videoUrl]);
+    }, [draft.videoUrl, resetRunState]);
 
     useEffect(() => {
         if (!isTranscribing) return;
@@ -90,39 +86,29 @@ export function useWhisperTranscribe(
                     body: JSON.stringify({ videoUrl: requestedVideoUrl }),
                     signal: controller.signal,
                 });
-                const contentType = res.headers.get("content-type") || "";
                 if (!res.ok) {
                     const errData = await res.json().catch(() => ({})) as { error?: string };
                     throw new Error(errData.error || `Transcription failed (${res.status})`);
                 }
-
-                let resolvedSegments: SubtitleSegment[] = [];
-                if (contentType.includes("application/x-ndjson") && res.body) {
-                    let finalSegments: SubtitleSegment[] | null = null;
-                    await consumeNdjsonStream<{ stage?: string; percent?: number; segments?: SubtitleSegment[]; error?: string }>(
-                        res,
-                        (evt) => {
-                            if (controller.signal.aborted) return;
-                            if (evt.error) throw new Error(evt.error);
-                            if (evt.stage) {
-                                setProgress((prev) => ({
-                                    stage: evt.stage!,
-                                    percent: typeof evt.percent === "number" ? evt.percent : (prev?.percent ?? 0),
-                                }));
-                            }
-                            if (evt.segments) finalSegments = evt.segments;
-                        },
-                        controller.signal
-                    );
-                    if (controller.signal.aborted) return;
-                    if (finalSegments === null) throw new Error("Transcription ended without subtitle output.");
-                    resolvedSegments = finalSegments;
-                } else {
-                    const data = await res.json() as { segments?: SubtitleSegment[]; error?: string };
-                    if (controller.signal.aborted) return;
-                    if (data.error) throw new Error(data.error);
-                    resolvedSegments = data.segments || [];
-                }
+                let finalSegments: SubtitleSegment[] | null = null;
+                await consumeNdjsonStream<{ stage?: string; percent?: number; segments?: SubtitleSegment[]; error?: string }>(
+                    res,
+                    (evt) => {
+                        if (controller.signal.aborted) return;
+                        if (evt.error) throw new Error(evt.error);
+                        if (evt.stage) {
+                            setProgress((prev) => ({
+                                stage: evt.stage!,
+                                percent: typeof evt.percent === "number" ? evt.percent : (prev?.percent ?? 0),
+                            }));
+                        }
+                        if (evt.segments) finalSegments = evt.segments;
+                    },
+                    controller.signal
+                );
+                if (controller.signal.aborted) return;
+                if (finalSegments === null) throw new Error("Transcription ended without subtitle output.");
+                const resolvedSegments: SubtitleSegment[] = finalSegments;
 
                 const { draft: latestDraft, onChange: commit, onCompletedForUrl: notifyDone } = latestRef.current;
                 if (controller.signal.aborted || latestDraft.videoUrl !== requestedVideoUrl) return;
@@ -134,18 +120,13 @@ export function useWhisperTranscribe(
                 if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
                 setErrorMsg(err instanceof Error ? err.message : "Transcription failed");
             } finally {
-                if (abortRef.current === controller) {
-                    abortRef.current = null;
-                    setIsTranscribing(false);
-                    setProgress(null);
-                    setElapsedSec(0);
-                }
+                if (abortRef.current === controller) resetRunState();
             }
         })();
-    }, []);
+    }, [resetRunState]);
 
     return useMemo(
-        () => ({ isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, cancelTranscribe }),
-        [isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, cancelTranscribe]
+        () => ({ isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, cancelTranscribe: resetRunState }),
+        [isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, resetRunState]
     );
 }

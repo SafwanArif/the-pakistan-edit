@@ -1,11 +1,16 @@
 import type { PlaybackSyncProfile, SourceFrameIndex, SourceMediaInfo } from "@/types/news";
 
-export { extractAudioM4aBlob } from "./m4aAudioRemuxer";
+export interface LocatedIsoBmffMoov {
+    container: "mp4" | "mov";
+    moovBuf: ArrayBuffer;
+    moovBeforeMdat: boolean;
+}
 
 interface ClientMediaInspectionResult {
     mediaInfo: SourceMediaInfo;
     durationSec?: number;
     keyframeTimes: number[];
+    locatedMoov?: LocatedIsoBmffMoov;
 }
 
 export interface ParsedBox {
@@ -38,11 +43,25 @@ const WEBM_AUDIO_CODECS: ReadonlyArray<readonly [string, string]> = [
 export const readFourCC = (view: DataView, offset: number): string =>
     String.fromCharCode(view.getUint8(offset), view.getUint8(offset + 1), view.getUint8(offset + 2), view.getUint8(offset + 3));
 
-export const readUint64 = (view: DataView, offset: number): number =>
-    view.getUint32(offset, false) * 4294967296 + view.getUint32(offset + 4, false);
+export const readUint64 = (view: DataView, offset: number): number => Number(view.getBigUint64(offset, false));
 
-const readInt64 = (view: DataView, offset: number): number =>
-    view.getInt32(offset, false) * 4294967296 + view.getUint32(offset + 4, false);
+const readInt64 = (view: DataView, offset: number): number => Number(view.getBigInt64(offset, false));
+
+const readBoxHeader = (view: DataView, pos: number, availableEnd: number, totalSize: number): { type: string; size: number; headerSize: number } | null => {
+    if (pos + 8 > availableEnd) return null;
+    let size = view.getUint32(pos, false);
+    const type = readFourCC(view, pos + 4);
+    let headerSize = 8;
+    if (size === 1) {
+        if (pos + 16 > availableEnd) return null;
+        size = readUint64(view, pos + 8);
+        headerSize = 16;
+    } else if (size === 0) {
+        size = totalSize - pos;
+    }
+    if (size < headerSize || pos + size > totalSize) return null;
+    return { type, size, headerSize };
+};
 
 export const getMoovDataStart = (view: DataView): number =>
     readFourCC(view, 4) === "moov" ? (view.getUint32(0, false) === 1 ? 16 : 8) : 0;
@@ -78,19 +97,10 @@ export const iterChildBoxes = (view: DataView, start: number, end: number): Pars
     let guard = 0;
     while (pos + 8 <= end && guard < 2048) {
         guard += 1;
-        let size = view.getUint32(pos, false);
-        const type = readFourCC(view, pos + 4);
-        let headerSize = 8;
-        if (size === 1) {
-            if (pos + 16 > end) break;
-            size = readUint64(view, pos + 8);
-            headerSize = 16;
-        } else if (size === 0) {
-            size = end - pos;
-        }
-        if (size < headerSize || pos + size > end) break;
-        boxes.push({ type, start: pos, dataStart: pos + headerSize, end: pos + size });
-        pos += size;
+        const hdr = readBoxHeader(view, pos, end, end);
+        if (!hdr) break;
+        boxes.push({ type: hdr.type, start: pos, dataStart: pos + hdr.headerSize, end: pos + hdr.size });
+        pos += hdr.size;
     }
     return boxes;
 };
@@ -130,34 +140,42 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
         exactFps: 0, isVfr: false, hasBFrames: false, keyframeTimes: [],
     };
 
-    let tentativeStsdW = 0;
-    let tentativeStsdH = 0;
-    let tentativeChannels: number | undefined;
-    let tentativeSampleRate: number | undefined;
+    // Resolve track handler first so subtitle/timecode/meta tracks exit immediately
+    const mdia = findBox(view, trakStart, trakEnd, "mdia");
+    if (!mdia) return out;
+    const hdlr = findBox(view, mdia.dataStart, mdia.end, "hdlr");
+    if (hdlr && hdlr.dataStart + 12 <= hdlr.end) {
+        const hType = readFourCC(view, hdlr.dataStart + 8);
+        if (hType === "vide" || hType === "soun") out.kind = hType;
+    }
+    if (out.kind === "other") return out;
+
     let isRotated90 = false;
     const sttsEntries: Array<{ count: number; delta: number }> = [];
     const stssIndices: number[] = [];
     let hasStssBox = false;
 
-    const tkhd = findBox(view, trakStart, trakEnd, "tkhd");
-    if (tkhd && tkhd.dataStart + 4 <= tkhd.end) {
-        const version = view.getUint8(tkhd.dataStart);
-        const widthOff = tkhd.dataStart + (version === 1 ? 88 : 76);
-        const matrixOff = widthOff - 36;
-        if (widthOff + 8 <= tkhd.end) {
-            if (matrixOff >= tkhd.dataStart) {
-                const a = view.getInt32(matrixOff, false);
-                const b = view.getInt32(matrixOff + 4, false);
-                const c = view.getInt32(matrixOff + 12, false);
-                const d = view.getInt32(matrixOff + 16, false);
-                // ±90°/270° rotation matrix has a=0, d=0, b!=0, c!=0 (`P143`)
-                isRotated90 = a === 0 && d === 0 && b !== 0 && c !== 0;
-            }
-            const tkW = view.getUint32(widthOff, false) / 65536;
-            const tkH = view.getUint32(widthOff + 4, false) / 65536;
-            if (tkW > 0 && tkH > 0) {
-                out.width = Math.round(isRotated90 ? tkH : tkW);
-                out.height = Math.round(isRotated90 ? tkW : tkH);
+    if (out.kind === "vide") {
+        const tkhd = findBox(view, trakStart, trakEnd, "tkhd");
+        if (tkhd && tkhd.dataStart + 4 <= tkhd.end) {
+            const version = view.getUint8(tkhd.dataStart);
+            const widthOff = tkhd.dataStart + (version === 1 ? 88 : 76);
+            const matrixOff = widthOff - 36;
+            if (widthOff + 8 <= tkhd.end) {
+                if (matrixOff >= tkhd.dataStart) {
+                    const a = view.getInt32(matrixOff, false);
+                    const b = view.getInt32(matrixOff + 4, false);
+                    const c = view.getInt32(matrixOff + 12, false);
+                    const d = view.getInt32(matrixOff + 16, false);
+                    // ±90°/270° rotation matrix has a=0, d=0, b!=0, c!=0 (`P143`)
+                    isRotated90 = a === 0 && d === 0 && b !== 0 && c !== 0;
+                }
+                const tkW = view.getUint32(widthOff, false) / 65536;
+                const tkH = view.getUint32(widthOff + 4, false) / 65536;
+                if (tkW > 0 && tkH > 0) {
+                    out.width = Math.round(isRotated90 ? tkH : tkW);
+                    out.height = Math.round(isRotated90 ? tkW : tkH);
+                }
             }
         }
     }
@@ -178,64 +196,52 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
         }
     }
 
-    const mdia = findBox(view, trakStart, trakEnd, "mdia");
-    if (mdia) {
-        const mdhd = findBox(view, mdia.dataStart, mdia.end, "mdhd");
-        const td = mdhd ? readTimescaleDuration(view, mdhd.dataStart, mdhd.end) : null;
-        if (td) { out.timescale = td.timescale; out.durationSec = td.durationSec; }
+    const mdhd = findBox(view, mdia.dataStart, mdia.end, "mdhd");
+    const td = mdhd ? readTimescaleDuration(view, mdhd.dataStart, mdhd.end) : null;
+    if (td) { out.timescale = td.timescale; out.durationSec = td.durationSec; }
 
-        const hdlr = findBox(view, mdia.dataStart, mdia.end, "hdlr");
-        if (hdlr && hdlr.dataStart + 12 <= hdlr.end) {
-            const hType = readFourCC(view, hdlr.dataStart + 8);
-            if (hType === "vide" || hType === "soun") out.kind = hType;
-        }
-
-        const minf = findBox(view, mdia.dataStart, mdia.end, "minf");
-        const stbl = minf ? findBox(view, minf.dataStart, minf.end, "stbl") : null;
-        if (stbl) {
-            for (const sChild of iterChildBoxes(view, stbl.dataStart, stbl.end)) {
-                if (sChild.type === "stsd" && sChild.dataStart + 16 <= sChild.end) {
-                    if (view.getUint32(sChild.dataStart + 4, false) > 0) {
-                        const entryStart = sChild.dataStart + 8;
-                        const entrySize = view.getUint32(entryStart, false);
-                        out.codec = readFourCC(view, entryStart + 4);
-                        if (entryStart + 36 <= sChild.end && entrySize >= 36) {
-                            tentativeStsdW = view.getUint16(entryStart + 32, false);
-                            tentativeStsdH = view.getUint16(entryStart + 34, false);
-                            tentativeChannels = view.getUint16(entryStart + 24, false);
-                            tentativeSampleRate = view.getUint32(entryStart + 32, false) >>> 16;
+    const minf = findBox(view, mdia.dataStart, mdia.end, "minf");
+    const stbl = minf ? findBox(view, minf.dataStart, minf.end, "stbl") : null;
+    if (stbl) {
+        for (const sChild of iterChildBoxes(view, stbl.dataStart, stbl.end)) {
+            if (sChild.type === "stsd" && sChild.dataStart + 16 <= sChild.end) {
+                if (view.getUint32(sChild.dataStart + 4, false) > 0) {
+                    const entryStart = sChild.dataStart + 8;
+                    const entrySize = view.getUint32(entryStart, false);
+                    out.codec = readFourCC(view, entryStart + 4);
+                    if (entryStart + 36 <= sChild.end && entrySize >= 36) {
+                        if (out.kind === "vide" && out.width === 0) {
+                            const stsdW = view.getUint16(entryStart + 32, false);
+                            const stsdH = view.getUint16(entryStart + 34, false);
+                            if (stsdW > 0 && stsdH > 0) {
+                                out.width = isRotated90 ? stsdH : stsdW;
+                                out.height = isRotated90 ? stsdW : stsdH;
+                            }
+                        } else if (out.kind === "soun") {
+                            const channels = view.getUint16(entryStart + 24, false);
+                            const sampleRate = view.getUint32(entryStart + 32, false) >>> 16;
+                            if (channels > 0 && channels <= 16) out.channels = channels;
+                            if (sampleRate >= 8000 && sampleRate <= 192000) out.sampleRate = sampleRate;
                         }
                     }
-                } else if (sChild.type === "stts" && sChild.dataStart + 8 <= sChild.end) {
-                    const count = view.getUint32(sChild.dataStart + 4, false);
-                    let off = sChild.dataStart + 8;
-                    const maxEntries = Math.min(count, Math.floor((sChild.end - off) / 8));
-                    for (let i = 0; i < maxEntries; i++, off += 8) {
-                        sttsEntries.push({ count: view.getUint32(off, false), delta: view.getUint32(off + 4, false) });
-                    }
-                } else if (sChild.type === "stss" && sChild.dataStart + 8 <= sChild.end) {
-                    hasStssBox = true;
-                    const count = view.getUint32(sChild.dataStart + 4, false);
-                    let off = sChild.dataStart + 8;
-                    const maxEntries = Math.min(count, Math.floor((sChild.end - off) / 4));
-                    for (let i = 0; i < maxEntries; i++, off += 4) stssIndices.push(view.getUint32(off, false));
-                } else if (sChild.type === "ctts" && sChild.dataStart + 8 <= sChild.end) {
-                    if (view.getUint32(sChild.dataStart + 4, false) > 0) out.hasBFrames = true;
                 }
+            } else if (out.kind === "vide" && sChild.type === "stts" && sChild.dataStart + 8 <= sChild.end) {
+                const count = view.getUint32(sChild.dataStart + 4, false);
+                let off = sChild.dataStart + 8;
+                const maxEntries = Math.min(count, Math.floor((sChild.end - off) / 8));
+                for (let i = 0; i < maxEntries; i++, off += 8) {
+                    sttsEntries.push({ count: view.getUint32(off, false), delta: view.getUint32(off + 4, false) });
+                }
+            } else if (out.kind === "vide" && sChild.type === "stss" && sChild.dataStart + 8 <= sChild.end) {
+                hasStssBox = true;
+                const count = view.getUint32(sChild.dataStart + 4, false);
+                let off = sChild.dataStart + 8;
+                const maxEntries = Math.min(count, Math.floor((sChild.end - off) / 4));
+                for (let i = 0; i < maxEntries; i++, off += 4) stssIndices.push(view.getUint32(off, false));
+            } else if (out.kind === "vide" && sChild.type === "ctts" && sChild.dataStart + 8 <= sChild.end) {
+                if (view.getUint32(sChild.dataStart + 4, false) > 0) out.hasBFrames = true;
             }
         }
-    }
-
-    if (out.kind === "vide") {
-        if (out.width === 0 && tentativeStsdW > 0 && tentativeStsdH > 0) {
-            out.width = isRotated90 ? tentativeStsdH : tentativeStsdW;
-            out.height = isRotated90 ? tentativeStsdW : tentativeStsdH;
-        }
-    } else if (out.kind === "soun") {
-        out.width = 0;
-        out.height = 0;
-        if (tentativeChannels && tentativeChannels > 0 && tentativeChannels <= 16) out.channels = tentativeChannels;
-        if (tentativeSampleRate && tentativeSampleRate >= 8000 && tentativeSampleRate <= 192000) out.sampleRate = tentativeSampleRate;
     }
 
     if (out.kind === "vide" && out.timescale > 0 && sttsEntries.length > 0) {
@@ -385,9 +391,7 @@ const inspectWebmHeader = (headerBytes: Uint8Array, fileSize: number): ClientMed
     };
 };
 
-export const locateIsoBmffMoov = async (
-    blob: Blob
-): Promise<{ container: "mp4" | "mov"; moovBuf: ArrayBuffer; moovBeforeMdat: boolean } | null> => {
+export const locateIsoBmffMoov = async (blob: Blob): Promise<LocatedIsoBmffMoov | null> => {
     let container: "mp4" | "mov" = "mp4";
     let moovOffset = -1;
     let moovSize = 0;
@@ -398,31 +402,21 @@ export const locateIsoBmffMoov = async (
     while (pos + 8 <= blob.size && boxCount < MAX_TOP_LEVEL_BOXES) {
         boxCount += 1;
         const hdrBuf = await blob.slice(pos, Math.min(blob.size, pos + 16)).arrayBuffer();
-        if (hdrBuf.byteLength < 8) break;
         const hv = new DataView(hdrBuf);
-        let size = hv.getUint32(0, false);
-        const type = readFourCC(hv, 4);
-        let headerSize = 8;
-        if (size === 1) {
-            if (hdrBuf.byteLength < 16) break;
-            size = readUint64(hv, 8);
-            headerSize = 16;
-        } else if (size === 0) {
-            size = blob.size - pos;
-        }
-        if (size < headerSize || pos + size > blob.size) break;
+        const hdr = readBoxHeader(hv, 0, hdrBuf.byteLength, blob.size - pos);
+        if (!hdr) break;
 
-        if (type === "ftyp" && hdrBuf.byteLength >= 12) {
+        if (hdr.type === "ftyp" && hdrBuf.byteLength >= 12) {
             if (readFourCC(hv, 8).toLowerCase() === "qt  ") container = "mov";
-        } else if (type === "moov") {
+        } else if (hdr.type === "moov") {
             moovOffset = pos;
-            moovSize = size;
+            moovSize = hdr.size;
             if (mdatOffset >= 0) break;
-        } else if (type === "mdat" && mdatOffset < 0) {
+        } else if (hdr.type === "mdat" && mdatOffset < 0) {
             mdatOffset = pos;
             if (moovOffset >= 0) break;
         }
-        pos += size;
+        pos += hdr.size;
     }
 
     if (moovOffset < 0 || moovSize < 16 || moovSize > MAX_MOOV_BYTES) return null;
@@ -441,9 +435,10 @@ export const inspectVideoBlob = async (blob: Blob): Promise<ClientMediaInspectio
         }
         const located = await locateIsoBmffMoov(blob);
         if (!located) return null;
-        return parseMoovBuffer(located.moovBuf, {
+        const parsed = parseMoovBuffer(located.moovBuf, {
             container: located.container, moovBeforeMdat: located.moovBeforeMdat, fileSize: blob.size,
         });
+        return parsed ? { ...parsed, locatedMoov: located } : null;
     } catch {
         return null;
     }

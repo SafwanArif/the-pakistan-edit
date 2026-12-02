@@ -4,7 +4,11 @@ import fs from "fs";
 import path from "path";
 import type { SubtitleSegment } from "@/types/news";
 import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/utils/subtitleEditorial";
-import { assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, createNdjsonResponse, fileExists, getWorkerThreadCount, parseFfmpegProgressPercent, parseWhisperProgressLine, probeMediaFile, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot } from "@/lib/server/videoMedia";
+import {
+    assertDiskHeadroom, CACHE_DIR, createFfmpegProgressListener, createNdjsonResponse, fileExists,
+    getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, parseWhisperProgressLine, probeMediaFile,
+    resolveAudioSidecar, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot,
+} from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,9 +64,7 @@ const runTranscriptionPipeline = async (
 
     try {
         // Reuse the pre-extracted `.tpe-audio.m4a` sidecar from ingest when available to avoid demuxing the full MP4
-        const sidecarPath = `${videoPath}${AUDIO_SIDECAR_SUFFIX}`;
-        const sidecarStat = await fs.promises.stat(sidecarPath).catch(() => null);
-        let audioSourcePath = sidecarStat?.isFile() && sidecarStat.size > 0 ? sidecarPath : videoPath;
+        let audioSourcePath = (await resolveAudioSidecar(videoPath))?.path ?? videoPath;
 
         onProgress?.("PROBING AUDIO TRACK...", 5);
         let probe = await probeMediaFile(audioSourcePath, { signal, timeoutMs: 15_000 });
@@ -74,20 +76,16 @@ const runTranscriptionPipeline = async (
         if (!hasAudio) throw new Error("This video has no audio track to transcribe.");
 
         onProgress?.("DECODING 16KHZ MONO AUDIO...", 10);
-        let lastExtractPct = -1;
         await spawnExec("ffmpeg", [
             "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
             "-i", audioSourcePath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
         ], {
             signal,
             timeoutMs: 120_000,
-            onStdoutLine: onProgress && durationSec > 0 ? (line) => {
-                const rawPct = parseFfmpegProgressPercent(line, durationSec, 100);
-                if (rawPct !== null && rawPct !== lastExtractPct) {
-                    lastExtractPct = rawPct;
-                    onProgress(`EXTRACTING 16KHZ MONO AUDIO (${rawPct}%)...`, 10 + Math.round(rawPct * 0.15));
-                }
-            } : undefined,
+            onStdoutLine: onProgress && durationSec > 0 ? createFfmpegProgressListener(durationSec, {
+                maxPct: 100,
+                onUpdate: ({ pct }) => onProgress(`EXTRACTING 16KHZ MONO AUDIO (${pct}%)...`, 10 + Math.round(pct * 0.15)),
+            }) : undefined,
         });
 
         onProgress?.(`LOADING WHISPER ${whisper.modelLabel} MODEL...`, 26);
@@ -118,13 +116,8 @@ const runTranscriptionPipeline = async (
 };
 
 export async function POST(request: Request) {
-    if (process.env.VERCEL === "1") {
-        return NextResponse.json(
-            { error: "Local Whisper transcription is unavailable on serverless deployments. Run the studio locally to auto-generate subtitles." },
-            { status: 501 }
-        );
-    }
-    if (request.signal.aborted) return new Response(null, { status: 499 });
+    const blocked = guardLocalMediaRoute(request, "Local Whisper transcription is unavailable on serverless deployments. Run the studio locally to auto-generate subtitles.");
+    if (blocked) return blocked;
 
     void sweepStaleExportFiles();
 
@@ -159,9 +152,6 @@ export async function POST(request: Request) {
 
         return NextResponse.json({ segments: await runTranscriptionPipeline(videoPath, whisper, undefined, request.signal) });
     } catch (error) {
-        if (request.signal.aborted) return new Response(null, { status: 499 });
-        const message = error instanceof Error ? error.message : "Transcription failed";
-        console.error("VIDEO_TRANSCRIBE_ERROR:", message);
-        return NextResponse.json({ error: message }, { status: 500 });
+        return handleRouteError(request, error, "VIDEO_TRANSCRIBE_ERROR", "Transcription failed");
     }
 }

@@ -3,6 +3,7 @@ import {
     getTopBoxOffsetY, interpolateKeyframe, resolveKeyframeSpan, resolveSubtitleFontSize, getDefaultVideoFraming,
     type VideoFraming, type VideoKeyframe,
 } from "@/types/news";
+import { compute45BoxHeight, compute45EffScale } from "@/components/templates/VideoCard/videoCardGeometry";
 import { getSubtitleHorizontalMargins, getSubtitleVerticalLayout, MIN_PROJECTED_CUE_SEC, projectSubtitlesToTimeline } from "@/utils/subtitleTimeline";
 import { getDualSpeakerLines, SPEAKER_2_ASS_BGR } from "@/utils/subtitleEditorial";
 
@@ -20,14 +21,6 @@ const escapeAssText = (text: string): string =>
 /** Escapes a local file path for FFmpeg's `ass=` filter argument (cross-platform Windows/POSIX). */
 export const escapeFfmpegFilterPath = (filePath: string): string =>
     filePath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
-
-const compute45BoxHeight = (zoom: number | undefined, canvasH: number, hContain: number): number =>
-    Math.min(canvasH, hContain + (clamp(Number.isFinite(zoom) ? zoom! : 0, 0, 100) / 100) * (canvasH - hContain));
-
-const compute45EffScale = (zoom: number, scaleFill: number): number => {
-    const z = clamp(Number.isFinite(zoom) ? zoom : 0, 0, 200);
-    return (1.0 + (Math.min(100, z) / 100) * (scaleFill - 1.0)) * (z > 100 ? z / 100 : 1);
-};
 
 const collectSceneBoundaries = (sortedKfs: readonly VideoKeyframe[], sceneStart: number, safeDur: number): number[] => {
     const raw: number[] = [0, safeDur];
@@ -50,42 +43,75 @@ const collectSceneBoundaries = (sortedKfs: readonly VideoKeyframe[], sceneStart:
 };
 
 interface ChannelExpr { isConstant: boolean; expr: string; minV: number; maxV: number; }
+interface SegmentSample {
+    aT: number; bT: number; span: number;
+    startFrame: VideoFraming; endFrame: VideoFraming;
+    resolved: ReturnType<typeof resolveKeyframeSpan>;
+}
 
-/** Builds an exact piecewise FFmpeg `t` expression for a linear channel (`zoom`, `posX`, or `posY`) over pre-computed boundaries. */
-const buildChannelExpr = (
+const formatCosineEaseExpr = (startVal: number, endVal: number, timeOffsetExpr: string, span: number): string =>
+    `(${startVal.toFixed(4)}+(${(endVal - startVal).toFixed(4)})*0.5*(1-cos(PI*${timeOffsetExpr}/${span.toFixed(4)})))`;
+
+/** Folds ordered `{ end, expr }` intervals into a nested right-associative FFmpeg `if(lt(t,...),...)` expression. */
+export const foldPiecewiseTimeExpr = (segments: readonly { end: number; expr: string }[], tailExpr: string): string => {
+    let expr = tailExpr;
+    for (let i = segments.length - 1; i >= 0; i--) {
+        expr = `if(lt(t,${segments[i]!.end.toFixed(4)}),${segments[i]!.expr},${expr})`;
+    }
+    return expr;
+};
+
+const sampleSceneSegments = (
     sortedKfs: readonly VideoKeyframe[],
     boundaries: readonly number[],
     fallback: VideoFraming,
     sceneStart: number,
-    safeDur: number,
-    selectValue: (f: { zoom: number; posX: number; posY: number }) => number,
-    minDelta: number
-): ChannelExpr => {
-    const segments: { end: number; expr: string; minV: number; maxV: number; isConst: boolean }[] = [];
-    let globalMin = Infinity;
-    let globalMax = -Infinity;
-
+    safeDur: number
+): { samples: SegmentSample[]; endFrame: VideoFraming } => {
+    const samples: SegmentSample[] = [];
     for (let i = 0; i < boundaries.length - 1; i++) {
         const aT = boundaries[i]!;
         const bT = boundaries[i + 1]!;
         const span = Math.max(0.001, bT - aT);
-        const startVal = selectValue(interpolateKeyframe(sortedKfs, sceneStart + aT + Math.min(0.0005, span * 0.1), fallback));
-        const endVal = selectValue(interpolateKeyframe(sortedKfs, sceneStart + bT - Math.min(0.0005, span * 0.1), fallback));
+        const eps = Math.min(0.0005, span * 0.1);
+        samples.push({
+            aT, bT, span,
+            startFrame: interpolateKeyframe(sortedKfs, sceneStart + aT + eps, fallback),
+            endFrame: interpolateKeyframe(sortedKfs, sceneStart + bT - eps, fallback),
+            resolved: resolveKeyframeSpan(sortedKfs, sceneStart + (aT + bT) * 0.5, fallback),
+        });
+    }
+    return { samples, endFrame: interpolateKeyframe(sortedKfs, sceneStart + safeDur, fallback) };
+};
+
+/** Projects a single-pass `SegmentSample[]` into a piecewise FFmpeg `t` expression for `zoom`, `posX`, or `posY`. */
+const buildChannelExprFromSamples = (
+    samples: readonly SegmentSample[],
+    endFrame: VideoFraming,
+    sceneStart: number,
+    selectValue: (f: VideoFraming) => number,
+    minDelta: number
+): ChannelExpr => {
+    const segments: { end: number; expr: string; minV: number; isConst: boolean }[] = [];
+    let globalMin = Infinity;
+    let globalMax = -Infinity;
+
+    for (const s of samples) {
+        const startVal = selectValue(s.startFrame);
+        const endVal = selectValue(s.endFrame);
         const isConst = Math.abs(endVal - startVal) < 0.0005;
 
         let expr: string;
         if (isConst) {
             expr = startVal.toFixed(4);
+        } else if (s.resolved.kind === "glide") {
+            const gStartVal = selectValue(s.resolved.start);
+            const gEndVal = selectValue(s.resolved.end);
+            expr = Math.abs(gEndVal - gStartVal) >= 0.0005
+                ? formatCosineEaseExpr(gStartVal, gEndVal, `(t+(${(sceneStart - s.resolved.gStart).toFixed(4)}))`, Math.max(0.001, s.resolved.gEnd - s.resolved.gStart))
+                : formatCosineEaseExpr(startVal, endVal, `(t-${s.aT.toFixed(4)})`, s.span);
         } else {
-            const resolved = resolveKeyframeSpan(sortedKfs, sceneStart + (aT + bT) * 0.5, fallback);
-            const gStartVal = resolved.kind === "glide" ? selectValue(resolved.start) : startVal;
-            const gEndVal = resolved.kind === "glide" ? selectValue(resolved.end) : endVal;
-            if (resolved.kind === "glide" && Math.abs(gEndVal - gStartVal) >= 0.0005) {
-                const gSpan = Math.max(0.001, resolved.gEnd - resolved.gStart);
-                expr = `(${gStartVal.toFixed(4)}+(${(gEndVal - gStartVal).toFixed(4)})*0.5*(1-cos(PI*(t+(${(sceneStart - resolved.gStart).toFixed(4)}))/${gSpan.toFixed(4)})))`;
-            } else {
-                expr = `(${startVal.toFixed(4)}+(${(endVal - startVal).toFixed(4)})*0.5*(1-cos(PI*(t-${aT.toFixed(4)})/${span.toFixed(4)})))`;
-            }
+            expr = formatCosineEaseExpr(startVal, endVal, `(t-${s.aT.toFixed(4)})`, s.span);
         }
         const minV = isConst ? startVal : Math.min(startVal, endVal);
         const maxV = isConst ? startVal : Math.max(startVal, endVal);
@@ -93,21 +119,18 @@ const buildChannelExpr = (
         if (maxV > globalMax) globalMax = maxV;
 
         const prev = segments[segments.length - 1];
-        if (isConst && prev?.isConst && prev.expr === expr) prev.end = bT;
-        else segments.push({ end: bT, expr, minV, maxV, isConst });
+        if (isConst && prev?.isConst && prev.expr === expr) prev.end = s.bT;
+        else segments.push({ end: s.bT, expr, minV, isConst });
     }
 
-    const endVal = selectValue(interpolateKeyframe(sortedKfs, sceneStart + safeDur, fallback));
+    const endVal = selectValue(endFrame);
     if (globalMax - globalMin < minDelta && Math.abs(endVal - globalMin) < minDelta) {
         return { isConstant: true, expr: segments[0]!.expr, minV: globalMin, maxV: globalMax };
     }
 
-    let expr = endVal.toFixed(4);
-    for (let i = segments.length - 1; i >= 0; i--) {
-        const seg = segments[i]!;
-        if (i === segments.length - 1 && seg.isConst && Math.abs(endVal - seg.minV) < 0.0005) { expr = seg.expr; continue; }
-        expr = `if(lt(t,${seg.end.toFixed(4)}),${seg.expr},${expr})`;
-    }
+    const last = segments[segments.length - 1]!;
+    const foldTail = last.isConst && Math.abs(endVal - last.minV) < 0.0005;
+    const expr = foldPiecewiseTimeExpr(foldTail ? segments.slice(0, -1) : segments, foldTail ? last.expr : endVal.toFixed(4));
     return { isConstant: false, expr, minV: Math.min(globalMin, endVal), maxV: Math.max(globalMax, endVal) };
 };
 
@@ -198,14 +221,6 @@ const deriveTopOffsetYExpr = (
     };
 };
 
-const prepareSceneContext = (draft: VideoDraft, sceneStart: number, dur: number) => {
-    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0.001;
-    const sortedKfs = ensureSortedKeyframes(draft.keyframes);
-    const boundaries = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
-    const fallback = getDefaultVideoFraming(draft, draft.aspectRatio);
-    return { safeDur, sortedKfs, boundaries, fallback };
-};
-
 /** Single-pass scene framing expression planner shared by `ffmpegSceneGraph.ts` (computes zoom/pan/posY curves once per scene). */
 export const buildSceneFramingPlan = (
     draft: VideoDraft,
@@ -213,52 +228,51 @@ export const buildSceneFramingPlan = (
     dur: number,
     opts?: { is45: true; canvasH: number; hContain: number; scaleFill: number }
 ) => {
-    const { safeDur, sortedKfs, boundaries, fallback } = prepareSceneContext(draft, sceneStart, dur);
-    const posXExpr = buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectPosXNorm, 0.003).expr;
-    const zInfo = buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectZoom, 0.05);
+    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0.001;
+    const sortedKfs = ensureSortedKeyframes(draft.keyframes);
+    const boundaries = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
+    const fallback = getDefaultVideoFraming(draft, draft.aspectRatio);
+    const { samples, endFrame } = sampleSceneSegments(sortedKfs, boundaries, fallback, sceneStart, safeDur);
+
+    const posXExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosXNorm, 0.003).expr;
+    const zInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectZoom, 0.05);
+    const staticZoomFactor = Math.max(1.0, zInfo.minV / 100);
 
     if (!opts?.is45) {
-        return { posXExpr, zoomExpr: deriveZoomFactorExpr(zInfo), scale45Info: null, boxHInfo: null, topYInfo: null };
+        return { posXExpr, zoomExpr: deriveZoomFactorExpr(zInfo), staticZoomFactor, scale45Info: null, boxHInfo: null, topYInfo: null };
     }
     const scale45Info = derive45ScaleExpr(zInfo, opts.scaleFill);
     const boxHInfo = derive45BoxHExpr(zInfo, opts.canvasH, opts.hContain);
-    const yInfo = buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectPosY, 0.05);
+    const yInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosY, 0.05);
     const topYInfo = deriveTopOffsetYExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, yInfo, boxHInfo, opts.canvasH, opts.hContain);
     const zoomExpr = boxHInfo.isConstant ? deriveZoomFactorExpr(zInfo) : null;
-    return { posXExpr, zoomExpr, scale45Info, boxHInfo, topYInfo };
+    return { posXExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
 };
 
 /** Builds a piecewise FFmpeg `t` expression for `posXNorm` (`0..1`) across a scene. */
-export const buildPosXNormExpr = (draft: VideoDraft, sceneStart: number, dur: number): string => {
-    const { safeDur, sortedKfs, boundaries, fallback } = prepareSceneContext(draft, sceneStart, dur);
-    return buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectPosXNorm, 0.003).expr;
-};
-
-/** Builds a piecewise FFmpeg `t` expression for `zoomFactor` (`>= 1.0`), or `null` when constant. */
-export const buildZoomFactorExpr = (draft: VideoDraft, sceneStart: number, dur: number): string | null => {
-    const { safeDur, sortedKfs, boundaries, fallback } = prepareSceneContext(draft, sceneStart, dur);
-    return deriveZoomFactorExpr(buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectZoom, 0.05));
-};
+export const buildPosXNormExpr = (draft: VideoDraft, sceneStart: number, dur: number): string =>
+    buildSceneFramingPlan(draft, sceneStart, dur).posXExpr;
 
 /** Builds an exact algebraic FFmpeg `t` expression for 4:5 effective scale (`>= 1.0`) across `0%..200%` zooms. */
-export const build45ScaleExpr = (draft: VideoDraft, sceneStart: number, dur: number, scaleFill: number) => {
-    const { safeDur, sortedKfs, boundaries, fallback } = prepareSceneContext(draft, sceneStart, dur);
-    return derive45ScaleExpr(buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectZoom, 0.05), scaleFill);
-};
+export const build45ScaleExpr = (draft: VideoDraft, sceneStart: number, dur: number, scaleFill: number) =>
+    buildSceneFramingPlan(draft, sceneStart, dur, { is45: true, canvasH: 1350, hContain: 608, scaleFill }).scale45Info!;
 
 /** Builds an exact algebraic FFmpeg `t` expression for 4:5 letterbox container height (`hContain..canvasH`). */
-export const build45BoxHExpr = (draft: VideoDraft, sceneStart: number, dur: number, canvasH: number, hContain: number) => {
-    const { safeDur, sortedKfs, boundaries, fallback } = prepareSceneContext(draft, sceneStart, dur);
-    return derive45BoxHExpr(buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectZoom, 0.05), canvasH, hContain);
-};
+export const build45BoxHExpr = (draft: VideoDraft, sceneStart: number, dur: number, canvasH: number, hContain: number) =>
+    buildSceneFramingPlan(draft, sceneStart, dur, { is45: true, canvasH, hContain, scaleFill: Math.max(1, canvasH / Math.max(1, hContain)) }).boxHInfo!;
 
 /** Builds an exact algebraic FFmpeg `t` expression for 4:5 vertical `topOffsetY` (px) and its `[minY, maxY]` range. */
 export const buildTopOffsetYExpr = (draft: VideoDraft, sceneStart: number, dur: number, canvasH: number, boxHOrContainH: number, dynamic45 = false) => {
-    const { safeDur, sortedKfs, boundaries, fallback } = prepareSceneContext(draft, sceneStart, dur);
-    const yInfo = buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectPosY, 0.05);
-    const boxInfo = dynamic45
-        ? derive45BoxHExpr(buildChannelExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, selectZoom, 0.05), canvasH, boxHOrContainH)
-        : { isConstant: true, expr: boxHOrContainH.toFixed(4), minH: boxHOrContainH, maxH: boxHOrContainH };
+    if (dynamic45) {
+        return buildSceneFramingPlan(draft, sceneStart, dur, { is45: true, canvasH, hContain: boxHOrContainH, scaleFill: Math.max(1, canvasH / Math.max(1, boxHOrContainH)) }).topYInfo!;
+    }
+    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0.001;
+    const sortedKfs = ensureSortedKeyframes(draft.keyframes);
+    const boundaries = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
+    const fallback = getDefaultVideoFraming(draft, draft.aspectRatio);
+    const { samples, endFrame } = sampleSceneSegments(sortedKfs, boundaries, fallback, sceneStart, safeDur);
+    const yInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosY, 0.05);
+    const boxInfo = { isConstant: true, expr: boxHOrContainH.toFixed(4), minH: boxHOrContainH, maxH: boxHOrContainH };
     return deriveTopOffsetYExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, yInfo, boxInfo, canvasH, boxHOrContainH);
 };
 
@@ -329,26 +343,29 @@ export const buildAudioFadeFilters = (
 ): string[] => {
     const safeVol = Number.isFinite(vol) ? clamp(vol, 0, 2) : 1;
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
-    const safeIn = Number.isFinite(inDur) && inDur > 0 ? inDur : 0;
-    const safeOut = Number.isFinite(outDur) && outDur > 0 ? outDur : 0;
     const filters: string[] = Math.abs(safeVol - 1) >= 0.001 ? [`volume=${safeVol.toFixed(3)}`] : [];
 
-    if (inMode === "full" && safeIn > 0.01) {
-        filters.push(`afade=t=in:st=0:d=${safeIn.toFixed(3)}:curve=hsin`);
-    } else if (inMode === "breath" && safeIn > 0.01) {
-        filters.push(`volume='0.25+0.75*(1-pow(0.5*(1+cos(PI*min(1,t/${safeIn.toFixed(3)}))),2))':eval=frame:enable='lt(t,${safeIn.toFixed(3)})'`);
-    } else if (inMode === "declick" && safeDur > 0.05) {
-        filters.push(`afade=t=in:st=0:d=0.015:curve=hsin`);
-    }
+    const appendFade = (dir: "in" | "out", rawFadeDur: number, mode: AudioBoundaryFadeMode) => {
+        const d = Number.isFinite(rawFadeDur) && rawFadeDur > 0 ? rawFadeDur : 0;
+        const isIn = dir === "in";
+        if (mode === "full" && d > 0.01) {
+            const st = isIn ? "0" : Math.max(0, safeDur - d).toFixed(3);
+            filters.push(`afade=t=${dir}:st=${st}:d=${d.toFixed(3)}:curve=hsin`);
+        } else if (mode === "breath" && d > 0.01) {
+            const dStr = d.toFixed(3);
+            if (isIn) {
+                filters.push(`volume='0.25+0.75*(1-pow(0.5*(1+cos(PI*min(1,t/${dStr}))),2))':eval=frame:enable='lt(t,${dStr})'`);
+            } else {
+                const outStart = Math.max(0, safeDur - d).toFixed(3);
+                filters.push(`volume='0.25+0.75*(1-pow(0.5*(1-cos(PI*max(0,min(1,(t-${outStart})/${dStr})))),2))':eval=frame:enable='gte(t,${outStart})'`);
+            }
+        } else if (mode === "declick" && safeDur > 0.05) {
+            const st = isIn ? "0" : Math.max(0, safeDur - 0.015).toFixed(3);
+            filters.push(`afade=t=${dir}:st=${st}:d=0.015:curve=hsin`);
+        }
+    };
 
-    if (outMode === "full" && safeOut > 0.01) {
-        filters.push(`afade=t=out:st=${Math.max(0, safeDur - safeOut).toFixed(3)}:d=${safeOut.toFixed(3)}:curve=hsin`);
-    } else if (outMode === "breath" && safeOut > 0.01) {
-        const outStart = Math.max(0, safeDur - safeOut).toFixed(3);
-        filters.push(`volume='0.25+0.75*(1-pow(0.5*(1-cos(PI*max(0,min(1,(t-${outStart})/${safeOut.toFixed(3)})))),2))':eval=frame:enable='gte(t,${outStart})'`);
-    } else if (outMode === "declick" && safeDur > 0.05) {
-        filters.push(`afade=t=out:st=${Math.max(0, safeDur - 0.015).toFixed(3)}:d=0.015:curve=hsin`);
-    }
-
+    appendFade("in", inDur, inMode);
+    appendFade("out", outDur, outMode);
     return filters;
 };

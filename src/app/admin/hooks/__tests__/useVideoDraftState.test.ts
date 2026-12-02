@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields } from "../useVideoDraftState";
+import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields } from "../../utils/videoIngestHelpers";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getVideoHeadingPreset } from "@/types/news";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as ingestPost } from "@/app/api/video/ingest/route";

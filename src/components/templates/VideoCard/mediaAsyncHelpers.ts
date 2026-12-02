@@ -47,26 +47,21 @@ export const waitForMediaEvent = (
     if (signal.aborted) return Promise.resolve(false);
     if (predicate?.()) return Promise.resolve(true);
 
-    const safeTimeoutMs = normalizeTimeoutMs(timeoutMs);
     return new Promise<boolean>((resolve) => {
         const local = new AbortController();
+        const combined = AbortSignal.any([signal, AbortSignal.timeout(normalizeTimeoutMs(timeoutMs)), local.signal]);
         let settled = false;
 
         const finish = (ok: boolean) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
-            signal.removeEventListener("abort", onAbort);
             local.abort();
             resolve(ok);
         };
 
-        const onAbort = () => finish(false);
         const onEvent = () => { if (!predicate || predicate()) finish(true); };
-
-        const timer = setTimeout(() => finish(Boolean(predicate?.())), safeTimeoutMs);
-        signal.addEventListener("abort", onAbort, { once: true });
-        for (const ev of events) target.addEventListener(ev, onEvent, { signal: local.signal });
+        combined.addEventListener("abort", () => finish(signal.aborted ? false : Boolean(predicate?.())), { once: true });
+        for (const ev of events) target.addEventListener(ev, onEvent, { signal: combined });
     });
 };
 
@@ -109,14 +104,15 @@ export const waitForNextVideoFrame = (
 
     if (typeof video.requestVideoFrameCallback === "function") {
         return new Promise<number | null>((resolve) => {
+            const local = new AbortController();
+            const combined = AbortSignal.any([signal, AbortSignal.timeout(safeTimeoutMs), local.signal]);
             let settled = false;
             let rVfcId: number | null = null;
 
             const finish = (mediaTime: number | null) => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
-                signal.removeEventListener("abort", onAbort);
+                local.abort();
                 if (rVfcId !== null && typeof video.cancelVideoFrameCallback === "function") {
                     try { video.cancelVideoFrameCallback(rVfcId); } catch { /* ignore detached cancel */ }
                     rVfcId = null;
@@ -124,12 +120,10 @@ export const waitForNextVideoFrame = (
                 resolve(mediaTime);
             };
 
-            const onAbort = () => finish(null);
-            const timer = setTimeout(() => {
-                finish(!video.paused && !video.seeking && video.readyState >= 3 ? video.currentTime : null);
-            }, safeTimeoutMs);
+            combined.addEventListener("abort", () => {
+                finish(!signal.aborted && !video.paused && !video.seeking && video.readyState >= 3 ? video.currentTime : null);
+            }, { once: true });
 
-            signal.addEventListener("abort", onAbort, { once: true });
             rVfcId = video.requestVideoFrameCallback((_now, meta) => {
                 rVfcId = null;
                 finish(Number.isFinite(meta.mediaTime) ? meta.mediaTime : video.currentTime);

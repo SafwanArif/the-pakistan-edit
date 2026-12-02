@@ -5,10 +5,12 @@ import {
     WORDMARK_WIPE_DURATION,
     buildLogoEmblemPath,
     clamp01,
+    easeInOutCubic,
     evaluateEmblemCue,
     evaluateWordmarkWipe,
     getCueTotalDuration,
-    getStarDotTransform,
+    getStarDotLiftY,
+    resolveLogoMotionParams,
     type LogoMotionConfig,
     type SheenDirection,
 } from "@/utils/starMorphMath";
@@ -49,23 +51,28 @@ const computeSpriteGrid = (cellW: number, cellH: number, frameCount: number) => 
     return { cols, rows, sheetW: cols * cellW, sheetH: rows * cellH };
 };
 
+const ceilEven = (n: number): number => Math.ceil(n / 2) * 2;
+
+const renderPngCanvas = async (width: number, height: number, draw: (ctx: CanvasRenderingContext2D) => void): Promise<Blob | null> => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    draw(ctx);
+    return canvasToPngBlob(canvas);
+};
+
 const drawEmblemPathAt = (
     ctx: CanvasRenderingContext2D,
     d: string,
-    transformStr: string,
+    liftY: number,
+    angleDeg: number,
     centerX: number,
     centerY: number,
     scale: number,
     fillColor: string
 ) => {
-    // Parse translate(32 Y) and optional rotate(A) relative to rest center (32, 39)
-    let liftY = 0;
-    let angleDeg = 0;
-    const trMatch = /translate\(\s*([+-]?\d*\.?\d+)[,\s]+([+-]?\d*\.?\d+)\s*\)/.exec(transformStr);
-    if (trMatch) liftY = 39 - Number(trMatch[2]);
-    const rotMatch = /rotate\(\s*([+-]?\d*\.?\d+)\s*\)/.exec(transformStr);
-    if (rotMatch) angleDeg = Number(rotMatch[1]);
-
     ctx.save();
     ctx.translate(centerX, centerY - liftY * scale);
     if (Math.abs(angleDeg) > 0.001) ctx.rotate((angleDeg * Math.PI) / 180);
@@ -113,11 +120,8 @@ export const measureMotionAnchorsFromDom = (rootEl: HTMLElement): MeasuredMotion
         const r1 = s1.getBoundingClientRect();
         const r2 = s2.getBoundingClientRect();
         const sCs = getComputedStyle(s1);
-        const w = Math.max(12, Math.ceil(Math.max(r1.width, r2.width)) + 6);
-        const h = Math.max(18, Math.ceil(Math.max(r1.height, r2.height)) + 6);
-        // Ensure even cell dimensions for clean chroma alignment
-        const evenW = Math.ceil(w / 2) * 2;
-        const evenH = Math.ceil(h / 2) * 2;
+        const evenW = ceilEven(Math.max(12, Math.ceil(Math.max(r1.width, r2.width)) + 6));
+        const evenH = ceilEven(Math.max(18, Math.ceil(Math.max(r1.height, r2.height)) + 6));
         slash = {
             x1: Math.round(r1.left - cardRect.left + r1.width / 2 - evenW / 2),
             y1: Math.round(r1.top - cardRect.top + r1.height / 2 - evenH / 2),
@@ -143,43 +147,29 @@ export const renderEmblemSpriteSheet = async (
     const validTimes = cues.map((c) => c.time).filter((t) => Number.isFinite(t) && t >= 0).sort((a, b) => a - b);
     if (!validTimes.length) return null;
 
-    const morphDur = clamp(cfg.morphDuration ?? 0.45, 0.15, 2.0);
-    const holdDur = clamp(cfg.holdDuration ?? 0.5, 0, 5.0);
-    const starScale = clamp(cfg.starScale ?? 100, 50, 200);
-    const spinMode = cfg.spinMode ?? "ccw";
-    const sequence = cfg.sequence ?? "star-crescent";
-    const holdFeel = cfg.holdFeel ?? "drift";
+    const { morphDur, holdDur, starScale, spinMode, sequence, holdFeel } = resolveLogoMotionParams(cfg);
     const cueDur = getCueTotalDuration(morphDur, holdDur, sequence);
     if (cueDur <= 0) return null;
 
     const safeFps = clamp(Math.round(fps), 24, 60);
-    const activeFrames = Math.max(2, Math.ceil(cueDur * safeFps));
-    const frameCount = 1 + activeFrames; // Frame 0 = resting gold dot
+    const frameCount = 1 + Math.max(2, Math.ceil(cueDur * safeFps)); // Frame 0 = resting gold dot
     const scale = anchors.logoScale;
-    const rawCell = Math.ceil((20 * (starScale / 100) + 14) * scale);
-    const cellSize = Math.max(48, Math.ceil(rawCell / 2) * 2);
+    const cellSize = Math.max(48, ceilEven(Math.ceil((20 * (starScale / 100) + 14) * scale)));
     const { cols, sheetW, sheetH } = computeSpriteGrid(cellSize, cellSize, frameCount);
 
-    const canvas = document.createElement("canvas");
-    canvas.width = sheetW;
-    canvas.height = sheetH;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-
-    // Frame 0: crisp resting gold dot (Frame 0 of video stays 100% branded)
-    drawEmblemPathAt(ctx, CIRCLE_PATH_R3, "translate(32 39)", cellSize / 2, cellSize / 2, scale, anchors.accentColor);
-
-    for (let f = 1; f < frameCount; f++) {
-        const localT = ((f - 0.5) / safeFps);
-        const st = evaluateEmblemCue(localT, morphDur, holdDur, spinMode, sequence, holdFeel);
-        const d = buildLogoEmblemPath(st.shapeA, st.shapeB, st.mix, starScale);
-        const tr = getStarDotTransform(st.expandFactor, st.angleDeg, starScale);
-        const col = f % cols;
-        const row = Math.floor(f / cols);
-        drawEmblemPathAt(ctx, d, tr, col * cellSize + cellSize / 2, row * cellSize + cellSize / 2, scale, anchors.accentColor);
-    }
-
-    const blob = await canvasToPngBlob(canvas);
+    const blob = await renderPngCanvas(sheetW, sheetH, (ctx) => {
+        // Frame 0: crisp resting gold dot (Frame 0 of video stays 100% branded)
+        drawEmblemPathAt(ctx, CIRCLE_PATH_R3, 0, 0, cellSize / 2, cellSize / 2, scale, anchors.accentColor);
+        for (let f = 1; f < frameCount; f++) {
+            const st = evaluateEmblemCue((f - 0.5) / safeFps, morphDur, holdDur, spinMode, sequence, holdFeel);
+            const d = buildLogoEmblemPath(st.shapeA, st.shapeB, st.mix, starScale);
+            const liftY = getStarDotLiftY(st.expandFactor, starScale);
+            const col = f % cols;
+            const row = Math.floor(f / cols);
+            drawEmblemPathAt(ctx, d, liftY, st.angleDeg, col * cellSize + cellSize / 2, row * cellSize + cellSize / 2, scale, anchors.accentColor);
+        }
+    });
+    if (!blob) return null;
     return {
         blob,
         meta: {
@@ -273,38 +263,24 @@ export const renderWordmarkSpriteSheet = async (
     const frameCount = wipeFrames + 1 + (hasLtr ? sheenFrames : 0) + (hasRtl ? sheenFrames : 0);
 
     const scale = anchors.logoScale;
-    const cellW = Math.ceil((84 * scale) / 2) * 2;
-    const cellH = Math.ceil((40 * scale) / 2) * 2;
+    const cellW = ceilEven(84 * scale);
+    const cellH = ceilEven(40 * scale);
     const originOffsetY = Math.round(20 * scale);
     const { cols, sheetW, sheetH } = computeSpriteGrid(cellW, cellH, frameCount);
 
-    const canvas = document.createElement("canvas");
-    canvas.width = sheetW;
-    canvas.height = sheetH;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-
-    const paintCell = (idx: number, wipe: { p1: number; p2: number }, sheen: number, dir: SheenDirection = "ltr") => {
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        drawWordmarkFrame(ctx, col * cellW, row * cellH, cellW, originOffsetY, anchors, wipe, sheen, dir);
-    };
-
-    for (let f = 0; f < wipeFrames; f++) {
-        paintCell(f, evaluateWordmarkWipe(f / safeFps), -1);
-    }
-    paintCell(restIndex, { p1: 1, p2: 1 }, -1);
-    const paintSheenStrip = (startIdx: number, dir: SheenDirection) => {
-        for (let f = 0; f < sheenFrames; f++) {
-            const u = (f + 0.5) / sheenFrames;
-            const eased = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
-            paintCell(startIdx + f, { p1: 1, p2: 1 }, eased, dir);
-        }
-    };
-    if (hasLtr) paintSheenStrip(sheenStartIndex, "ltr");
-    if (hasRtl && rtlSheenStartIndex !== undefined) paintSheenStrip(rtlSheenStartIndex, "rtl");
-
-    const blob = await canvasToPngBlob(canvas);
+    const blob = await renderPngCanvas(sheetW, sheetH, (ctx) => {
+        const paintCell = (idx: number, wipe: { p1: number; p2: number }, sheen: number, dir: SheenDirection = "ltr") => {
+            drawWordmarkFrame(ctx, (idx % cols) * cellW, Math.floor(idx / cols) * cellH, cellW, originOffsetY, anchors, wipe, sheen, dir);
+        };
+        for (let f = 0; f < wipeFrames; f++) paintCell(f, evaluateWordmarkWipe(f / safeFps), -1);
+        paintCell(restIndex, { p1: 1, p2: 1 }, -1);
+        const paintSheenStrip = (startIdx: number, dir: SheenDirection) => {
+            for (let f = 0; f < sheenFrames; f++) paintCell(startIdx + f, { p1: 1, p2: 1 }, easeInOutCubic((f + 0.5) / sheenFrames), dir);
+        };
+        if (hasLtr) paintSheenStrip(sheenStartIndex, "ltr");
+        if (hasRtl && rtlSheenStartIndex !== undefined) paintSheenStrip(rtlSheenStartIndex, "rtl");
+    });
+    if (!blob) return null;
     return {
         blob,
         meta: {
@@ -333,22 +309,16 @@ export const renderSlashSprite = async (
 ): Promise<{ blob: Blob; meta: SlashMotionMeta } | null> => {
     const s = anchors.slash;
     if (!s) return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = s.w;
-    canvas.height = s.h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-
-    ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
-    ctx.shadowBlur = 4;
-    ctx.font = s.font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = s.color;
-    ctx.fillText("/", s.w / 2, s.h / 2 + 1);
-
-    const blob = await canvasToPngBlob(canvas);
-    return { blob, meta: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, w: s.w, h: s.h } };
+    const blob = await renderPngCanvas(s.w, s.h, (ctx) => {
+        ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+        ctx.shadowBlur = 4;
+        ctx.font = s.font;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = s.color;
+        ctx.fillText("/", s.w / 2, s.h / 2 + 1);
+    });
+    return blob ? { blob, meta: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, w: s.w, h: s.h } } : null;
 };
 
 /** Resolves which branding motion channels are active for an MP4 export. */

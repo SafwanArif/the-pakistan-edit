@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
     clamp,
     findSubtitleAtMediaTime,
@@ -29,7 +29,7 @@ const resolveActiveSubtitleId = (
 
 interface UseVideoPlaybackClockOptions {
     videoDraft: VideoDraft;
-    videoDraftRef: MutableRefObject<VideoDraft>;
+    videoDraftRef: RefObject<VideoDraft>;
     onPersistDuration: (mediaDuration: number) => void;
 }
 
@@ -65,10 +65,26 @@ export function useVideoPlaybackClock({
 
     useLayoutEffect(() => {
         sceneBoundsRef.current = getSceneBoundaries(videoDraft.scenes);
+    }, [videoDraft.scenes]);
+
+    useLayoutEffect(() => {
         isPlayingRef.current = isPlaying;
         playbackModeRef.current = playbackMode;
         totalDurationRef.current = totalDuration;
     });
+
+    const lockLoopSceneAt = useCallback((t: number) => {
+        const idx = sceneBoundsRef.current.findIndex((b) => t >= b.start && t < b.end);
+        lockedLoopSceneIdxRef.current = idx >= 0 ? idx : null;
+    }, []);
+
+    const resolveLockedLoopBound = useCallback((t: number) => {
+        const lockedIdx = lockedLoopSceneIdxRef.current;
+        const active = (lockedIdx !== null ? sceneBoundsRef.current[lockedIdx] : undefined)
+            ?? sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
+        if (active && lockedIdx === null) lockedLoopSceneIdxRef.current = active.idx;
+        return active;
+    }, []);
 
     useLayoutEffect(() => {
         currentTimeRef.current = currentTime;
@@ -117,10 +133,7 @@ export function useVideoPlaybackClock({
             let wrapped = false;
 
             if (playbackModeRef.current === "loop-angle") {
-                const lockedIdx = lockedLoopSceneIdxRef.current;
-                const active = (lockedIdx !== null ? sceneBoundsRef.current[lockedIdx] : undefined)
-                    ?? sceneBoundsRef.current.find((b) => prev >= b.start && prev < b.end);
-                if (active && lockedIdx === null) lockedLoopSceneIdxRef.current = active.idx;
+                const active = resolveLockedLoopBound(prev);
                 if (active && next >= active.end) {
                     resolved = active.start;
                     wrapped = true;
@@ -156,7 +169,7 @@ export function useVideoPlaybackClock({
 
         animId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(animId);
-    }, [isPlaying, videoDraft.videoUrl, isOutroActive, activeSceneIsImage, liveClock, videoDraftRef]);
+    }, [isPlaying, videoDraft.videoUrl, isOutroActive, activeSceneIsImage, liveClock, resolveLockedLoopBound, videoDraftRef]);
 
     const togglePlay = useCallback(() => {
         const wasPlaying = isPlayingRef.current;
@@ -167,28 +180,22 @@ export function useVideoPlaybackClock({
             setCurrentTime(exactPausedTime);
             lockedLoopSceneIdxRef.current = null;
         } else if (playbackModeRef.current === "loop-angle") {
-            const t = currentTimeRef.current;
-            const idx = sceneBoundsRef.current.findIndex((b) => t >= b.start && t < b.end);
-            lockedLoopSceneIdxRef.current = idx >= 0 ? idx : null;
+            lockLoopSceneAt(currentTimeRef.current);
         }
         isPlayingRef.current = !wasPlaying;
         setIsPlaying(!wasPlaying);
-    }, [liveClock]);
+    }, [liveClock, lockLoopSceneAt]);
 
     const seekTo = useCallback((time: number) => {
         const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
         rVfcAnchorRef.current = { time: safeTime, perfNow: performance.now() };
         currentTimeRef.current = safeTime;
-        if (playbackModeRef.current === "loop-angle") {
-            const idx = sceneBoundsRef.current.findIndex((b) => safeTime >= b.start && safeTime < b.end);
-            lockedLoopSceneIdxRef.current = idx >= 0 ? idx : null;
-        } else {
-            lockedLoopSceneIdxRef.current = null;
-        }
+        if (playbackModeRef.current === "loop-angle") lockLoopSceneAt(safeTime);
+        else lockedLoopSceneIdxRef.current = null;
         liveClock.emit(safeTime);
         setCurrentTime(safeTime);
         setSeekNonce((n) => n + 1);
-    }, [liveClock]);
+    }, [liveClock, lockLoopSceneAt]);
 
     const syncTimeFromVideo = useCallback((mediaTime: number, mediaDuration?: number) => {
         if (!Number.isFinite(mediaTime)) return;
@@ -196,11 +203,7 @@ export function useVideoPlaybackClock({
         const curTotal = totalDurationRef.current;
 
         if (playbackModeRef.current === "loop-angle") {
-            const prev = currentTimeRef.current;
-            const lockedIdx = lockedLoopSceneIdxRef.current;
-            const active = (lockedIdx !== null ? sceneBoundsRef.current[lockedIdx] : undefined)
-                ?? sceneBoundsRef.current.find((b) => prev >= b.start && prev < b.end);
-            if (active && lockedIdx === null) lockedLoopSceneIdxRef.current = active.idx;
+            const active = resolveLockedLoopBound(currentTimeRef.current);
             const { hasReHook, preStoryDur, hookOffset, storyOffset } = getTimelineStructure(videoDraftRef.current.scenes || []);
             // Hook/Re-Hook wraps with custom jumps are owned exclusively by `syncTimelineTick` (0.022s cut) to prevent double-seeks
             const ownedByVideoSync = Boolean(active && active.start < preStoryDur && (hasReHook || hookOffset > 0 || storyOffset > 0));
@@ -239,7 +242,7 @@ export function useVideoPlaybackClock({
                 onPersistDuration(mediaDuration);
             }
         }
-    }, [onPersistDuration, seekTo, videoDraftRef]);
+    }, [onPersistDuration, resolveLockedLoopBound, seekTo, videoDraftRef]);
 
     return {
         isPlaying,

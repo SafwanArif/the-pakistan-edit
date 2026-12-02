@@ -14,7 +14,8 @@ import { del, get, set } from "idb-keyval";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";
 import { useVideoPlaybackClock } from "./useVideoPlaybackClock";
 import { canUseServerIngest, deleteServerCachedVideo } from "../utils/serverCapabilities";
-import { extractAudioM4aBlob, extractKeyframeTimesFromFrameIndex, inspectVideoBlob } from "../utils/clientMediaInspector";
+import { extractKeyframeTimesFromFrameIndex, inspectVideoBlob, type LocatedIsoBmffMoov } from "../utils/clientMediaInspector";
+import { extractAudioM4aBlob } from "../utils/m4aAudioRemuxer";
 import { STORAGE_KEYS } from "../utils/storageKeys";
 import {
     inferAspectRatioFromDimensions,
@@ -26,8 +27,6 @@ import {
     uploadWithTelemetry,
 } from "../utils/videoIngestHelpers";
 
-export { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields };
-
 const validDuration = (d?: number | null): number | undefined =>
     typeof d === "number" && Number.isFinite(d) && d > 0 ? d : undefined;
 
@@ -35,6 +34,17 @@ const releaseVideoSource = (url?: string) => {
     if (!url) return;
     if (url.startsWith("blob:")) revokeBlobUrl(url);
     else deleteServerCachedVideo(url);
+};
+
+const fetchSourceFrameIndex = async (url: string, signal: AbortSignal): Promise<SourceFrameIndex | undefined> => {
+    try {
+        const res = await fetch(url, { signal });
+        return res.ok ? (await res.json() as SourceFrameIndex) : undefined;
+    } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") throw err;
+        console.warn("SOURCE_FRAME_INDEX_LOAD_FAILED", err);
+        return undefined;
+    }
 };
 
 /**
@@ -71,8 +81,8 @@ export const useVideoDraftState = () => {
         setCompanionAudioUrl(next);
     }, []);
 
-    const createCompanionAudioUrlForBlob = useCallback(async (blob: Blob): Promise<string> => {
-        const m4aBlob = await extractAudioM4aBlob(blob).catch(() => null);
+    const createCompanionAudioUrlForBlob = useCallback(async (blob: Blob, preLocatedMoov?: LocatedIsoBmffMoov | null): Promise<string> => {
+        const m4aBlob = await extractAudioM4aBlob(blob, preLocatedMoov).catch(() => null);
         return URL.createObjectURL(m4aBlob ?? blob);
     }, []);
 
@@ -140,11 +150,11 @@ export const useVideoDraftState = () => {
             if (options?.preserveScenes || controller.signal.aborted) return;
             const fallbackUrl = URL.createObjectURL(blob);
             setIngestStatus("INSPECTING CODECS & AUDIO RAIL...");
-            const [meta, inspected, audioUrl] = await Promise.all([
+            const [meta, inspected] = await Promise.all([
                 probeVideoMetadata(fallbackUrl, controller.signal),
                 inspectVideoBlob(blob).catch(() => null),
-                createCompanionAudioUrlForBlob(blob),
             ]);
+            const audioUrl = await createCompanionAudioUrlForBlob(blob, inspected?.locatedMoov);
             if (controller.signal.aborted) {
                 revokeBlobUrl(fallbackUrl);
                 revokeBlobUrl(audioUrl);
@@ -214,11 +224,7 @@ export const useVideoDraftState = () => {
                 setIngestStatus("PROBING ASPECT RATIO & DURATION...");
                 meta = await probeVideoMetadata(uploadedServerUrl, controller.signal);
             }
-            if (isStaleUpload()) {
-                deleteServerCachedVideo(uploadedServerUrl);
-                uploadedServerUrl = undefined;
-                return;
-            }
+            if (isStaleUpload()) return;
 
             const current = options?.preserveScenes ? videoDraftRef.current : resetClipBoundFields(videoDraftRef.current);
             const nextRatio = options?.preserveScenes ? current.aspectRatio : (meta?.aspectRatio ?? current.aspectRatio);
@@ -227,21 +233,10 @@ export const useVideoDraftState = () => {
                 ? current.scenes
                 : calculatePsychologyPacedScenes(clipDuration, current.scenes);
 
-            let sourceFrameIndex: SourceFrameIndex | undefined;
-            if (upload.frameIndexUrl) {
-                try {
-                    const frameIndexResponse = await fetch(upload.frameIndexUrl, { signal: controller.signal });
-                    if (frameIndexResponse.ok) sourceFrameIndex = await frameIndexResponse.json() as SourceFrameIndex;
-                } catch (err) {
-                    if (err instanceof DOMException && err.name === "AbortError") throw err;
-                    console.warn("SOURCE_FRAME_INDEX_LOAD_FAILED", err);
-                }
-            }
-            if (isStaleUpload()) {
-                deleteServerCachedVideo(uploadedServerUrl);
-                uploadedServerUrl = undefined;
-                return;
-            }
+            const sourceFrameIndex = upload.frameIndexUrl
+                ? await fetchSourceFrameIndex(upload.frameIndexUrl, controller.signal)
+                : undefined;
+            if (isStaleUpload()) return;
 
             if (previousUrl?.startsWith("blob:")) revokeBlobUrl(previousUrl);
             else if (!options?.preserveScenes && previousUrl && previousUrl !== uploadedServerUrl) deleteServerCachedVideo(previousUrl);
@@ -265,13 +260,13 @@ export const useVideoDraftState = () => {
             });
             void del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
         } catch (err) {
-            if (uploadedServerUrl) deleteServerCachedVideo(uploadedServerUrl);
             if (controller.signal.aborted) return;
             if (err instanceof DOMException && err.name === "AbortError") return;
             if (err instanceof Error && err.message === "Upload aborted") return;
             console.error("VIDEO_INGEST_CLIENT_ERROR:", err);
             await commitLocalBlobFallback();
         } finally {
+            if (uploadedServerUrl) deleteServerCachedVideo(uploadedServerUrl);
             if (ingestAbortRef.current === controller) {
                 ingestAbortRef.current = null;
                 setIsOptimisingVideo(false);
@@ -315,39 +310,40 @@ export const useVideoDraftState = () => {
             setVideoDraft(draft);
             setIsMounted(true);
 
-            // Build pure `.m4a` companion audio rail for local `blob:` sessions on reload (`A5`)
-            if (savedBlob && hydratedUrl?.startsWith("blob:")) {
-                void createCompanionAudioUrlForBlob(savedBlob).then((audioUrl) => {
-                    if (cancelled || videoDraftRef.current.videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
-                    replaceCompanionAudioUrl(audioUrl);
-                }).catch(() => {});
-            }
-
-            // Rehydrate transient in-memory keyframe & codec inspection from IndexedDB blob on reload
-            if (savedBlob && (!draft.sourceKeyframeTimes?.length || !draft.sourceMediaInfo)) {
-                void inspectVideoBlob(savedBlob).then((inspected) => {
-                    if (cancelled || !inspected) return;
-                    setVideoDraft((curr) => {
-                        if (curr.videoUrl !== hydratedUrl) return curr;
-                        return {
-                            ...curr,
-                            sourceFps: curr.sourceFps ?? inspected.mediaInfo.exactFps,
-                            sourceKeyframeTimes: curr.sourceKeyframeTimes?.length
-                                ? curr.sourceKeyframeTimes
-                                : (inspected.keyframeTimes.length ? inspected.keyframeTimes : undefined),
-                            sourceMediaInfo: curr.sourceMediaInfo ? { ...inspected.mediaInfo, ...curr.sourceMediaInfo } : inspected.mediaInfo,
-                        };
-                    });
-                }).catch(() => {});
+            // Rehydrate transient codec/keyframe metadata and `.m4a` companion audio rail from IDB blob with a single `moov` read
+            const needsAudioRail = Boolean(savedBlob && hydratedUrl?.startsWith("blob:"));
+            const needsInspection = Boolean(savedBlob && (!draft.sourceKeyframeTimes?.length || !draft.sourceMediaInfo));
+            if (savedBlob && (needsAudioRail || needsInspection)) {
+                void (async () => {
+                    const inspected = await inspectVideoBlob(savedBlob).catch(() => null);
+                    if (cancelled) return;
+                    if (needsInspection && inspected) {
+                        setVideoDraft((curr) => {
+                            if (curr.videoUrl !== hydratedUrl) return curr;
+                            return {
+                                ...curr,
+                                sourceFps: curr.sourceFps ?? inspected.mediaInfo.exactFps,
+                                sourceKeyframeTimes: curr.sourceKeyframeTimes?.length
+                                    ? curr.sourceKeyframeTimes
+                                    : (inspected.keyframeTimes.length ? inspected.keyframeTimes : undefined),
+                                sourceMediaInfo: curr.sourceMediaInfo ? { ...inspected.mediaInfo, ...curr.sourceMediaInfo } : inspected.mediaInfo,
+                            };
+                        });
+                    }
+                    if (needsAudioRail) {
+                        const audioUrl = await createCompanionAudioUrlForBlob(savedBlob, inspected?.locatedMoov).catch(() => undefined);
+                        if (!audioUrl) return;
+                        if (cancelled || videoDraftRef.current.videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
+                        replaceCompanionAudioUrl(audioUrl);
+                    }
+                })();
             }
 
             // Lazily rehydrate sourceFrameIndex in memory without bloating IndexedDB
             if (draft.sourceFrameLogUrl && !draft.sourceFrameIndex) {
                 const frameUrl = draft.sourceFrameLogUrl;
-                void fetch(frameUrl, { signal: ac.signal }).then(async (res) => {
-                    if (!res.ok || cancelled) return;
-                    const idx = await res.json() as SourceFrameIndex;
-                    if (!cancelled) setVideoDraft((curr) => (curr.sourceFrameLogUrl === frameUrl ? { ...curr, sourceFrameIndex: idx } : curr));
+                void fetchSourceFrameIndex(frameUrl, ac.signal).then((idx) => {
+                    if (!cancelled && idx) setVideoDraft((curr) => (curr.sourceFrameLogUrl === frameUrl ? { ...curr, sourceFrameIndex: idx } : curr));
                 }).catch(() => {});
             }
 
@@ -378,13 +374,24 @@ export const useVideoDraftState = () => {
         return () => { cancelled = true; ac.abort(); };
     }, [createCompanionAudioUrlForBlob, ingestVideoBlob, replaceCompanionAudioUrl, scheduleDraftSave]);
 
-    const clearVideo = useCallback(async () => {
+    const releaseDraftMedia = useCallback((includeScenes: boolean) => {
         abortInFlightIngest();
         cancelDraftSave();
         resetPlaybackState();
         const current = videoDraftRef.current;
-        releaseVideoSource(current.videoUrl);
+        if (includeScenes) {
+            revokeDraftBlobUrls(current);
+            deleteServerCachedVideo(current.videoUrl);
+            for (const s of current.scenes || []) deleteServerCachedVideo(s.mediaUrl);
+        } else {
+            releaseVideoSource(current.videoUrl);
+        }
         replaceCompanionAudioUrl(undefined);
+        return current;
+    }, [abortInFlightIngest, cancelDraftSave, replaceCompanionAudioUrl, resetPlaybackState]);
+
+    const clearVideo = useCallback(async () => {
+        const current = releaseDraftMedia(false);
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
         await commitDraft({
             ...resetClipBoundFields(current),
@@ -394,20 +401,16 @@ export const useVideoDraftState = () => {
             sourceName: "",
             creditName: "",
         }, true);
-    }, [abortInFlightIngest, cancelDraftSave, commitDraft, replaceCompanionAudioUrl, resetPlaybackState]);
+    }, [commitDraft, releaseDraftMedia]);
 
     const resetVideoDraft = useCallback(async () => {
-        abortInFlightIngest();
-        cancelDraftSave();
-        const current = videoDraftRef.current;
-        revokeDraftBlobUrls(current);
-        replaceCompanionAudioUrl(undefined);
-        deleteServerCachedVideo(current.videoUrl);
-        for (const s of current.scenes || []) deleteServerCachedVideo(s.mediaUrl);
-        resetPlaybackState();
+        releaseDraftMedia(true);
         await commitDraft(createDefaultVideoDraft(), true);
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
-    }, [abortInFlightIngest, cancelDraftSave, commitDraft, replaceCompanionAudioUrl, resetPlaybackState]);
+    }, [commitDraft, releaseDraftMedia]);
+
+    const { resetPlaybackState: _omitReset, ...playbackApi } = playback;
+    void _omitReset;
 
     return {
         isMounted,
@@ -419,15 +422,7 @@ export const useVideoDraftState = () => {
         isOptimisingVideo,
         ingestStatus,
         ingestVideoBlob,
-        isPlaying: playback.isPlaying,
-        togglePlay: playback.togglePlay,
-        playbackMode: playback.playbackMode,
-        setPlaybackMode: playback.setPlaybackMode,
-        currentTime: playback.currentTime,
-        liveClock: playback.liveClock,
-        seekNonce: playback.seekNonce,
-        seekTo: playback.seekTo,
         isMuted: Boolean(videoDraft.isMuted),
-        syncTimeFromVideo: playback.syncTimeFromVideo,
+        ...playbackApi,
     };
 };

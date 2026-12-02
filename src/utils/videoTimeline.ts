@@ -1,5 +1,5 @@
 import type { SourceFrameIndex, VideoDraft, VideoKeyframe } from "../types/news";
-import { clamp, finiteOr, getSceneMediaSpans, getTimelineStructure, type SceneMediaSpan } from "./sceneTimeline";
+import { clamp, findSceneSpanAtTime, finiteOr, getSceneMediaSpans, getTimelineStructure } from "./sceneTimeline";
 
 /** Parses `HH:MM:SS(.frac)`, `MM:SS(.frac)`, or raw seconds into a non-negative number of seconds. */
 export const parseTimeInput = (raw: string): number | null => {
@@ -246,27 +246,17 @@ export const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number,
     return Math.max(0, (safeDelta > 0 ? Math.floor(scaled + 1e-7) + safeDelta : Math.ceil(scaled - 1e-7) + safeDelta) / safeFps);
 };
 
-const findSpanAtTime = (spans: readonly SceneMediaSpan[], t: number): SceneMediaSpan | undefined => {
-    for (let i = 0; i < spans.length; i++) {
-        const sp = spans[i]!;
-        if (t < sp.end || i === spans.length - 1) return sp;
-    }
-    return undefined;
-};
-
 /** Maps timeline timecode (seconds) to the underlying video clip timestamp across Hook, Re-Hook, Story, and custom-offset Angles. */
 export const timelineTimeToMediaTime = (draft: VideoDraft, timelineTime: number): number => {
     const safeT = Math.max(0, finiteOr(timelineTime, 0));
-    const spans = getSceneMediaSpans(draft.scenes || []);
-    const sp = findSpanAtTime(spans, safeT);
+    const sp = findSceneSpanAtTime(getSceneMediaSpans(draft.scenes || []), safeT);
     return sp ? sp.mediaStart + (safeT - sp.start) : safeT;
 };
 
 /** Wraps timeline-mapped media time within the active scene's loop anchor `[anchor, clipDuration]` so excised footage never replays. */
 export const wrapMediaTime = (draft: VideoDraft, timelineTime: number, clipDuration: number): number => {
     const safeT = Math.max(0, finiteOr(timelineTime, 0));
-    const spans = getSceneMediaSpans(draft.scenes || []);
-    const sp = findSpanAtTime(spans, safeT);
+    const sp = findSceneSpanAtTime(getSceneMediaSpans(draft.scenes || []), safeT);
     const raw = sp ? sp.mediaStart + (safeT - sp.start) : safeT;
     if (!Number.isFinite(clipDuration) || clipDuration <= 0) return raw;
     const { preStoryDur } = getTimelineStructure(draft.scenes || []);
@@ -287,11 +277,10 @@ export const mediaTimeToTimelineTime = (
     if (!scenes.length) return safeMedia;
 
     const spans = getSceneMediaSpans(scenes);
-    const cur = findSpanAtTime(spans, safeCurrent);
+    const cur = findSceneSpanAtTime(spans, safeCurrent);
     if (!cur) return safeMedia;
 
-    const { hasReHook, storyIdx, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
-    const hasCustomJump = hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook;
+    const { hasPreStoryCut } = getTimelineStructure(scenes);
     const prev = cur.idx > 0 ? spans[cur.idx - 1] : undefined;
     const next = cur.idx + 1 < spans.length ? spans[cur.idx + 1] : undefined;
 
@@ -316,8 +305,7 @@ export const mediaTimeToTimelineTime = (
         }
     }
 
-    const isPreStory = storyIdx >= 0 ? cur.idx < storyIdx : (cur.idx === 0 || (hasReHook && cur.idx === 1));
-    if (hasCustomJump && isPreStory) {
+    if (hasPreStoryCut && cur.isPreStory) {
         return clamp(cur.start + Math.max(0, safeMedia - cur.mediaStart), cur.start, cur.end);
     }
 

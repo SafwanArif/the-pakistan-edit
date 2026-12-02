@@ -3,7 +3,8 @@ import { createDefaultVideoDraft } from "../../types/news";
 import { VideoDraftResolver } from "../../app/admin/utils/dataAccessors";
 import { buildGlobalMotionFilters, buildOutroMotionFilters, buildSceneFilterStages } from "../../lib/server/ffmpegSceneGraph";
 import { insertTextAtCursor, wrapSelectionWithSyntax } from "../../app/admin/utils/domUtils";
-import { GET as exportGet, POST as exportPost, SAFE_EXPORT_ID_RE } from "../../app/api/video/export/route";
+import { GET as exportGet, POST as exportPost } from "../../app/api/video/export/route";
+import { SAFE_EXPORT_ID_RE } from "../../lib/server/videoMedia";
 import { POST as transcribePost } from "../../app/api/video/transcribe/route";
 
 describe("Round 5 regression tests", () => {

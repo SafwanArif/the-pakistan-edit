@@ -1,4 +1,5 @@
 import type { SubtitleSegment } from "../types/news";
+import { generateShortId } from "./idUtils";
 
 export const SPEAKER_2_HEX = "#E2C275";
 export const SPEAKER_2_ASS_BGR = "&H0075C2E2&";
@@ -203,13 +204,11 @@ const scanLineFillers = (body: string, baseOffset: number): { after: string; del
     while (changed && ++guard <= 6) {
         changed = false;
         for (const rule of FILLER_RULES) {
-            const re = new RegExp(rule.re.source, rule.re.flags);
             const matches: { delStart: number; delEnd: number }[] = [];
-            let m: RegExpExecArray | null;
-            while ((m = re.exec(cur)) !== null) {
-                if (m[0].length === 0) break;
-                const delStart = m.index;
-                const delEnd = rule.keepGroup1 ? m.index + m[0].length - (m[1]?.length ?? 0) : m.index + m[0].length;
+            for (const m of cur.matchAll(rule.re)) {
+                if (!m[0].length) continue;
+                const delStart = m.index ?? 0;
+                const delEnd = rule.keepGroup1 ? delStart + m[0].length - (m[1]?.length ?? 0) : delStart + m[0].length;
                 if (delEnd > delStart) matches.push({ delStart, delEnd });
             }
             if (!matches.length) continue;
@@ -308,28 +307,17 @@ export const joinConsecutiveCues = (a: SubtitleSegment, b: SubtitleSegment): Sub
 /** Splits a single subtitle line containing two speakers into a BBC/Netflix leading-dash dual-speaker cue. */
 export const splitCueToDualSpeaker = (seg: SubtitleSegment): SubtitleSegment => {
     const clean = seg.text.trim().replace(/^-\s*/, "");
-    const sentenceBreak = clean.match(/^(.+?[.!?۔؟]["'”’)\]]*)\s+(.+)$/);
+    const split = clean.match(/^(.+?[.!?۔؟]["'”’)\]]*)\s+(.+)$/) ?? clean.match(/^(.+?[,;:—–،؛]["'”’)\]]*)\s+(.+)$/);
     let part1: string;
     let part2: string;
-    if (sentenceBreak && sentenceBreak[1] && sentenceBreak[2]) {
-        part1 = sentenceBreak[1].trim();
-        part2 = sentenceBreak[2].trim();
+    if (split?.[1] && split[2]) {
+        part1 = split[1].trim();
+        part2 = split[2].trim();
     } else {
-        const clauseBreak = clean.match(/^(.+?[,;:—–،؛]["'”’)\]]*)\s+(.+)$/);
-        if (clauseBreak && clauseBreak[1] && clauseBreak[2]) {
-            part1 = clauseBreak[1].trim();
-            part2 = clauseBreak[2].trim();
-        } else {
-            const words = clean.split(/\s+/).filter(Boolean);
-            if (words.length >= 2) {
-                const mid = Math.ceil(words.length / 2);
-                part1 = words.slice(0, mid).join(" ");
-                part2 = words.slice(mid).join(" ");
-            } else {
-                part1 = clean;
-                part2 = "";
-            }
-        }
+        const words = clean.split(/\s+/).filter(Boolean);
+        const mid = Math.ceil(words.length / 2);
+        part1 = words.length >= 2 ? words.slice(0, mid).join(" ") : clean;
+        part2 = words.length >= 2 ? words.slice(mid).join(" ") : "";
     }
     return {
         id: seg.id,
@@ -348,7 +336,7 @@ export const createAdjacentSubtitle = (
     maxDuration?: number
 ): SubtitleSegment => {
     const cur = segments[index];
-    const id = `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = `sub-${generateShortId()}`;
     if (!cur) return { id, start: 0, end: 1.2, text: "" };
 
     if (position === "above") {

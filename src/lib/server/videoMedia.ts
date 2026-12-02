@@ -2,10 +2,13 @@ import { spawn } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { Readable } from "stream";
+import { NextResponse } from "next/server";
 import { clamp, type SourceMediaInfo } from "@/types/news";
 
 export const CACHE_DIR = path.join(process.cwd(), ".next", "cache", "tpe-videos");
 export const SAFE_MEDIA_ID_RE = /^media-[a-zA-Z0-9_-]+\.mp4$/;
+export const SAFE_EXPORT_ID_RE = /^export-\d+-[a-f0-9]{8}\.mp4$/;
 export const AUDIO_SIDECAR_SUFFIX = ".tpe-audio.m4a";
 const STALE_EXPORT_TEMP_RE = /^(exp|subs|filter|export|audio|raw)-/;
 const MAX_LINE_BUF_CHARS = 65_536;
@@ -20,11 +23,74 @@ export const getFilterComplexScriptFlag = (): Promise<"-/filter_complex" | "-fil
     if (!filterScriptFlagPromise) {
         filterScriptFlagPromise = spawnExec("ffmpeg", ["-h", "long"], { timeoutMs: 5000 })
             .then(({ stdout, stderr }) =>
-                `${stdout}\n${stderr}`.includes("-filter_complex_script") ? "-filter_complex_script" : "-/filter_complex"
+                `${stdout}\n${stderr}`.includes("-filter_complex_script") ? ("-filter_complex_script" as const) : ("-/filter_complex" as const)
             )
-            .catch(() => "-/filter_complex");
+            .catch(() => {
+                filterScriptFlagPromise = null;
+                return "-/filter_complex" as const;
+            });
     }
     return filterScriptFlagPromise;
+};
+
+/** Blocks serverless runtimes (501) and already-aborted requests (499) before heavy local media work. */
+export const guardLocalMediaRoute = (request: Request, serverlessMessage: string): Response | null => {
+    if (process.env.VERCEL === "1") return NextResponse.json({ error: serverlessMessage }, { status: 501 });
+    if (request.signal.aborted) return new Response(null, { status: 499 });
+    return null;
+};
+
+/** Uniform terminal error response for local media routes (499 on abort, 500 JSON with tagged server log). */
+export const handleRouteError = (request: Request, error: unknown, logTag: string, fallbackMessage: string): Response => {
+    if (request.signal.aborted) return new Response(null, { status: 499 });
+    const message = error instanceof Error ? error.message : fallbackMessage;
+    console.error(`${logTag}:`, message);
+    return NextResponse.json({ error: message }, { status: 500 });
+};
+
+/** Returns a verified non-empty `.tpe-audio.m4a` sidecar path & size for `mp4Path`, or `null` if absent. */
+export const resolveAudioSidecar = async (mp4Path: string): Promise<{ path: string; size: number } | null> => {
+    const sidecarPath = `${mp4Path}${AUDIO_SIDECAR_SUFFIX}`;
+    const stat = await fs.promises.stat(sidecarPath).catch(() => null);
+    return stat?.isFile() && stat.size > 0 ? { path: sidecarPath, size: stat.size } : null;
+};
+
+/** Parses FFmpeg `-progress pipe:1` stdout lines into deduplicated progress, speed, and ETA callbacks. */
+export const createFfmpegProgressListener = (
+    durationSec: number,
+    opts: {
+        maxPct?: number;
+        onUpdate: (info: { pct: number; outSec: number; speed?: string; etaSec?: number }) => void;
+        onEnd?: () => void;
+    }
+): ((line: string) => void) => {
+    let lastPct = -1;
+    let latestSpeed = "";
+    let latestOutSec = 0;
+    const maxPct = opts.maxPct ?? 99;
+    return (line: string) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("speed=")) {
+            const sp = trimmed.slice(6).trim();
+            if (sp && sp !== "N/A") latestSpeed = sp;
+        } else if (trimmed === "progress=end") {
+            opts.onEnd?.();
+        } else {
+            const pct = parseFfmpegProgressPercent(trimmed, durationSec, maxPct);
+            if (pct === null) return;
+            if (trimmed.startsWith("out_time_us=")) {
+                const us = Number(trimmed.slice(12));
+                if (Number.isFinite(us) && us > 0) latestOutSec = us / 1_000_000;
+            }
+            if (pct === lastPct) return;
+            lastPct = pct;
+            const speedNum = Number.parseFloat(latestSpeed);
+            const etaSec = Number.isFinite(speedNum) && speedNum > 0.05 && durationSec > latestOutSec
+                ? Math.max(1, Math.round((durationSec - latestOutSec) / speedNum))
+                : undefined;
+            opts.onUpdate({ pct, outSec: latestOutSec, speed: latestSpeed || undefined, etaSec });
+        }
+    };
 };
 
 /** Returns a safe multi-core worker thread count leaving 2 threads free for UI & OS responsiveness. */
@@ -330,13 +396,11 @@ export const resolveCachedVideoPath = async (rawUrl?: string): Promise<string | 
     }
 };
 
-/** Cancellation-safe Web ReadableStream around `fs.createReadStream` with optional post-stream unlink. */
+/** Cancellation-safe Web ReadableStream around `fs.createReadStream` via Node 24 native `Readable.toWeb`. */
 export const createFileWebStream = (
     filePath: string,
     options: { start?: number; end?: number; unlinkOnClose?: boolean } = {}
 ): ReadableStream<Uint8Array> => {
-    let nodeStream: fs.ReadStream | null = null;
-    let closed = false;
     let unlinked = false;
     const cleanupFile = () => {
         if (options.unlinkOnClose && !unlinked) {
@@ -344,41 +408,13 @@ export const createFileWebStream = (
             void fs.promises.unlink(filePath).catch(() => {});
         }
     };
-
-    return new ReadableStream<Uint8Array>({
-        start(controller) {
-            try {
-                const streamOpts = options.start !== undefined && options.end !== undefined
-                    ? { start: options.start, end: options.end, highWaterMark: 256 * 1024 }
-                    : { highWaterMark: 256 * 1024 };
-                nodeStream = fs.createReadStream(filePath, streamOpts);
-                nodeStream.once("close", cleanupFile);
-                nodeStream.on("data", (chunk: Buffer | string) => {
-                    if (closed) return;
-                    try {
-                        const bytes = typeof chunk === "string" ? Buffer.from(chunk) : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-                        controller.enqueue(bytes);
-                        if ((controller.desiredSize ?? 0) <= 0) nodeStream?.pause();
-                    } catch {
-                        closed = true;
-                        nodeStream?.destroy();
-                    }
-                });
-                nodeStream.once("end", () => { if (!closed) { closed = true; try { controller.close(); } catch { /* closed */ } } });
-                nodeStream.once("error", (err) => { if (!closed) { closed = true; try { controller.error(err); } catch { /* errored */ } } });
-            } catch (err) {
-                closed = true;
-                cleanupFile();
-                throw err;
-            }
-        },
-        pull() { if (!closed) nodeStream?.resume(); },
-        cancel() {
-            closed = true;
-            if (nodeStream) { nodeStream.destroy(); nodeStream = null; }
-            else cleanupFile();
-        },
-    });
+    const streamOpts = options.start !== undefined && options.end !== undefined
+        ? { start: options.start, end: options.end, highWaterMark: 256 * 1024 }
+        : { highWaterMark: 256 * 1024 };
+    const nodeStream = fs.createReadStream(filePath, streamOpts);
+    nodeStream.once("close", cleanupFile);
+    nodeStream.once("error", cleanupFile);
+    return Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 };
 
 interface ProbedMediaFile {

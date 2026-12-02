@@ -3,12 +3,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
     classifyPlaybackProfile,
-    extractAudioM4aBlob,
     extractKeyframeTimesFromFrameIndex,
     findNearestKeyframe,
     inspectVideoBlob,
     parseMoovBuffer,
 } from "../../app/admin/utils/clientMediaInspector";
+import { extractAudioM4aBlob } from "../../app/admin/utils/m4aAudioRemuxer";
 
 const concatBytes = (...chunks: Uint8Array[]): Uint8Array => {
     const total = chunks.reduce((s, c) => s + c.length, 0);

@@ -43,6 +43,16 @@ export const computeKenBurnsMul = (isImage: boolean, time: number, sceneStart: n
     return 1 + 0.04 * clamp(elapsed / (Number.isFinite(sceneDuration) ? Math.max(sceneDuration, 0.1) : 0.1), 0, 1);
 };
 
+/** Computes 4:5 letterbox container height (`hContain..canvasH`) for `zoom` (`0..100` interpolates Contain->Fill). */
+export const compute45BoxHeight = (zoom: number | undefined, canvasH: number, hContain: number): number =>
+    Math.min(canvasH, hContain + (clamp(Number.isFinite(zoom) ? zoom! : 0, 0, 100) / 100) * (canvasH - hContain));
+
+/** Computes 4:5 effective media scale (`>= 1.0`) across `0%..100%` (Contain->Fill) and `100%..200%` (Punch-in). */
+export const compute45EffScale = (zoom: number | undefined, scaleFill: number): number => {
+    const z = clamp(Number.isFinite(zoom) ? zoom! : 0, 0, 200);
+    return (1.0 + (Math.min(100, z) / 100) * (scaleFill - 1.0)) * (z > 100 ? z / 100 : 1);
+};
+
 /** Single zero-allocation 4:5 Contain/Fill/Punch framing engine shared 1:1 between React & 120Hz `rAF` PLL. */
 export const compute45FrameLayout = (
     dimensions: CardDimensions,
@@ -54,12 +64,9 @@ export const compute45FrameLayout = (
     const r = sanitizeAspect(aspect);
     const H_cont = Math.min(dimensions.height, dimensions.width / r);
     const scaleFill = Math.max(1.0, dimensions.height / H_cont);
-    const z = clamp(framing.zoom ?? 0, 0, 200);
-    const t = Math.min(100, z) / 100;
-    const punchScale = z > 100 ? z / 100 : 1;
     const kb = Number.isFinite(kenBurnsMul) && kenBurnsMul > 0 ? kenBurnsMul : 1;
-    const effScale = (1.0 + t * (scaleFill - 1.0)) * punchScale * kb;
-    const containerH = H_cont + t * (dimensions.height - H_cont);
+    const effScale = compute45EffScale(framing.zoom, scaleFill) * kb;
+    const containerH = compute45BoxHeight(framing.zoom, dimensions.height, H_cont);
     const panX = (0.5 - (framing.posX ?? 50) / 100) * (effScale - 1) * dimensions.width;
     const topY = getTopBoxOffsetY(framing.posY, dimensions.height, containerH);
     const mediaY = topY - Math.max(0, H_cont * effScale - containerH) / 2;

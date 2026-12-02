@@ -51,6 +51,11 @@ const getSafeDuration = (el: HTMLMediaElement | null, fallback?: HTMLMediaElemen
     return 10;
 };
 
+const snapAudioToTime = (audio: HTMLAudioElement, video: HTMLVideoElement, targetSec: number, resetVideoRate = true): void => {
+    if (resetVideoRate) video.playbackRate = 1;
+    safeSetMediaTime(audio, clampMediaTarget(targetSec, getSafeDuration(audio, video)));
+};
+
 /**
  * Owns the decoupled pure-`.m4a` companion `<audio>` rail & `AbortSignal`-scoped Video-Follower Lock:
  * per-element gesture unlock (`A1`/`A12`), painted-frame launch (`A2`/`A3`/`A11`), and single `engineStateRef` (`A4`).
@@ -225,8 +230,7 @@ export const useCompanionAudioLock = ({
                 if (Math.abs(drift) > 0.5 && performance.now() - lastAudioSnapAtRef.current >= VIDEO_FOLLOW_SNAP_COOLDOWN_MS) {
                     lastAudioSnapAtRef.current = performance.now();
                     avDiagRef.current.audioSnaps += 1;
-                    video.playbackRate = 1;
-                    safeSetMediaTime(audio, clampMediaTarget(video.currentTime, getSafeDuration(audio, video)));
+                    snapAudioToTime(audio, video, video.currentTime);
                 }
             }
         }, 250);
@@ -320,7 +324,7 @@ export const useCompanionAudioLock = ({
         const paintedTime = await waitForNextVideoFrame(video, { signal, timeoutMs: 1200 });
         if (stopIfInactive()) return true;
         if (paintedTime !== null && !audio.paused && !audio.seeking && Math.abs(paintedTime - audio.currentTime) > 0.25) {
-            safeSetMediaTime(audio, clampMediaTarget(paintedTime, getSafeDuration(audio, video)));
+            snapAudioToTime(audio, video, paintedTime, false);
         }
 
         audioMasterStartedAtRef.current = performance.now();
@@ -348,8 +352,7 @@ export const useCompanionAudioLock = ({
                         consecutiveSnapFramesRef.current = 0;
                         lastAudioSnapAtRef.current = nowMs;
                         avDiagRef.current.audioSnaps += 1;
-                        video.playbackRate = 1;
-                        safeSetMediaTime(audio, clampMediaTarget(adj.targetAudioTime, getSafeDuration(audio, video)));
+                        snapAudioToTime(audio, video, adj.targetAudioTime);
                     }
                 } else {
                     consecutiveSnapFramesRef.current = 0;

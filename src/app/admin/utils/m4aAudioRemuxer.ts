@@ -5,6 +5,7 @@ import {
     locateIsoBmffMoov,
     readFourCC,
     readUint64,
+    type LocatedIsoBmffMoov,
     type ParsedBox,
 } from "./clientMediaInspector";
 
@@ -26,13 +27,15 @@ const M4A_FTYP_BOX: Uint8Array = (() => {
  * in `< 25ms` with zero dependencies and zero video-byte reads (slices only audio chunks via `blob.slice()`).
  * Returns `null` for WebM/MKV, fragmented MP4 (`mvex`), or audio-less clips so callers fall back cleanly.
  */
-export const extractAudioM4aBlob = async (blob: Blob): Promise<Blob | null> => {
+export const extractAudioM4aBlob = async (blob: Blob, preLocatedMoov?: LocatedIsoBmffMoov | null): Promise<Blob | null> => {
     try {
         if (!blob || blob.size < 32) return null;
-        const probeHead = await blob.slice(0, 16).arrayBuffer();
-        if (probeHead.byteLength < 8 || new DataView(probeHead).getUint32(0, false) === 0x1a45dfa3) return null;
-
-        const located = await locateIsoBmffMoov(blob);
+        let located = preLocatedMoov ?? null;
+        if (!located) {
+            const probeHead = await blob.slice(0, 16).arrayBuffer();
+            if (probeHead.byteLength < 8 || new DataView(probeHead).getUint32(0, false) === 0x1a45dfa3) return null;
+            located = await locateIsoBmffMoov(blob);
+        }
         if (!located) return null;
         const { moovBuf } = located;
         const moovBytes = new Uint8Array(moovBuf);
@@ -156,12 +159,8 @@ export const extractAudioM4aBlob = async (blob: Blob): Promise<Blob | null> => {
         for (let c = 0; c < chunkCount; c++) {
             const absOff = mdatDataStart + newChunkRelOffsets[c]!;
             const dest = tableDestOffset + c * entryByteSize;
-            if (chunkOffsetBox.is64) {
-                newMoovView.setUint32(dest, Math.floor(absOff / 4294967296), false);
-                newMoovView.setUint32(dest + 4, absOff >>> 0, false);
-            } else {
-                newMoovView.setUint32(dest, absOff >>> 0, false);
-            }
+            if (chunkOffsetBox.is64) newMoovView.setBigUint64(dest, BigInt(Math.trunc(absOff)), false);
+            else newMoovView.setUint32(dest, absOff >>> 0, false);
         }
 
         const mdatHeader = new Uint8Array(mdatHeaderSize);
@@ -169,9 +168,7 @@ export const extractAudioM4aBlob = async (blob: Blob): Promise<Blob | null> => {
         writeFourCC(mdatHeader, 4, "mdat");
         if (use64Mdat) {
             mdatView.setUint32(0, 1, false);
-            const totalMdat = totalAudioBytes + 16;
-            mdatView.setUint32(8, Math.floor(totalMdat / 4294967296), false);
-            mdatView.setUint32(12, totalMdat >>> 0, false);
+            mdatView.setBigUint64(8, BigInt(Math.trunc(totalAudioBytes + 16)), false);
         } else {
             mdatView.setUint32(0, (totalAudioBytes + 8) >>> 0, false);
         }

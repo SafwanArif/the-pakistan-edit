@@ -44,54 +44,54 @@ const patchSceneFieldOrRoot = (
         ? patchSceneAt(draft, sceneIndex, { [field]: value }, sceneIndex === 0 ? { [field]: value } : undefined)
         : { ...draft, [field]: value };
 
+type ParsedDraftPath =
+    | { kind: "core"; field: keyof Draft }
+    | { kind: "extra"; prop: "heading" | "content" | "sourceName" | "sourcePrefix"; index: number }
+    | { kind: "slide"; slideNum: number; field: SlideAssetField }
+    | null;
+
+const parseDraftPath = (path: DraftPath): ParsedDraftPath => {
+    if (!path) return null;
+    if (CORE_FIELDS.has(path)) return { kind: "core", field: path as keyof Draft };
+    const extraMatch = path.match(EXTRA_SLIDE_PATH_RE);
+    if (extraMatch && Object.hasOwn(EXTRA_FIELD_KEY, extraMatch[1]!)) {
+        return { kind: "extra", prop: EXTRA_FIELD_KEY[extraMatch[1]! as ExtraSlideField], index: parseInt(extraMatch[2]!, 10) };
+    }
+    const slideMatch = path.match(SLIDE_ASSET_PATH_RE);
+    if (slideMatch) {
+        const slideNum = normalizeSlideNum(parseInt(slideMatch[1]!, 10));
+        const field = slideMatch[2]!;
+        if (slideNum !== null && SLIDE_ASSET_FIELDS.has(field)) return { kind: "slide", slideNum, field: field as SlideAssetField };
+    }
+    return null;
+};
+
 /** Resolves and immutably updates structured paths within the Carousel Draft model. */
 export const DraftResolver = {
     get: (path: DraftPath, draft: Draft): string | number | undefined => {
-        if (!path) return "";
-        if (CORE_FIELDS.has(path)) return (draft[path as keyof Draft] as string | number | undefined) ?? "";
-
-        const extraMatch = path.match(EXTRA_SLIDE_PATH_RE);
-        if (extraMatch) {
-            const field = extraMatch[1]!;
-            const slide = draft.extraSlides?.[parseInt(extraMatch[2]!, 10)];
-            if (!slide || !Object.hasOwn(EXTRA_FIELD_KEY, field)) return "";
-            const prop = EXTRA_FIELD_KEY[field as ExtraSlideField];
-            return prop === "sourcePrefix" ? (slide.sourcePrefix || "SOURCE:") : (slide[prop] ?? "");
+        const parsed = parseDraftPath(path);
+        if (!parsed) return "";
+        if (parsed.kind === "core") return (draft[parsed.field] as string | number | undefined) ?? "";
+        if (parsed.kind === "extra") {
+            const slide = draft.extraSlides?.[parsed.index];
+            if (!slide) return "";
+            return parsed.prop === "sourcePrefix" ? (slide.sourcePrefix || "SOURCE:") : (slide[parsed.prop] ?? "");
         }
-
-        const slideMatch = path.match(SLIDE_ASSET_PATH_RE);
-        if (slideMatch) {
-            const slideNum = normalizeSlideNum(parseInt(slideMatch[1]!, 10));
-            const field = slideMatch[2]!;
-            if (slideNum === null || !SLIDE_ASSET_FIELDS.has(field)) return "";
-            if (slideNum === 1) return (draft[field as keyof Draft] as string | number | undefined) ?? "";
-            return (draft.slideAssets?.[slideNum]?.[field as SlideAssetField] as string | number | undefined) ?? "";
-        }
-        return "";
+        if (parsed.slideNum === 1) return (draft[parsed.field as keyof Draft] as string | number | undefined) ?? "";
+        return (draft.slideAssets?.[parsed.slideNum]?.[parsed.field] as string | number | undefined) ?? "";
     },
 
     set: (path: DraftPath, value: string | number, draft: Draft): Draft => {
-        if (CORE_FIELDS.has(path)) return { ...draft, [path]: value };
-
-        const extraMatch = path.match(EXTRA_SLIDE_PATH_RE);
-        if (extraMatch) {
-            const field = extraMatch[1]!;
-            const index = parseInt(extraMatch[2]!, 10);
-            if (!Object.hasOwn(EXTRA_FIELD_KEY, field)) return draft;
+        const parsed = parseDraftPath(path);
+        if (!parsed) return draft;
+        if (parsed.kind === "core") return { ...draft, [parsed.field]: value };
+        if (parsed.kind === "extra") {
             const extraSlides = [...(draft.extraSlides || [])];
-            if (index < 0 || index > extraSlides.length) return draft;
-            extraSlides[index] = { ...(extraSlides[index] || { heading: "", content: "" }), [EXTRA_FIELD_KEY[field as ExtraSlideField]]: value as string };
+            if (parsed.index < 0 || parsed.index > extraSlides.length) return draft;
+            extraSlides[parsed.index] = { ...(extraSlides[parsed.index] || { heading: "", content: "" }), [parsed.prop]: value as string };
             return { ...draft, extraSlides };
         }
-
-        const slideMatch = path.match(SLIDE_ASSET_PATH_RE);
-        if (slideMatch) {
-            const slideNum = normalizeSlideNum(parseInt(slideMatch[1]!, 10));
-            const field = slideMatch[2]!;
-            if (slideNum === null || !SLIDE_ASSET_FIELDS.has(field)) return draft;
-            return DraftResolver.patchSlide(slideNum, { [field]: value } as Partial<SlideAsset>, draft);
-        }
-        return draft;
+        return DraftResolver.patchSlide(parsed.slideNum, { [parsed.field]: value } as Partial<SlideAsset>, draft);
     },
 
     /** Atomically patches multiple asset/framing fields for a single Carousel slide in one immutable update. */

@@ -7,7 +7,7 @@ import { revokeBlobUrl } from "@/utils/idUtils";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
-import { probeVideoMetadata, resetClipBoundFields } from "../hooks/useVideoDraftState";
+import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHelpers";
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
 import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar } from "./EditorialTools";

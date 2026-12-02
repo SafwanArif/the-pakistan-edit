@@ -52,7 +52,7 @@ import { DraftResolver, VideoDraftResolver } from "@/app/admin/utils/dataAccesso
 import { consumeNdjsonStream } from "@/app/admin/utils/ndjsonStream";
 import { parseScrubPillInput } from "@/app/admin/components/ScrubPillSlider";
 import { resolveSceneSubtitleSeekTime } from "@/app/admin/components/TimelineStoryboard";
-import { normalizeHydratedVideoDraft } from "@/app/admin/hooks/useVideoDraftState";
+import { normalizeHydratedVideoDraft } from "@/app/admin/utils/videoIngestHelpers";
 import { sanitize, getAnchorKeyword } from "@/app/admin/utils/textUtils";
 import { build45BoxHExpr, build45ScaleExpr, buildAudioFadeFilters, buildTopOffsetYExpr } from "@/lib/server/ffmpegFilters";
 import { buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
@@ -136,6 +136,7 @@ describe("getTimelineStructure", () => {
             hookOffset: 10,
             rehookOffset: 22,
             storyOffset: 2,
+            hasPreStoryCut: true,
         });
     });
 
@@ -155,6 +156,7 @@ describe("getTimelineStructure", () => {
             hookOffset: 0,
             rehookOffset: 0,
             storyOffset: 3,
+            hasPreStoryCut: true,
         });
     });
 });

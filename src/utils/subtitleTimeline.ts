@@ -1,5 +1,5 @@
 import type { VideoAspectRatio, VideoDraft, SubtitleSegment, TimelineScene } from "../types/news";
-import { finiteOr, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
+import { buildWrappedMediaSlices, findSceneSpanAtTime, finiteOr, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
 import { timelineTimeToMediaTime, wrapMediaTime } from "./videoTimeline";
 
 export const MIN_PROJECTED_CUE_SEC = 0.05;
@@ -123,7 +123,6 @@ export interface SceneMediaSlice {
 }
 
 const roundMs = (sec: number): number => Math.round(sec * 1000) / 1000;
-const MAX_WRAP_SLICES = 256;
 
 /** Single canonical wrapped media-slice generator shared by projection, card captions, and timeline jumps. */
 export const resolveSceneMediaSlices = (
@@ -140,19 +139,7 @@ export const resolveSceneMediaSlices = (
         return [{ timelineStart, mediaStart, mediaEnd: mediaStart + duration }];
     }
     const loopStart = timelineStart >= preStoryDur && loopAnchorStart > 0 && loopAnchorStart < masterDuration - 0.5 ? loopAnchorStart : 0;
-    const slices: SceneMediaSlice[] = [];
-    let cursorTimeline = timelineStart;
-    let remaining = duration;
-    let curMedia = wrapMediaTime(draft, timelineStart, masterDuration);
-    let guard = 0;
-    while (remaining > 0.0005 && ++guard <= MAX_WRAP_SLICES) {
-        const take = Math.min(remaining, Math.max(0.001, masterDuration - curMedia));
-        slices.push({ timelineStart: cursorTimeline, mediaStart: curMedia, mediaEnd: curMedia + take });
-        cursorTimeline += take;
-        remaining -= take;
-        curMedia = loopStart;
-    }
-    return slices;
+    return buildWrappedMediaSlices(timelineStart, duration, wrapMediaTime(draft, timelineStart, masterDuration), masterDuration, loopStart);
 };
 
 /** Maps a source-media subtitle start timestamp to its timeline seek position across visible (including wrapped/opted-in) scenes. */
@@ -161,7 +148,7 @@ export const getMediaSubtitleTimelineTime = (draft: VideoDraft, mediaStart: numb
     const scenes = draft.scenes || [];
     const bounds = getSceneBoundaries(scenes);
     const spans = getSceneMediaSpans(scenes);
-    const { preStoryDur, hasReHook, hookOffset, rehookOffset, storyOffset } = getTimelineStructure(scenes);
+    const { preStoryDur, storyOffset, hasPreStoryCut } = getTimelineStructure(scenes);
     const masterDuration = finiteOr(draft.videoDuration, 0);
     const globalCcOn = draft.showSubtitles !== false;
     const isCustom = (sc: TimelineScene | undefined) => Boolean(sc?.mediaUrl) || sc?.mediaType === "image";
@@ -186,7 +173,7 @@ export const getMediaSubtitleTimelineTime = (draft: VideoDraft, mediaStart: numb
 
     const totalDur = getTotalVideoDuration(draft);
     const clampToTimeline = (t: number) => (totalDur > 0 ? Math.min(Math.max(0, t), Math.max(0, totalDur - 0.05)) : Math.max(0, t));
-    if (!(hookOffset > 0 || rehookOffset > 0 || storyOffset > 0 || hasReHook)) return clampToTimeline(safeStart);
+    if (!hasPreStoryCut) return clampToTimeline(safeStart);
     return clampToTimeline(preStoryDur + Math.max(0, safeStart - storyOffset));
 };
 
@@ -253,7 +240,7 @@ export const getSceneSubtitles = (draft: VideoDraft, startSec: number, endSec: n
     const scenes = draft.scenes || [];
     const { preStoryDur } = getTimelineStructure(scenes);
     const spans = getSceneMediaSpans(scenes);
-    const activeSpan = spans.find((sp, idx) => startSec < sp.end || idx === spans.length - 1);
+    const activeSpan = findSceneSpanAtTime(spans, startSec);
     const slices = resolveSceneMediaSlices(draft, startSec, endSec - startSec, finiteOr(draft.videoDuration, 0), activeSpan?.loopAnchorStart ?? 0, preStoryDur);
     return subs.filter((seg) => slices.some((sl) => seg.end > sl.mediaStart && seg.start < sl.mediaEnd));
 };

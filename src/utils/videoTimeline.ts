@@ -259,10 +259,9 @@ export const wrapMediaTime = (draft: VideoDraft, timelineTime: number, clipDurat
     const sp = findSceneSpanAtTime(getSceneMediaSpans(draft.scenes || []), safeT);
     const raw = sp ? sp.mediaStart + (safeT - sp.start) : safeT;
     if (!Number.isFinite(clipDuration) || clipDuration <= 0) return raw;
-    const { preStoryDur } = getTimelineStructure(draft.scenes || []);
     const anchor = sp ? sp.loopAnchorStart : 0;
-    if (safeT >= preStoryDur && anchor > 0 && anchor < clipDuration - 0.5) {
-        return anchor + (Math.max(0, raw - anchor) % Math.max(0.5, clipDuration - anchor));
+    if (anchor > 0 && anchor < clipDuration - 0.05) {
+        return anchor + (Math.max(0, raw - anchor) % Math.max(0.05, clipDuration - anchor));
     }
     return Math.max(0, raw) % clipDuration;
 };

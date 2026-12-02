@@ -9,6 +9,8 @@ import {
     type ParsedBox,
 } from "./clientMediaInspector";
 
+const SUPPORTED_AUDIO_FOURCCS = new Set(["mp4a", "opus", ".mp3", "mp3 ", "flac", "alac"]);
+
 const writeFourCC = (bytes: Uint8Array, offset: number, fourcc: string) => {
     for (let i = 0; i < 4; i++) bytes[offset + i] = fourcc.charCodeAt(i);
 };
@@ -59,6 +61,8 @@ export const extractAudioM4aBlob = async (blob: Blob, preLocatedMoov?: LocatedIs
             const minf = findBox(view, mdia.dataStart, mdia.end, "minf");
             const stbl = minf ? findBox(view, minf.dataStart, minf.end, "stbl") : null;
             if (!stbl) continue;
+            const stsd = findBox(view, stbl.dataStart, stbl.end, "stsd");
+            if (!stsd || stsd.dataStart + 16 > stsd.end || !SUPPORTED_AUDIO_FOURCCS.has(readFourCC(view, stsd.dataStart + 12))) continue;
 
             const foundStsc = findBox(view, stbl.dataStart, stbl.end, "stsc");
             const foundStsz = findBox(view, stbl.dataStart, stbl.end, "stsz");

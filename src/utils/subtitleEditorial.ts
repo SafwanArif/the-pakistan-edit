@@ -21,7 +21,7 @@ const NO_TRAILING_WORDS = new Set([
     "is", "are", "was", "were", "be", "am", "not", "don't", "can't", "won't",
 ]);
 
-const NON_SPEECH_BRACKET_RE = /(?:\[[^\]]*\]|\([^)]*\))/g;
+const NON_SPEECH_BRACKET_RE = /(?:\[[^\]]*\]|\([^)]*\)|[♪♫]+)/g;
 
 export interface WhisperJsonSegment {
     offsets?: { from?: number; to?: number };

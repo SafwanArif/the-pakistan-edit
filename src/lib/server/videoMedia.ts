@@ -492,7 +492,9 @@ export const createFileWebStream = (
     return Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 };
 
-interface ProbedMediaFile {
+export interface ProbedMediaFile {
+    probeOk: boolean;
+    probeError?: string;
     durationSec: number;
     startTime: number;
     hasAudio: boolean;
@@ -568,10 +570,18 @@ export const probeMediaFile = async (
             ? false
             : (!audioStream || (audioStream.codec_name === "aac" && initialPadding <= 2048));
 
-        return { durationSec, startTime, hasAudio, copyAudio, mediaInfo };
+        return { probeOk: true, durationSec, startTime, hasAudio, copyAudio, mediaInfo };
     } catch (err) {
         if (options.signal?.aborted) throw err;
-        return { durationSec: 0, startTime: 0, hasAudio: false, copyAudio: false, mediaInfo: fallbackMedia };
+        return {
+            probeOk: false,
+            probeError: err instanceof Error ? err.message : "ffprobe failed",
+            durationSec: 0,
+            startTime: 0,
+            hasAudio: false,
+            copyAudio: false,
+            mediaInfo: fallbackMedia,
+        };
     }
 };
 

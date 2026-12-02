@@ -14,7 +14,19 @@ const MAX_URL_LENGTH = 4096;
 const MAX_REDIRECTS = 3;
 const ALLOWED_PORTS = new Set(["", "80", "443"]);
 const BLOCKED_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "::", "0.0.0.0", "metadata.google.internal"]);
-const VALID_IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i;
+const ALLOWED_RASTER_IMAGE_MIMES = new Set([
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/avif",
+    "image/gif",
+    "image/apng",
+    "image/bmp",
+    "image/x-icon",
+    "image/vnd.microsoft.icon",
+    "image/heic",
+    "image/heif",
+]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const normalizeHost = (raw: string): string =>
@@ -27,6 +39,7 @@ const isPrivateIpv4Octets = (a: number, b: number, c: number): boolean =>
     || (a === 172 && b >= 16 && b <= 31)
     || (a === 192 && b === 168)
     || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 192 && b === 88 && c === 99) // 192.88.99.0/24 6to4 relay anycast
     || (a === 198 && (b === 18 || b === 19))
     || (a === 198 && b === 51 && c === 100)
     || (a === 203 && b === 0 && c === 113);
@@ -67,8 +80,9 @@ const isPrivateIpv6 = (ip: string): boolean => {
         || (zero4 && ((g4 === 0 && g5 === 0xffff) || (g4 === 0xffff && g5 === 0))) // IPv4-mapped/translated
         || (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 1)) // NAT64
         || (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) // 100::/64 discard
-        || (g0 === 0x2001 && (g1 === 0 || g1 === 0x0db8)) // Teredo & documentation
+        || (g0 === 0x2001 && (g1 === 0 || g1 === 0x0db8 || (g1 === 0x0002 && g2 === 0))) // Teredo, doc & 2001:2::/48 benchmarking
         || g0 === 0x2002 // 6to4 IPv4 tunnel
+        || (g0 === 0x3fff && (g1 & 0xf000) === 0) // RFC 9637 3fff::/20 documentation
         || (g0 & 0xfe00) === 0xfc00 // fc00::/7 unique local
         || (g0 & 0xffc0) === 0xfe80 // fe80::/10 link-local
         || (g0 & 0xffc0) === 0xfec0 // fec0::/10 deprecated site-local
@@ -77,7 +91,7 @@ const isPrivateIpv6 = (ip: string): boolean => {
 
 const isPrivateOrReservedHost = (rawHost: string): boolean => {
     const host = normalizeHost(rawHost);
-    if (!host || BLOCKED_HOSTS.has(host) || host.endsWith(".local") || host.endsWith(".internal")) return true;
+    if (!host || BLOCKED_HOSTS.has(host) || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost") || host.endsWith(".home.arpa")) return true;
     if (net.isIPv4(host)) {
         const [a, b, c] = host.split(".").map(Number) as [number, number, number, number];
         return isPrivateIpv4Octets(a, b, c);
@@ -238,7 +252,7 @@ export async function GET(request: Request) {
             ? response.headers["content-type"][0]
             : response.headers["content-type"];
         const mime = (rawContentType || "").split(";")[0]?.trim().toLowerCase() ?? "";
-        if (!VALID_IMAGE_MIME_RE.test(mime) || mime.includes("svg")) {
+        if (!ALLOWED_RASTER_IMAGE_MIMES.has(mime)) {
             destroyBody();
             return jsonNoStore({ error: "Invalid asset type" }, 415);
         }

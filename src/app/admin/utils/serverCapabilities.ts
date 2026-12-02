@@ -20,10 +20,9 @@ export const canUseServerIngest = (): Promise<boolean> => {
 /** Best-effort local disk cache cleanup when a user removes or resets a studio video. */
 export const deleteServerCachedVideo = (videoUrl?: string): void => {
     if (!videoUrl?.startsWith("/api/video/ingest")) return;
-    try {
-        const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-        const id = new URL(videoUrl, origin).searchParams.get("id");
-        if (!id) return;
-        void fetch(`/api/video/ingest?id=${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }).catch(() => {});
-    } catch { /* ignore malformed URLs */ }
+    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    if (!URL.canParse(videoUrl, origin)) return;
+    const id = new URL(videoUrl, origin).searchParams.get("id");
+    if (!id) return;
+    void fetch(`/api/video/ingest?id=${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }).catch(() => {});
 };

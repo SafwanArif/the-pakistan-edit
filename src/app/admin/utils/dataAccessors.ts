@@ -1,4 +1,4 @@
-import { Draft, SlideAsset, TimelineScene, VideoDraft, getActiveSceneAtTime, isSharedReHookScene } from "@/types/news";
+import { type Draft, type SlideAsset, type TimelineScene, type VideoDraft, getActiveSceneAtTime, isSharedReHookScene } from "@/types/news";
 
 type CoreField = "headline" | "category" | "summary" | "image" | "imageCredit" | "sourceName" | "sourcePrefix" | "creditPrefix";
 type ExtraSlideField = "heading" | "content" | "source" | "sourcePrefix";

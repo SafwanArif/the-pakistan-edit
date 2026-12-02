@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { VideoKeyframe, formatTimecode, clamp } from "@/types/news";
+import { type VideoKeyframe, formatTimecode, clamp } from "@/types/news";
 import { KEYFRAME_PARK_TOLERANCE_SEC } from "@/utils/videoKeyframes";
 import { isActivationKey, isPrimaryPointer } from "../utils/domUtils";
 

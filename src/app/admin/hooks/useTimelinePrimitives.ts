@@ -123,7 +123,6 @@ export function useTimelineTrackScrub({
     return {
         isDragging,
         handlers: {
-            onPointerEnter: onHoverMove ? () => { dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null; } : undefined,
             onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
                 if (!isPrimaryPointer(e) || isDraggingRef.current || (canStart && !canStart())) return;
                 safeSetPointerCapture(e.currentTarget, e.pointerId);

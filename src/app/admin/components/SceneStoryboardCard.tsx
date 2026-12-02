@@ -13,7 +13,7 @@ import {
     type VideoKeyframe,
 } from "@/types/news";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
-import { stopEventPropagation } from "../utils/domUtils";
+import { stopEventPropagation, isSafeMediaUrl } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { ClipOffsetTrimmer, HookGlyph } from "./ClipOffsetTrimmer";
 import { FadePresetControl, SceneChecklistPopover } from "./SceneChecklistPopover";
@@ -27,6 +27,7 @@ const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (
         resetKey: `${sceneId}:${value}`,
         onCommit: (raw) => {
             const trimmed = raw.trim();
+            if (trimmed && !isSafeMediaUrl(trimmed, true)) return;
             const nextUrl = trimmed || undefined;
             if ((nextUrl ?? "") !== value) onCommit(nextUrl);
         },
@@ -203,7 +204,18 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
         >
             <div className="tpe-row-between tpe-scene-card-row">
                 <div className="tpe-flex-row tpe-scene-card-head-left">
-                    <span className="tpe-scene-card-label">{sceneLabel}</span>
+                    {!isSceneActive && bounds ? (
+                        <button
+                            type="button"
+                            onClick={() => onSeekTo(bounds.start)}
+                            className="tpe-scene-card-label"
+                            aria-label={`Jump to ${sceneLabel}`}
+                        >
+                            {sceneLabel}
+                        </button>
+                    ) : (
+                        <span className="tpe-scene-card-label">{sceneLabel}</span>
+                    )}
                     {isSceneActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
                 </div>
 

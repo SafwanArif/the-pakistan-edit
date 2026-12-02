@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
-import { VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, findSceneSpanAtTime, type PlaybackSyncProfile } from "@/types/news";
+import { type VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, findSceneSpanAtTime, type PlaybackSyncProfile } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
 import { clampMediaTarget, getNextCutMediaTarget, isStandbyReadyAt, preParkStandbyDeck } from "./dualDeckHelpers";

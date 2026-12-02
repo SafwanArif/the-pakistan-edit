@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useLayoutEffect, useRef } from "react";
-import { Draft, VideoDraft, PostMode, clamp } from "@/types/news";
+import { type Draft, type VideoDraft, type PostMode, clamp } from "@/types/news";
 import { useEditorialSelection } from "../hooks/useEditorialSelection";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { DraftResolver, VideoDraftResolver } from "../utils/dataAccessors";

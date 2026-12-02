@@ -1,35 +1,52 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef } from "react";
 import { set } from "idb-keyval";
+
+interface DebouncedIdbSaveOptions {
+    delayMs?: number;
+    onSaveError?: (err: unknown) => void;
+    onRemoteSave?: () => void;
+}
 
 /**
  * Serialized, debounced IndexedDB persistence helper that flushes pending writes on
- * `pagehide`, mobile `visibilitychange` (`hidden`), and hook unmount so edits are never lost.
+ * `pagehide`, mobile `visibilitychange` (`hidden`), and hook unmount, while guarding
+ * stale background-tab overwrites via `BroadcastChannel("tpe-idb-sync")`.
  */
 export const useDebouncedIdbSave = <T,>(
     key: string,
     transform?: (value: T) => T,
-    delayMs = 400
+    delayOrOptions: number | DebouncedIdbSaveOptions = 400
 ) => {
+    const opts: DebouncedIdbSaveOptions = typeof delayOrOptions === "number" ? { delayMs: delayOrOptions } : delayOrOptions;
+    const senderId = useId();
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingRef = useRef<T | null>(null);
     const hasPendingRef = useRef(false);
+    const isSupersededByRemoteRef = useRef(false);
+    const channelRef = useRef<BroadcastChannel | null>(null);
     const transformRef = useRef(transform);
+    const onSaveErrorRef = useRef(opts.onSaveError);
+    const onRemoteSaveRef = useRef(opts.onRemoteSave);
     const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
-    const safeDelay = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 400;
+    const safeDelay = Number.isFinite(opts.delayMs) && (opts.delayMs ?? 400) >= 0 ? (opts.delayMs ?? 400) : 400;
 
     useLayoutEffect(() => {
         transformRef.current = transform;
-    }, [transform]);
+        onSaveErrorRef.current = opts.onSaveError;
+        onRemoteSaveRef.current = opts.onRemoteSave;
+    }, [transform, opts.onSaveError, opts.onRemoteSave]);
 
     const persist = (value: T): Promise<void> => {
         const run = async () => {
             try {
                 const payload = transformRef.current ? transformRef.current(value) : value;
                 await set(key, payload);
+                channelRef.current?.postMessage({ type: "saved", key, senderId });
             } catch (err) {
                 console.warn("IDB_SAVE_FAILED:", key, err);
+                onSaveErrorRef.current?.(err);
             }
         };
         const next = writeQueueRef.current.then(run, run);
@@ -47,13 +64,14 @@ export const useDebouncedIdbSave = <T,>(
     };
 
     const flush = () => {
-        if (!hasPendingRef.current) return;
+        if (!hasPendingRef.current || isSupersededByRemoteRef.current) return;
         const latest = pendingRef.current as T;
         cancel();
         void persist(latest);
     };
 
     const scheduleSave = (value: T) => {
+        isSupersededByRemoteRef.current = false;
         pendingRef.current = value;
         hasPendingRef.current = true;
         if (timerRef.current) clearTimeout(timerRef.current);
@@ -61,14 +79,32 @@ export const useDebouncedIdbSave = <T,>(
     };
 
     const saveNow = async (value: T) => {
+        isSupersededByRemoteRef.current = false;
         cancel();
         await persist(value);
     };
 
     const onFlush = useEffectEvent(flush);
+    const onRemoteSync = useEffectEvent((remoteKey: string, remoteSender: string) => {
+        if (remoteKey !== key || remoteSender === senderId) return;
+        if (document.visibilityState === "hidden" || !hasPendingRef.current) {
+            isSupersededByRemoteRef.current = true;
+            cancel();
+            onRemoteSaveRef.current?.();
+        }
+    });
 
     useEffect(() => {
         const ac = new AbortController();
+        const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("tpe-idb-sync") : null;
+        channelRef.current = channel;
+        if (channel) {
+            channel.addEventListener("message", (evt: MessageEvent<{ type?: string; key?: string; senderId?: string }>) => {
+                if (evt.data?.type === "saved" && evt.data.key && evt.data.senderId) {
+                    onRemoteSync(evt.data.key, evt.data.senderId);
+                }
+            }, { signal: ac.signal });
+        }
         const onVisibility = () => {
             if (document.visibilityState === "hidden") onFlush();
         };
@@ -77,8 +113,10 @@ export const useDebouncedIdbSave = <T,>(
         return () => {
             ac.abort();
             onFlush();
+            channel?.close();
+            if (channelRef.current === channel) channelRef.current = null;
         };
-    }, []);
+    }, [key]);
 
     return { scheduleSave, saveNow, cancel };
 };

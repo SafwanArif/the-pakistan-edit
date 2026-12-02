@@ -117,7 +117,7 @@ export const createDomCaptureSession = async (
     temp.style.cssText = `position:fixed;top:0;left:0;z-index:-9999;pointer-events:none;${options.transparent ? "background:transparent;" : ""}`;
     container.appendChild(temp);
     const root = createRoot(temp);
-    let cachedFontEmbedCSS: string | undefined;
+    let cachedFontEmbedCSS: string | null = null;
     let captureSeq = 0;
 
     return {
@@ -134,7 +134,7 @@ export const createDomCaptureSession = async (
             );
             await waitForCaptureReady(temp, seq, signal);
             config.onAfterReady?.(temp);
-            if (cachedFontEmbedCSS === undefined) {
+            if (cachedFontEmbedCSS === null) {
                 cachedFontEmbedCSS = await raceWithAbortAndTimeout(
                     getFontEmbedCSS(temp, { cacheBust: false }),
                     8000,
@@ -153,7 +153,7 @@ export const createDomCaptureSession = async (
                     pixelRatio: config.pixelRatio,
                     quality: config.quality,
                     cacheBust: false,
-                    fontEmbedCSS: cachedFontEmbedCSS || undefined,
+                    fontEmbedCSS: cachedFontEmbedCSS,
                     backgroundColor: config.backgroundColor,
                     skipAutoScale: config.skipAutoScale,
                     style: config.style,

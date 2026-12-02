@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Draft } from "@/types/news";
+import { type Draft } from "@/types/news";
 import { DraftResolver } from "../utils/dataAccessors";
 import { EmojiToolbar } from "./EditorialTools";
 

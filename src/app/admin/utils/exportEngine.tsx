@@ -1,6 +1,6 @@
 import JSZip from "jszip";
-import { Draft, getSlideCount, downloadBlob } from "@/types/news";
-import { OMNI_CONFIG, Platform } from "@/config/omnichannel";
+import { type Draft, getSlideCount, downloadBlob } from "@/types/news";
+import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
 import { NewsCard } from "@/components/templates/NewsCard/index";
 import { sanitize, getAnchorKeyword } from "./textUtils";
 import { createDomCaptureSession } from "./domCaptureSession";

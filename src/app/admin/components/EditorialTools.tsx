@@ -21,16 +21,16 @@ export function normalizeEditorialPrefix(raw: string): string | null {
 }
 
 /** Shared native HTML `popover="auto"` + CSS Anchor Positioning wiring with per-instance `useId()`. */
+export const hidePopover = (el: HTMLElement | null): void => {
+    if (el?.matches(":popover-open")) el.hidePopover();
+};
+
+/** Shared native HTML `popover="auto"` + CSS Anchor Positioning wiring with per-instance `useId()`. */
 export function useNativePopover(onOpenChange?: (open: boolean) => void) {
     const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
     const popoverId = `tpe-pop-${uid}`;
     const anchorName = `--tpe-anc-${uid}`;
     const [open, setOpen] = useState(false);
-
-    const hide = () => {
-        const el = document.getElementById(popoverId);
-        if (el?.matches(":popover-open")) el.hidePopover();
-    };
 
     const onToggle = (e: React.ToggleEvent<HTMLDivElement>) => {
         const next = e.newState === "open";
@@ -41,7 +41,6 @@ export function useNativePopover(onOpenChange?: (open: boolean) => void) {
     return {
         popoverId,
         open,
-        hide,
         triggerStyle: { anchorName } as React.CSSProperties,
         popoverStyle: { positionAnchor: anchorName } as React.CSSProperties,
         onToggle,
@@ -83,6 +82,7 @@ export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: 
     fieldId, value, onUpdate, popDirection = "up",
 }) => {
         const pop = useNativePopover();
+        const popoverRef = useRef<HTMLDivElement>(null);
         const isMobile = useMediaQuery("(max-width: 768px)");
 
         return (
@@ -101,6 +101,7 @@ export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: 
                     🙂
                 </button>
                 <div
+                    ref={popoverRef}
                     id={pop.popoverId}
                     popover="auto"
                     role="dialog"
@@ -113,7 +114,7 @@ export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: 
                 >
                     {pop.open && (
                         <LazyEmojiPicker
-                            onEmojiClick={(emojiData) => { insertTextAtCursor(fieldId, value, emojiData.emoji, onUpdate); pop.hide(); }}
+                            onEmojiClick={(emojiData) => { insertTextAtCursor(fieldId, value, emojiData.emoji, onUpdate); hidePopover(popoverRef.current); }}
                             theme={"dark" as EmojiPickerProps["theme"]}
                             emojiStyle={"apple" as EmojiPickerProps["emojiStyle"]}
                             searchPlaceHolder="Search emojis..."
@@ -163,6 +164,7 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
     prefix, onPrefixChange, options,
 }) => {
     const pop = useNativePopover();
+    const popoverRef = useRef<HTMLDivElement>(null);
 
     return (
         <div className="tpe-tool-wrap">
@@ -178,6 +180,7 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                 {prefix}
             </button>
             <div
+                ref={popoverRef}
                 id={pop.popoverId}
                 popover="auto"
                 role="dialog"
@@ -199,7 +202,7 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                                 onClick={(e) => {
                                     e.preventDefault();
                                     if (opt !== prefix) onPrefixChange(opt);
-                                    pop.hide();
+                                    hidePopover(popoverRef.current);
                                 }}
                             >
                                 {opt}
@@ -220,7 +223,7 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                                 e.preventDefault();
                                 const custom = normalizeEditorialPrefix(e.currentTarget.value);
                                 if (custom && custom !== prefix) onPrefixChange(custom);
-                                pop.hide();
+                                hidePopover(popoverRef.current);
                             }}
                         />
                     </>
@@ -263,10 +266,12 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [urlInput, setUrlInput] = useState("");
     const linkBtnRef = useRef<HTMLButtonElement>(null);
+    const trayPopoverRef = useRef<HTMLDivElement>(null);
     const tray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
+    const hideTray = () => hidePopover(trayPopoverRef.current);
 
     const submitLink = () => {
-        if (onSubmitLink(urlInput, tray.hide)) {
+        if (onSubmitLink(urlInput, hideTray)) {
             setUrlInput("");
             setShowLinkInput(false);
         }
@@ -289,6 +294,7 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
             </button>
 
             <div
+                ref={trayPopoverRef}
                 id={tray.popoverId}
                 popover="auto"
                 role="dialog"
@@ -302,7 +308,7 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
                     <>
                         <div className="tpe-flex-row tpe-asset-tray-actions">
                             <label className="tpe-asset-btn tpe-upload-label" aria-label={uploadLabel} title={uploadTitle ?? uploadLabel}>
-                                <input type="file" className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, tray.hide); e.currentTarget.value = ''; }} />
+                                <input type="file" className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, hideTray); e.currentTarget.value = ''; }} />
                                 <UploadIcon />
                             </label>
                             <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>

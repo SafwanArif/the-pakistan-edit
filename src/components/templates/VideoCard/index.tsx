@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import {
-    VideoDraft,
+    type VideoDraft,
     SUBTITLE_FONT_OPTIONS,
     clamp,
     getActiveSceneAtTime,
@@ -53,6 +53,7 @@ import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 
 const IMAGE_URL_RE = /\.(png|jpe?g|webp|gif|svg|avif)(\?.*)?$/i;
 const INGEST_PCT_RE = /(\d{1,3})%/;
+const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
 const BG_BLUR_FILTER = 'blur(25px) brightness(0.38) saturate(1.18)';
 
 const appendIngestQuery = (url: string, param: string): string => `${url}${url.includes('?') ? '&' : '?'}${param}`;
@@ -141,6 +142,7 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     const ccBackdrop = draft.subtitleBackdrop || 'pill';
     const speakerColorOn = draft.subtitleSpeakerColor !== false;
     const dualLines = getDualSpeakerLines(activeSubtitle.text);
+    const hasUrduCaption = URDU_SCRIPT_RE.test(activeSubtitle.text);
 
     return (
         <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
@@ -151,11 +153,12 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
                 style={{
                     color: speakerColorOn && !dualLines && activeSubtitle.speaker === 2 ? SPEAKER_2_HEX : '#fff',
                     fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`,
+                    ...(hasUrduCaption ? { letterSpacing: '0px' } : {}),
                 }}
             >
                 {dualLines
                     ? dualLines.map((line, idx) => (
-                        <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff' }}>{line}</span>
+                        <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff', ...(URDU_SCRIPT_RE.test(line) ? { letterSpacing: '0px' } : {}) }}>{line}</span>
                     ))
                     : activeSubtitle.text.trim()}
             </span>
@@ -177,7 +180,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const narrativeBlocks = (
         <>
             {headlineText && (
-                <div key={`headline-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-news-h1 tpe-kinetic-in tpe-video-headline">
+                <div key={`headline-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-news-h1 tpe-kinetic-in tpe-video-headline" style={URDU_SCRIPT_RE.test(headlineText) ? { letterSpacing: '0em' } : undefined}>
                     <HighlightedText text={headlineText} />
                 </div>
             )}
@@ -249,8 +252,9 @@ const buildLogoMotionConfigs = (
     previewNonce: number,
     sheenPreviewNonce: number
 ): { logoMotionConfig: LogoMotionConfig; outroMotionConfig: LogoMotionConfig } => {
+    const motionEnabled = draft.enableMotion !== false;
     const logoMotionConfig: LogoMotionConfig = {
-        enableLogo: draft.enableLogo !== false, enableWordmark: draft.motionWordmark !== false,
+        enableLogo: motionEnabled && draft.enableLogo !== false, enableWordmark: motionEnabled && draft.motionWordmark !== false,
         starCues: draft.starCues, sheenCues: draft.sheenCues, morphDuration: draft.starMorphDuration, holdDuration: draft.starHoldDuration,
         starScale: draft.starScale, spinMode: draft.starSpinMode, sequence: draft.starSequence,
         holdFeel: draft.starHoldFeel, sheenDirection: draft.sheenDirection, previewNonce, sheenPreviewNonce,

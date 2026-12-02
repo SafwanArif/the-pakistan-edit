@@ -127,14 +127,15 @@ export const resolveSceneMediaSlices = (
     duration: number,
     masterDuration: number,
     loopAnchorStart: number,
-    preStoryDur: number
+    _preStoryDur = 0
 ): SceneMediaSlice[] => {
+    void _preStoryDur;
     if (!Number.isFinite(duration) || duration <= 0) return [];
     if (!Number.isFinite(masterDuration) || masterDuration <= 0) {
         const mediaStart = timelineTimeToMediaTime(draft, timelineStart);
         return [{ timelineStart, mediaStart, mediaEnd: mediaStart + duration }];
     }
-    const loopStart = timelineStart >= preStoryDur && loopAnchorStart > 0 && loopAnchorStart < masterDuration - 0.5 ? loopAnchorStart : 0;
+    const loopStart = loopAnchorStart > 0 && loopAnchorStart < masterDuration - 0.05 ? loopAnchorStart : 0;
     return buildWrappedMediaSlices(timelineStart, duration, wrapMediaTime(draft, timelineStart, masterDuration), masterDuration, loopStart);
 };
 
@@ -182,7 +183,7 @@ export const projectSubtitlesToTimeline = (
     if (!rawSubs.length) return [];
     const subs = getSubtitleArrayMeta(rawSubs).sorted
         ? rawSubs
-        : [...rawSubs].filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end)).sort((a, b) => a.start - b.start);
+        : rawSubs.filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end)).toSorted((a, b) => a.start - b.start);
 
     const scenes = options?.scenes ?? draft.scenes ?? [];
     const globalCcOn = draft.showSubtitles !== false;
@@ -218,15 +219,21 @@ export const projectSubtitlesToTimeline = (
                 if (!cleanText) continue;
                 const tStart = roundMs(slice.timelineStart + (Math.max(seg.start, slice.mediaStart) - slice.mediaStart));
                 const tEnd = roundMs(slice.timelineStart + (Math.min(seg.end, slice.mediaEnd) - slice.mediaStart));
-                if (tEnd - tStart < minCueDuration || tEnd <= tStart) continue;
+                if (tEnd <= tStart) continue;
 
                 const prev = projected[projected.length - 1];
-                if (prev && prev.text === cleanText && prev.speaker === seg.speaker && Math.abs(tStart - prev.end) <= 0.01) prev.end = tEnd;
-                else projected.push({ id: seg.id, start: tStart, end: tEnd, text: cleanText, ...(seg.speaker ? { speaker: seg.speaker } : {}) });
+                if (prev && prev.text === cleanText && prev.speaker === seg.speaker && Math.abs(tStart - prev.end) <= 0.01) {
+                    prev.end = tEnd;
+                    continue;
+                }
+                if (prev && prev.end > tStart) {
+                    prev.end = tStart;
+                }
+                projected.push({ id: seg.id, start: tStart, end: tEnd, text: cleanText, ...(seg.speaker ? { speaker: seg.speaker } : {}) });
             }
         }
     }
-    return projected;
+    return minCueDuration > 0 ? projected.filter((cue) => cue.end - cue.start >= minCueDuration) : projected;
 };
 
 /** O(N) interval-overlap resolver returning master subtitles whose media window intersects `[startSec, endSec)`. */

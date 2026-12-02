@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef } from "react";
 import {
-    VideoDraft,
+    type VideoDraft,
     clamp,
     evaluateSceneTransitionInto,
     getTotalVideoDuration,

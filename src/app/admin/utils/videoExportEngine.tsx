@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { VideoDraft, VideoAspectRatio, getDefaultVideoFraming, getSceneBoundaries, getVideoHeadingPreset, interpolateKeyframe, isSharedReHookScene, getOutroSheenTime, downloadBlob } from "@/types/news";
+import { type VideoDraft, type VideoAspectRatio, getDefaultVideoFraming, getSceneBoundaries, getVideoHeadingPreset, interpolateKeyframe, isSharedReHookScene, getOutroSheenTime, downloadBlob } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
 import { compute45FrameLayout, getInitialMediaAspect } from "@/components/templates/VideoCard/videoCardGeometry";

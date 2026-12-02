@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef } from "react";
-import { VideoKeyframe, formatTimecode, clamp, round1, round2 } from "@/types/news";
+import { type VideoKeyframe, formatTimecode, clamp, round1, round2 } from "@/types/news";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { resolveSliderKeyValue, setTextFast, stopEventPropagation } from "../utils/domUtils";
 import { useLiveClockEffect, useTimelineTrackScrub } from "../hooks/useTimelinePrimitives";

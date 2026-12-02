@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useEffect, useEffectEvent } from "react";
-import { Draft, clamp } from "@/types/news";
+import React, { useEffect, useEffectEvent, useRef } from "react";
+import { type Draft, clamp } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { FocalSlider } from "./FocalSlider";
-import { useNativePopover } from "./EditorialTools";
+import { hidePopover, useNativePopover } from "./EditorialTools";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
 const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
@@ -31,8 +31,8 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
     activeDraft, updateDraft, currentStep, setStep, undo, redo, canUndo, canRedo,
 }) => {
     const hudPop = useNativePopover();
-    const { hide: hideHud } = hudPop;
-    const onAutoHideHud = useEffectEvent(hideHud);
+    const hudPopRef = useRef<HTMLDivElement>(null);
+    const onAutoHideHud = useEffectEvent(() => hidePopover(hudPopRef.current));
     const asset = getEffectiveSlideAsset(currentStep, activeDraft);
     const hasImage = Boolean(asset.image);
     useEffect(() => {
@@ -151,6 +151,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
             </div>
 
             <div
+                ref={hudPopRef}
                 id={hudPop.popoverId}
                 popover="auto"
                 role="dialog"

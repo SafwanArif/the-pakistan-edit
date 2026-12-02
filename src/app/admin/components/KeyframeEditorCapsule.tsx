@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useRef } from "react";
+import React, { useId, useRef, useState } from "react";
 import { nudgeTimeToFrame, type SourceFrameIndex } from "@/types/news";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
@@ -61,6 +61,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
 }) => {
     const deleteMenuId = useId();
     const deleteMenuRef = useRef<HTMLDivElement>(null);
+    const [isDeleteMenuOpen, setIsDeleteMenuOpen] = useState(false);
     const hideDeleteMenu = () => {
         try { deleteMenuRef.current?.hidePopover(); } catch { /* popover already closed */ }
     };
@@ -180,6 +181,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                 <button
                     type="button"
                     popoverTarget={deleteMenuId}
+                    aria-expanded={isDeleteMenuOpen}
                     aria-label="Delete keyframe options"
                     aria-haspopup="menu"
                     className="tpe-kf-del-trigger"
@@ -193,6 +195,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     popover="auto"
                     role="menu"
                     aria-label="Delete keyframe actions"
+                    onToggle={(e) => setIsDeleteMenuOpen(e.newState === "open")}
                     data-anchor-pos="top-start"
                     className="tpe-popover-surface tpe-flex-col tpe-kf-del-menu"
                 >
@@ -219,7 +222,8 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     <button
                         type="button"
                         role="menuitem"
-                        onClick={hideDeleteMenu}
+                        popoverTarget={deleteMenuId}
+                        popoverTargetAction="hide"
                         className="tpe-mode-btn tpe-kf-del-item"
                     >
                         Cancel

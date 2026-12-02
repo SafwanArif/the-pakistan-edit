@@ -1,3 +1,7 @@
+:where(:root) {
+  interpolate-size: allow-keywords;
+}
+
 /* Zero-Specificity Base Reset & Accessibility Defaults */
 :where(*, ::before, ::after) {
   box-sizing: border-box;

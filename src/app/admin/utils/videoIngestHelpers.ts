@@ -37,17 +37,13 @@ export const revokeDraftBlobUrls = (draft: VideoDraft): void => {
 
 /** Migrates legacy `/api/video/ingest/frame-index?name=...` URLs to the active `?frameIndex=...` route. */
 const normalizeFrameLogUrl = (raw?: string): string | undefined => {
-    if (!raw) return undefined;
-    try {
-        const parsed = new URL(raw, "http://localhost");
-        if (parsed.pathname === "/api/video/ingest/frame-index") {
-            const name = parsed.searchParams.get("name");
-            return name ? `/api/video/ingest?frameIndex=${encodeURIComponent(name)}` : undefined;
-        }
-        return raw;
-    } catch {
-        return raw;
+    if (!raw || !URL.canParse(raw, "http://localhost")) return raw;
+    const parsed = new URL(raw, "http://localhost");
+    if (parsed.pathname === "/api/video/ingest/frame-index") {
+        const name = parsed.searchParams.get("name");
+        return name ? `/api/video/ingest?frameIndex=${encodeURIComponent(name)}` : undefined;
     }
+    return raw;
 };
 
 /** Strips bulky in-memory PTS & keyframe timestamp arrays before writing drafts to IndexedDB. */
@@ -112,12 +108,13 @@ export const probeVideoMetadata = (
         vid.preload = "metadata";
         vid.muted = true;
         vid.playsInline = true;
+        const timeoutSignal = AbortSignal.timeout(8000);
+        const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
         let settled = false;
         const finish = (result: { aspectRatio: VideoAspectRatio; duration: number } | null) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
-            signal?.removeEventListener("abort", onAbort);
+            combinedSignal.removeEventListener("abort", onAbort);
             vid.onloadedmetadata = null;
             vid.onerror = null;
             vid.removeAttribute("src");
@@ -125,8 +122,8 @@ export const probeVideoMetadata = (
             resolve(result);
         };
         const onAbort = () => finish(null);
-        const timer = setTimeout(() => finish(null), 8000);
-        signal?.addEventListener("abort", onAbort, { once: true });
+        if (combinedSignal.aborted) { finish(null); return; }
+        combinedSignal.addEventListener("abort", onAbort, { once: true });
         vid.onloadedmetadata = () => {
             const aspectRatio: VideoAspectRatio = inferAspectRatioFromDimensions(vid.videoWidth, vid.videoHeight) ?? "4:5";
             const duration = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 60;

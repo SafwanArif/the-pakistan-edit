@@ -4,7 +4,7 @@ import path from "path";
 import type { SubtitleSegment } from "@/types/news";
 import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/utils/subtitleEditorial";
 import {
-    assertDiskHeadroom, CACHE_DIR, createFfmpegProgressListener, createNdjsonResponse, fileExists,
+    assertDiskHeadroom, CACHE_DIR, createFfmpegProgressListener, createNdjsonResponse,
     getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, HttpRouteError, jsonNoStore, parseWhisperProgressLine,
     pinCachedMedia, probeMediaFile, resolveAudioSidecar, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
@@ -24,21 +24,19 @@ const WHISPER_MODELS = [
     "ggml-base.bin",
     "ggml-tiny.bin",
 ] as const;
-let cachedWhisperSetup: { bin: string; model: string; modelLabel: string } | null = null;
+const isNonEmptyFile = async (targetPath: string): Promise<boolean> => {
+    const st = await fs.promises.stat(targetPath).catch(() => null);
+    return Boolean(st?.isFile() && st.size > 0);
+};
 
 const findWhisperSetup = async (): Promise<{ bin: string; model: string; modelLabel: string } | null> => {
-    if (cachedWhisperSetup) {
-        if (await fileExists(cachedWhisperSetup.bin) && await fileExists(cachedWhisperSetup.model)) return cachedWhisperSetup;
-        cachedWhisperSetup = null;
-    }
     for (const exe of WHISPER_BINS) {
         const binPath = path.join(WHISPER_DIR, exe);
-        if (!await fileExists(binPath)) continue;
+        if (!await isNonEmptyFile(binPath)) continue;
         for (const mod of WHISPER_MODELS) {
             const modPath = path.join(WHISPER_DIR, mod);
-            if (await fileExists(modPath)) {
-                cachedWhisperSetup = { bin: binPath, model: modPath, modelLabel: mod.replace(/^ggml-/, "").replace(/\.bin$/, "").toUpperCase() };
-                return cachedWhisperSetup;
+            if (await isNonEmptyFile(modPath)) {
+                return { bin: binPath, model: modPath, modelLabel: mod.replace(/^ggml-/, "").replace(/\.bin$/, "").toUpperCase() };
             }
         }
     }
@@ -68,45 +66,51 @@ const runTranscriptionPipeline = async (
 
         onProgress?.("PROBING AUDIO TRACK...", 5);
         let probe = await probeMediaFile(audioSourcePath, { signal, timeoutMs: 15_000 });
-        if (!probe.hasAudio && audioSourcePath !== videoPath) {
+        if ((!probe.probeOk || !probe.hasAudio) && audioSourcePath !== videoPath) {
             audioSourcePath = videoPath;
             probe = await probeMediaFile(videoPath, { signal, timeoutMs: 15_000 });
+        }
+        if (!probe.probeOk) {
+            throw new HttpRouteError(probe.probeError ? `Unable to inspect video audio: ${probe.probeError}` : "Unable to inspect video audio.", 422);
         }
         const { durationSec, hasAudio } = probe;
         if (!hasAudio) throw new HttpRouteError("This video has no audio track to transcribe.", 422);
 
-        onProgress?.("DECODING 16KHZ MONO AUDIO...", 10);
-        await spawnExec("ffmpeg", [
-            "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-            "-i", audioSourcePath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
-        ], {
-            signal,
-            timeoutMs: 120_000,
-            onStdoutLine: onProgress && durationSec > 0 ? createFfmpegProgressListener(durationSec, {
-                maxPct: 100,
-                onUpdate: ({ pct }) => onProgress(`EXTRACTING 16KHZ MONO AUDIO (${pct}%)...`, 10 + Math.round(pct * 0.15)),
-            }) : undefined,
-        });
+        onProgress?.("WAITING FOR RENDER SLOT...", 8);
+        return await withExportSlot(async () => {
+            onProgress?.("DECODING 16KHZ MONO AUDIO...", 10);
+            await spawnExec("ffmpeg", [
+                "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
+                "-i", audioSourcePath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
+            ], {
+                signal,
+                timeoutMs: 120_000,
+                onStdoutLine: onProgress && durationSec > 0 ? createFfmpegProgressListener(durationSec, {
+                    maxPct: 100,
+                    onUpdate: ({ pct }) => onProgress(`EXTRACTING 16KHZ MONO AUDIO (${pct}%)...`, 10 + Math.round(pct * 0.15)),
+                }) : undefined,
+            });
 
-        onProgress?.(`LOADING WHISPER ${whisper.modelLabel} MODEL...`, 26);
-        let maxWhisperPct = -1;
-        const handleWhisperLine = (line: string) => {
-            if (!onProgress) return;
-            const pct = parseWhisperProgressLine(line, durationSec);
-            if (pct !== null && pct > maxWhisperPct) {
-                maxWhisperPct = pct;
-                onProgress(`TRANSCRIBING SPEECH (${pct}%)...`, Math.min(96, 28 + Math.round(pct * 0.68)));
-            }
-        };
+            onProgress?.(`LOADING WHISPER ${whisper.modelLabel} MODEL...`, 26);
+            let maxWhisperPct = -1;
+            const handleWhisperLine = (line: string) => {
+                if (!onProgress) return;
+                const pct = parseWhisperProgressLine(line, durationSec);
+                if (pct !== null && pct > maxWhisperPct) {
+                    maxWhisperPct = pct;
+                    onProgress(`TRANSCRIBING SPEECH (${pct}%)...`, Math.min(96, 28 + Math.round(pct * 0.68)));
+                }
+            };
 
-        await withExportSlot(() => spawnExec(whisper.bin, [
-            "-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(), "-l", "auto", "-pp", "-oj", "-of", jsonPrefix,
-        ], { signal, timeoutMs: 300_000, onStdoutLine: handleWhisperLine, onStderrLine: handleWhisperLine }), signal);
+            await spawnExec(whisper.bin, [
+                "-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(), "-l", "auto", "-sns", "-pp", "-oj", "-of", jsonPrefix,
+            ], { signal, timeoutMs: 300_000, onStdoutLine: handleWhisperLine, onStderrLine: handleWhisperLine });
 
-        onProgress?.("BUILDING SUBTITLE TIMELINE...", 98);
-        const parsed = JSON.parse(await fs.promises.readFile(`${jsonPrefix}.json`, "utf8")) as WhisperCppJson;
-        const items = Array.isArray(parsed.transcription) ? parsed.transcription : [];
-        return rechunkWhisperTranscript(items);
+            onProgress?.("BUILDING SUBTITLE TIMELINE...", 98);
+            const parsed = JSON.parse(await fs.promises.readFile(`${jsonPrefix}.json`, "utf8")) as WhisperCppJson;
+            const items = Array.isArray(parsed.transcription) ? parsed.transcription : [];
+            return rechunkWhisperTranscript(items);
+        }, signal);
     } finally {
         unpin();
         await Promise.all([

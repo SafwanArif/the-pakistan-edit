@@ -97,7 +97,7 @@ export const stopEventPropagation = (e: { stopPropagation: () => void }): void =
 /** Fast zero-allocation text update on a single-text-node DOM element (avoids `textContent` node teardown at 120Hz). */
 export const setTextFast = (el: Element | null, text: string): void => {
     if (!el) return;
-    if (el.firstChild) el.firstChild.nodeValue = text;
+    if (el.childNodes.length === 1 && el.firstChild?.nodeType === 3) el.firstChild.nodeValue = text;
     else el.textContent = text;
 };
 

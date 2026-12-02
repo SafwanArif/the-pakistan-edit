@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useReducer, useRef } from "react";
-import { SubtitleSegment, SubtitleFontId, SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, VideoDraft, clamp, downloadSrtFile, resolveSubtitleFontSize, getMediaSubtitleTimelineTime, joinConsecutiveCues, splitCueToDualSpeaker, createAdjacentSubtitle, mergeDualSpeakerCues, scanSubtitleFillers, round2, type FillerSuggestion } from "@/types/news";
+import { type SubtitleSegment, type SubtitleFontId, type SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, type VideoDraft, clamp, downloadSrtFile, resolveSubtitleFontSize, getMediaSubtitleTimelineTime, joinConsecutiveCues, splitCueToDualSpeaker, createAdjacentSubtitle, mergeDualSpeakerCues, scanSubtitleFillers, round2, type FillerSuggestion } from "@/types/news";
 import { SearchIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 import { ScrubPillSlider } from "./ScrubPillSlider";

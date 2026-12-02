@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useDeferredValue } from "react";
-import { Draft } from "@/types/news";
+import { type Draft } from "@/types/news";
 import { NewsCard } from "@/components/templates/NewsCard/index";
-import { OMNI_CONFIG, Platform } from "@/config/omnichannel";
+import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
 import { TikTokIcon, InstagramIcon, XIcon } from "@/components/icons/TPEIcons";
 import { useContainerScale } from "../hooks/useContainerScale";
 

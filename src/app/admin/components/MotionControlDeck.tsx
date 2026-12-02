@@ -2,11 +2,11 @@
 
 import React, { useRef, useState } from "react";
 import {
-    VideoDraft,
-    StarSpinCue,
-    StarSpinMode,
-    StarSequenceMode,
-    StarHoldFeel,
+    type VideoDraft,
+    type StarSpinCue,
+    type StarSpinMode,
+    type StarSequenceMode,
+    type StarHoldFeel,
     DEFAULT_STAR_CUES,
     formatTimecode,
     round2,
@@ -257,7 +257,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                             key={tab.id}
                             type="button"
                             aria-expanded={activeAsset === tab.id}
-                            onClick={() => setActiveAsset((p) => (p === tab.id ? null : tab.id))}
+                            onClick={() => { lastTcRef.current = ""; setActiveAsset((p) => (p === tab.id ? null : tab.id)); }}
                             className="tpe-mode-btn tpe-nested-action"
                             data-active={activeAsset === tab.id}
                             title={tab.title}

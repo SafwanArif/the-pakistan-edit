@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { VideoKeyframe, BodyMediaSlice, formatTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
+import { type VideoKeyframe, type BodyMediaSlice, formatTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { isActivationKey, isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture, setTextFast } from "../utils/domUtils";

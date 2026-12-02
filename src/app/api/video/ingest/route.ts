@@ -7,7 +7,7 @@ import { pipeline } from "stream/promises";
 import {
     assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
     createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore,
-    pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec,
+    pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
 import type { SourceFrameIndex, SourceMediaInfo } from "@/types/news";
 
@@ -20,6 +20,18 @@ const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
 const STALE_TEMP_AGE_MS = 2 * 60 * 60 * 1000;
 const FRAME_LOG_SUFFIX = ".tpe-frame-index.json";
 const IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable";
+const MP4_COPYABLE_VIDEO_CODECS = new Set(["h264", "hevc", "vp9", "av1", "mpeg4"]);
+
+const formatMediaEtag = (filePath: string, totalSize: number): string =>
+    `"${path.basename(filePath)}-${totalSize}"`;
+
+const matchesIfNoneMatch = (headerVal: string | null, etag: string): boolean => {
+    if (!headerVal) return false;
+    return headerVal.split(",").some((tag) => {
+        const clean = tag.trim().replace(/^W\//, "");
+        return clean === "*" || clean === etag;
+    });
+};
 
 const unlinkMediaWithSidecars = async (baseName: string): Promise<void> => {
     const basePath = path.join(CACHE_DIR, path.basename(baseName));
@@ -30,11 +42,17 @@ const unlinkMediaWithSidecars = async (baseName: string): Promise<void> => {
     ]);
 };
 
-const buildMediaHeaders = (contentType: string, contentLength: number, range?: { start: number; end: number; totalSize: number }): Record<string, string> => ({
+const buildMediaHeaders = (
+    contentType: string,
+    contentLength: number,
+    etag: string,
+    range?: { start: number; end: number; totalSize: number }
+): Record<string, string> => ({
     ...(range ? { "Content-Range": `bytes ${range.start}-${range.end}/${range.totalSize}` } : {}),
     "Accept-Ranges": "bytes",
     "Content-Length": String(contentLength),
     "Content-Type": contentType,
+    "ETag": etag,
     "Cache-Control": IMMUTABLE_CACHE_CONTROL,
 });
 
@@ -117,7 +135,7 @@ const persistFrameIndexSidecar = async (mediaName: string, mediaUrl: string, fra
     return `/api/video/ingest?frameIndex=${encodeURIComponent(frameLogName)}`;
 };
 
-/** Remuxes video bit-for-bit (`-c:v copy`) while streaming FFmpeg `-progress pipe:1` percentage updates. */
+/** Remuxes copyable codecs bit-for-bit (`-c:v copy`) or software-transcodes incompatible codecs (`vp8`, `prores`, etc.) to BT.709 H.264 MP4. */
 const runLosslessVideoIngest = async (
     inputPath: string, outputPath: string, fileSize: number, stripEditList: boolean,
     onStage?: (stage: string) => void, signal?: AbortSignal
@@ -125,29 +143,42 @@ const runLosslessVideoIngest = async (
     onStage?.("PROBING STREAMS & CODECS (FFPROBE)...");
     const { copyAudio, durationSec, mediaInfo } = await probeMediaFile(inputPath, { fileSize, signal });
     const fps = mediaInfo.nominalFps;
-    const baseLabel = copyAudio
-        ? "AAC AUDIO DETECTED — LOSSLESS STREAM COPY (+FASTSTART)"
-        : "RE-ENCODING AUDIO TO 48KHZ AAC & MOVING MOOV ATOM";
+    const rawVideoCodec = (mediaInfo.videoCodec || "").toLowerCase();
+    const canCopyVideo = !rawVideoCodec || MP4_COPYABLE_VIDEO_CODECS.has(rawVideoCodec);
+    const baseLabel = !canCopyVideo
+        ? `TRANSCODING ${rawVideoCodec.toUpperCase()} TO H.264 MP4`
+        : copyAudio
+            ? "AAC AUDIO DETECTED — LOSSLESS STREAM COPY (+FASTSTART)"
+            : "RE-ENCODING AUDIO TO 48KHZ AAC & MOVING MOOV ATOM";
     onStage?.(`${baseLabel}... 0%`);
 
     const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
     const inlineAudioSidecar = mediaInfo.hasAudio && copyAudio;
-    await spawnExec("ffmpeg", [
+    const ffmpegArgs = [
         "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
         ...(stripEditList && !copyAudio ? ["-ignore_editlist", "1"] : []),
-        "-i", inputPath, "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn", "-c:v", "copy",
+        "-i", inputPath, "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn",
+        ...(canCopyVideo
+            ? ["-c:v", "copy"]
+            : ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]),
         ...(copyAudio ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]),
         "-movflags", "+faststart", outputPath,
         ...(inlineAudioSidecar ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", sidecarPath] : []),
-    ], {
+    ];
+    const runEncode = () => spawnExec("ffmpeg", ffmpegArgs, {
         signal,
-        timeoutMs: 180_000,
+        timeoutMs: canCopyVideo ? 180_000 : 300_000,
         onStdoutLine: onStage ? createFfmpegProgressListener(durationSec, {
             maxPct: 99,
             onEnd: () => onStage("FINALIZING MOOV ATOM (+FASTSTART)... 99%"),
             onUpdate: ({ pct, speed }) => onStage(`${baseLabel}... ${pct}%${speed ? ` (${speed})` : ""}`),
         }) : undefined,
     });
+    if (canCopyVideo) {
+        await runEncode();
+    } else {
+        await withExportSlot(runEncode, signal);
+    }
 
     onStage?.(inlineAudioSidecar ? "INDEXING SOURCE FRAMES..." : "INDEXING SOURCE FRAMES & AUDIO RAIL...");
     const [frameIndex] = await Promise.all([
@@ -159,7 +190,13 @@ const runLosslessVideoIngest = async (
         fps,
         duration: resolvedDuration,
         frameIndex,
-        mediaInfo: { ...mediaInfo, ...computeGopStats(frameIndex, resolvedDuration), moovBeforeMdat: true, container: "mp4" },
+        mediaInfo: {
+            ...mediaInfo,
+            ...(canCopyVideo ? {} : { videoCodec: "h264" }),
+            ...computeGopStats(frameIndex, resolvedDuration),
+            moovBeforeMdat: true,
+            container: "mp4",
+        },
     };
 };
 
@@ -320,37 +357,68 @@ export async function POST(request: Request) {
     }
 }
 
+const serveFrameIndexRequest = async (request: Request, frameIndexName: string, headOnly: boolean): Promise<Response> => {
+    const mediaId = frameIndexName.endsWith(FRAME_LOG_SUFFIX) ? frameIndexName.slice(0, -FRAME_LOG_SUFFIX.length) : "";
+    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid frame index name" }, 400);
+    const fullPath = path.join(CACHE_DIR, path.basename(frameIndexName));
+    const stat = await fs.promises.stat(fullPath).catch(() => null);
+    if (!stat?.isFile()) return jsonNoStore({ error: "Frame index not found" }, 404);
+    const etag = formatMediaEtag(fullPath, stat.size);
+    if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+    }
+    const headers = {
+        "Content-Type": "application/json",
+        "Content-Length": String(stat.size),
+        "ETag": etag,
+        "Cache-Control": IMMUTABLE_CACHE_CONTROL,
+    };
+    if (headOnly) return new Response(null, { status: 200, headers });
+    try {
+        const contents = await fs.promises.readFile(fullPath, "utf8");
+        return new Response(contents, { headers });
+    } catch {
+        return jsonNoStore({ error: "Frame index not found" }, 404);
+    }
+};
+
 /** Handles metadata preflight probes without allocating a file stream. */
 export async function HEAD(request: Request) {
+    if (request.signal.aborted) return new Response(null, { status: 499 });
+    const frameIndexName = new URL(request.url).searchParams.get("frameIndex") || "";
+    if (frameIndexName) return serveFrameIndexRequest(request, frameIndexName, true);
     const resolved = await resolveMediaFile(request);
     if (resolved instanceof NextResponse) return resolved;
-    return new Response(null, { status: 200, headers: buildMediaHeaders(resolved.contentType, resolved.totalSize) });
+    const etag = formatMediaEtag(resolved.filePath, resolved.totalSize);
+    if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+    }
+    return new Response(null, { status: 200, headers: buildMediaHeaders(resolved.contentType, resolved.totalSize, etag) });
 }
 
 /** Streams stored studio videos with cancellation-safe HTTP 206 Partial Content byte ranges. */
 export async function GET(request: Request) {
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     const frameIndexName = new URL(request.url).searchParams.get("frameIndex") || "";
-    if (frameIndexName) {
-        const mediaId = frameIndexName.endsWith(FRAME_LOG_SUFFIX) ? frameIndexName.slice(0, -FRAME_LOG_SUFFIX.length) : "";
-        if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid frame index name" }, 400);
-        try {
-            const contents = await fs.promises.readFile(path.join(CACHE_DIR, path.basename(frameIndexName)), "utf8");
-            return new Response(contents, { headers: { "Content-Type": "application/json", "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
-        } catch {
-            return jsonNoStore({ error: "Frame index not found" }, 404);
-        }
-    }
+    if (frameIndexName) return serveFrameIndexRequest(request, frameIndexName, false);
 
     const resolved = await resolveMediaFile(request);
     if (resolved instanceof NextResponse) return resolved;
     const { filePath, totalSize, contentType } = resolved;
-    const rangeHeader = request.headers.get("range");
-    if (rangeHeader) {
-        const range = parseByteRange(rangeHeader, totalSize);
-        if (!range) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${totalSize}` } });
-        return new Response(createFileWebStream(filePath, range), { status: 206, headers: buildMediaHeaders(contentType, range.end - range.start + 1, { ...range, totalSize }) });
+    const etag = formatMediaEtag(filePath, totalSize);
+    if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
     }
-    return new Response(createFileWebStream(filePath), { status: 200, headers: buildMediaHeaders(contentType, totalSize) });
+
+    const rangeHeader = request.headers.get("range");
+    const ifRange = request.headers.get("if-range")?.trim();
+    const ifRangeMatches = !ifRange || ifRange.replace(/^W\//, "") === etag;
+    if (rangeHeader && !rangeHeader.includes(",") && ifRangeMatches) {
+        const range = parseByteRange(rangeHeader, totalSize);
+        if (!range) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${totalSize}`, "ETag": etag } });
+        return new Response(createFileWebStream(filePath, range), { status: 206, headers: buildMediaHeaders(contentType, range.end - range.start + 1, etag, { ...range, totalSize }) });
+    }
+    return new Response(createFileWebStream(filePath), { status: 200, headers: buildMediaHeaders(contentType, totalSize, etag) });
 }
 
 /** Immediately removes a cached studio video and its frame-index & audio sidecars on explicit clear/reset. */

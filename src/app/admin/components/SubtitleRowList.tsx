@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { SubtitleSegment, formatTimecode, parseTimeInput, isDualSpeakerCue, round2 } from "@/types/news";
+import { type SubtitleSegment, formatTimecode, parseTimeInput, isDualSpeakerCue, round2 } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
@@ -96,7 +96,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
     const renderDeletedRow = () => deletedNotice && (
         <div key={`deleted-${deletedNotice.segment.id}`} className="tpe-flex-row tpe-sub-row tpe-sub-deleted-row" role="status">
             <span className="tpe-tabular-nums tpe-sub-time-btn">{formatTimecode(deletedNotice.segment.start)}</span>
-            <span dir="auto" className="tpe-sub-deleted-text">Removed &ldquo;{deletedNotice.segment.text}&rdquo;</span>
+            <span dir="auto" className="tpe-sub-deleted-text">Removed &ldquo;<bdi dir="auto">{deletedNotice.segment.text}</bdi>&rdquo;</span>
             {onUndoDelete && (
                 <button type="button" onClick={onUndoDelete} className="tpe-mode-btn tpe-sub-undo-btn" title="Restore removed subtitle line">
                     ↶ UNDO

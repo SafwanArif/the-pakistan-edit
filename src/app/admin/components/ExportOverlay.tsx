@@ -40,8 +40,12 @@ export const ExportOverlay: React.FC<ExportOverlayProps> = ({ status, percent, d
             aria-label="Export progress"
             className="tpe-export-overlay"
             data-state={state}
+            closedby={isError ? "any" : "none"}
             onCancel={(e) => {
                 e.preventDefault();
+                if (isError && onClose) onClose();
+            }}
+            onClose={() => {
                 if (isError && onClose) onClose();
             }}
         >

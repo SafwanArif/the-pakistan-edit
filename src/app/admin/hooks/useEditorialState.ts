@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
-import { Draft, createDefaultDraft } from "@/types/news";
+import { type Draft, createDefaultDraft } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { get, set } from "idb-keyval";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";
@@ -15,7 +15,15 @@ export const fingerprintImage = (img?: string): string =>
 export const sanitizeHydratedDraft = (savedDraft: unknown, base: Draft = createDefaultDraft()): Draft => {
     if (!savedDraft || typeof savedDraft !== "object") return base;
     const draft: Draft = { ...base, ...(savedDraft as Partial<Draft>) };
-    if (draft.extraSlides && !Array.isArray(draft.extraSlides)) draft.extraSlides = [];
+    if (typeof draft.headline !== "string") draft.headline = base.headline;
+    if (typeof draft.category !== "string") draft.category = base.category;
+    if (draft.summary !== undefined && typeof draft.summary !== "string") draft.summary = base.summary;
+    if (draft.sourceName !== undefined && typeof draft.sourceName !== "string") draft.sourceName = base.sourceName;
+    if (draft.sourcePrefix !== undefined && typeof draft.sourcePrefix !== "string") draft.sourcePrefix = base.sourcePrefix;
+    if (draft.image !== undefined && typeof draft.image !== "string") draft.image = base.image;
+    draft.extraSlides = Array.isArray(draft.extraSlides)
+        ? draft.extraSlides.filter((sl): sl is Draft["extraSlides"][number] => Boolean(sl && typeof sl === "object" && !Array.isArray(sl)))
+        : [];
     if (draft.image?.startsWith("blob:")) {
         draft.image = "";
         draft.imageWidth = 0;

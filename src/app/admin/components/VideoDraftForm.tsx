@@ -2,7 +2,7 @@
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import { del } from "idb-keyval";
-import { PostMode, VideoDraft, calculatePsychologyPacedScenes, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
+import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
@@ -41,6 +41,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
         if (isOutro && focusedField === 'subtitle') setFocusedField(null);
     }
 
+    const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
     const exportMenuRef = useRef<HTMLDivElement>(null);
     const isMountedRef = useRef(true);
     useEffect(() => () => { isMountedRef.current = false; }, []);
@@ -212,7 +213,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                     renderBody={() => (
                         <>
                             {draft.videoName && (
-                                <div className="tpe-video-filename" title={draft.videoName}>📁 {draft.videoName}</div>
+                                <div className="tpe-video-filename" title={draft.videoName}>📁 <bdi dir="auto">{draft.videoName}</bdi></div>
                             )}
                             <div className="tpe-flex-col tpe-asset-tray-meta">
                                 <div className="tpe-source-row-wrapper">
@@ -238,6 +239,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                     <button
                         type="button"
                         popoverTarget={exportMenuId}
+                        aria-expanded={isExportMenuOpen}
                         aria-haspopup="menu"
                         disabled={isExporting}
                         className="tpe-nav-btn tpe-btn-primary tpe-export-trigger"
@@ -247,7 +249,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         {isExporting ? "EXPORTING..." : "EXPORT"}
                     </button>
 
-                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
+                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" onToggle={(e) => setIsExportMenuOpen(e.newState === "open")} data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
                         <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
                             🎬 FINAL VIDEO (.MP4)
                         </button>

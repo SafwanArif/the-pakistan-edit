@@ -2,8 +2,8 @@
 
 import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect } from "react";
 import {
-    VideoDraft,
-    VideoAspectRatio,
+    type VideoDraft,
+    type VideoAspectRatio,
     createDefaultVideoDraft,
     calculatePsychologyPacedScenes,
     type SourceFrameIndex,
@@ -295,8 +295,14 @@ export const useVideoDraftState = () => {
                 savedBlob = blobRecord;
                 if (savedDraft) {
                     draft = normalizeHydratedVideoDraft(savedDraft, draft);
-                    if (savedBlob && !draft.videoUrl?.startsWith("/api/video/ingest")) pendingMigrationBlob = savedBlob;
-                    else if (draft.videoUrl?.startsWith("blob:") && !savedBlob) { draft.videoUrl = ""; draft.videoName = ""; }
+                    if (savedBlob && draft.videoUrl?.startsWith("/api/video/ingest")) {
+                        void del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
+                    } else if (savedBlob) {
+                        pendingMigrationBlob = savedBlob;
+                    } else if (draft.videoUrl?.startsWith("blob:")) {
+                        draft.videoUrl = "";
+                        draft.videoName = "";
+                    }
                 } else if (savedBlob) {
                     pendingMigrationBlob = savedBlob;
                 }

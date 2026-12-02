@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { FadePresetMode, TimelineScene, VideoDraft, resolveSceneFade, isSharedReHookScene, getVideoHeadingPreset, getDefaultVideoFraming, timelineTimeToMediaTime } from "@/types/news";
+import { type FadePresetMode, type TimelineScene, type VideoDraft, resolveSceneFade, isSharedReHookScene, getVideoHeadingPreset, getDefaultVideoFraming, timelineTimeToMediaTime } from "@/types/news";
 import { PowerIcon } from "@/components/icons/TPEIcons";
 import { detectFaceInHookWindow, getCachedFaceScan } from "../utils/autoTrackSubject";
 import { stopEventPropagation } from "../utils/domUtils";
@@ -161,7 +161,7 @@ export function getSceneCheckItems(
                 : faceDone
                     ? (options?.faceDetected ? '0.5s face / eye-contact trigger detected' : 'No face in first 0.5s (higher scroll-past risk)')
                     : 'Scanning first 0.5s for face...';
-        const hasOpenLoop = /\?|:|—|"|'|%|£|\$|\d|\b(why|how|never|only|first|secret|truth|actually|would|could|unless|before)\b/i.test(titleStr);
+        const hasOpenLoop = /[\?؟: —"'%£$]|\d|[۰-۹]|\b(why|how|never|only|first|secret|truth|actually|would|could|unless|before|kyun|kaise|kabhi|sirf|pehli|pehla|sach|raaz|haqeeqat|lekin|magar)\b|(?:کیوں|کیسے|کبھی|صرف|پہلی|پہلا|سچ|راز|حقیقت|مگر|لیکن)/iu.test(titleStr);
         const titleLead = titleStr.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
         const subLead = subStr.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
         const nonRedundant = Boolean(titleLead && subLead && titleLead !== subLead);

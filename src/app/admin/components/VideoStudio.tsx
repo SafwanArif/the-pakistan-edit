@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useLayoutEffect, useRef } from "react";
-import { PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
+import { type PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
 import { useExportController } from "../hooks/useExportController";
 import { useMediaQuery } from "../hooks/useMediaQuery";

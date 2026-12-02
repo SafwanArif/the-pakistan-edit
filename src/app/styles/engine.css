@@ -93,6 +93,7 @@
 }
 
 .tpe-monitor-header {
+  container: monitor-head / inline-size;
   padding: 8px 16px;
   gap: 8px;
   background: oklch(from var(--ui-bg) l c h / 0.9);
@@ -248,6 +249,9 @@
       background: var(--ui-bg-popover);
       box-shadow: var(--shadow-lg);
       overscroll-behavior: contain;
+      translate: 0 0;
+      transition: opacity 0.24s var(--ease-out-expo), translate 0.32s var(--ease-spring);
+      @starting-style { opacity: 0; translate: 0 20px; }
     }
   }
 
@@ -311,8 +315,10 @@
 }
 
 @media (width <= 430px) {
-  .tpe-monitor-header { padding-inline: 8px; }
-  .tpe-monitor-header, .tpe-monitor-status-row { gap: 4px; }
+  .tpe-monitor-header { padding-inline: 8px; gap: 4px; }
+}
+@container monitor-head (width <= 430px) {
+  .tpe-monitor-status-row { gap: 4px; }
   .tpe-mode-cluster.tpe-monitor-aspect-switcher { padding-inline: 2px; }
   .tpe-monitor-platform-logo { padding-inline: 4px; }
   .tpe-monitor-platform-logo-image { width: 40px; }

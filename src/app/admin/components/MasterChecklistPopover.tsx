@@ -2,7 +2,7 @@
 
 import React, { useId, useMemo, useRef, useState } from "react";
 import {
-    VideoDraft,
+    type VideoDraft,
     SUBTITLE_FONT_OPTIONS,
     SUBTITLE_BACKDROP_OPTIONS,
     getDefaultSubtitleFontSize,

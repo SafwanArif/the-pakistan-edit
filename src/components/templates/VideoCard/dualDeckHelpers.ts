@@ -1,4 +1,4 @@
-import { VideoDraft, findSceneSpanAtTime, getSceneMediaSpans, getTimelineStructure, hasCustomAngleOffsets } from "@/types/news";
+import { type VideoDraft, findSceneSpanAtTime, getSceneMediaSpans, getTimelineStructure, hasCustomAngleOffsets } from "@/types/news";
 import { safeSetMediaTime } from "./mediaAsyncHelpers";
 
 /**

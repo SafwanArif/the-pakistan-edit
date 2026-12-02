@@ -427,6 +427,7 @@ export const buildWrappedMediaSlices = (
     loopStart: number,
     out: BodyMediaSlice[] = []
 ): BodyMediaSlice[] => {
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(masterDuration) || masterDuration <= 0) return out;
     let cursorT = timelineStart;
     let remaining = duration;
     let curMedia = initialMedia;
@@ -457,11 +458,11 @@ export const getBodyMediaSlices = (scenes: TimelineScene[] = [], clipDuration = 
             slices.push({ timelineStart: sp.start, timelineEnd: sp.end, mediaStart: sp.mediaStart, mediaEnd: sp.mediaStart + sp.duration });
             continue;
         }
-        const loopStart = sp.start >= preStoryDur && sp.loopAnchorStart > 0 && sp.loopAnchorStart < masterDur - 0.5
+        const loopStart = sp.start >= preStoryDur && sp.loopAnchorStart > 0 && sp.loopAnchorStart < masterDur - 0.05
             ? sp.loopAnchorStart
             : 0;
         const initMedia = loopStart > 0
-            ? loopStart + (Math.max(0, sp.mediaStart - loopStart) % Math.max(0.5, masterDur - loopStart))
+            ? loopStart + (Math.max(0, sp.mediaStart - loopStart) % Math.max(0.05, masterDur - loopStart))
             : Math.max(0, sp.mediaStart) % masterDur;
         buildWrappedMediaSlices(sp.start, sp.duration, initMedia, masterDur, loopStart, slices);
     }

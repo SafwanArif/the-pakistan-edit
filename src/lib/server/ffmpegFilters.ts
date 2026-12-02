@@ -1,5 +1,5 @@
 import {
-    AudioBoundaryFadeMode, clamp, ensureSortedKeyframes, VideoDraft, TimelineScene, SUBTITLE_FONT_OPTIONS,
+    type AudioBoundaryFadeMode, clamp, ensureSortedKeyframes, type SubtitleBackdropId, type VideoDraft, type TimelineScene, SUBTITLE_FONT_OPTIONS,
     getTopBoxOffsetY, interpolateKeyframe, resolveKeyframeSpan, resolveSubtitleFontSize, getDefaultVideoFraming,
     type VideoFraming, type VideoKeyframe,
 } from "@/types/news";
@@ -251,7 +251,10 @@ export const buildSceneFramingPlan = (
     return { posXExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
 };
 
-const ASS_BACKDROP_PRESETS: Record<string, readonly [string, string, number, number, number]> = {
+const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
+const BIDI_WEAK_PREFIX_RE = /^\s*[\d\u0660-\u0669\u06F0-\u06F9\-–—•+("'\[]/;
+
+const ASS_BACKDROP_PRESETS: Record<SubtitleBackdropId, readonly [string, string, number, number, number]> = {
     none: ["&H80000000", "&H66000000", 1, 1, 0.5],
     shadow: ["&H20000000", "&H90000000", 1, 2.6, 2.2],
     glass: ["&H78000000", "&H78000000", 3, 14, 0],
@@ -285,15 +288,21 @@ export const buildAssSubtitles = (
     const playResY = Number.isFinite(H) && H > 0 ? Math.round(H) : 1920;
 
     const speakerColorOn = draft.subtitleSpeakerColor !== false;
+    const formatAssLine = (line: string, isSpeaker2: boolean): string => {
+        const hasRtl = URDU_SCRIPT_RE.test(line);
+        const bidiLine = hasRtl
+            ? `\u2068${BIDI_WEAK_PREFIX_RE.test(line) ? "\u200F" : ""}${line}\u2069`
+            : line;
+        const escaped = escapeAssText(bidiLine);
+        const prefix = `${hasRtl ? "{\\fsp0}" : ""}${isSpeaker2 ? `{\\c${SPEAKER_2_ASS_BGR}}` : ""}`;
+        return `${prefix}${escaped}`;
+    };
     const formatCueText = (text: string, speaker?: 1 | 2): string => {
         const dualLines = getDualSpeakerLines(text);
         if (dualLines) {
-            return dualLines.map((line, idx) =>
-                speakerColorOn && idx > 0 ? `{\\c${SPEAKER_2_ASS_BGR}}${escapeAssText(line)}` : escapeAssText(line)
-            ).join("\\N");
+            return dualLines.map((line, idx) => formatAssLine(line, speakerColorOn && idx > 0)).join("\\N");
         }
-        const escaped = escapeAssText(text);
-        return speakerColorOn && speaker === 2 ? `{\\c${SPEAKER_2_ASS_BGR}}${escaped}` : escaped;
+        return formatAssLine(text, speakerColorOn && speaker === 2);
     };
 
     return [

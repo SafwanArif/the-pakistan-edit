@@ -219,7 +219,7 @@ const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly 
                             placeholder="Custom..."
                             className="tpe-popover-input tpe-popover-input-mt"
                             onKeyDown={(e) => {
-                                if (e.key !== "Enter") return;
+                                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                                 e.preventDefault();
                                 const custom = normalizeEditorialPrefix(e.currentTarget.value);
                                 if (custom && custom !== prefix) onPrefixChange(custom);
@@ -333,6 +333,7 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = React.memo(({
                                 value={urlInput}
                                 onChange={(e) => setUrlInput(e.target.value)}
                                 onKeyDown={(e) => {
+                                    if (e.nativeEvent.isComposing) return;
                                     if (e.key === 'Enter') {
                                         submitLink();
                                         e.currentTarget.blur();

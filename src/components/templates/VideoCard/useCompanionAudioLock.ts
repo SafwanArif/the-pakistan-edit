@@ -24,6 +24,7 @@ import {
 export interface VideoSyncRuntimeCtx {
     draft: VideoDraft;
     videoSrc: string;
+    hasVideoElement: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
     isOutro: boolean;

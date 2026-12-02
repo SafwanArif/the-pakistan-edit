@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -6,8 +5,8 @@ import type { SubtitleSegment } from "@/types/news";
 import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/utils/subtitleEditorial";
 import {
     assertDiskHeadroom, CACHE_DIR, createFfmpegProgressListener, createNdjsonResponse, fileExists,
-    getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, parseWhisperProgressLine, pinCachedMedia, probeMediaFile,
-    resolveAudioSidecar, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot,
+    getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, HttpRouteError, jsonNoStore, parseWhisperProgressLine,
+    pinCachedMedia, probeMediaFile, resolveAudioSidecar, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
@@ -74,7 +73,7 @@ const runTranscriptionPipeline = async (
             probe = await probeMediaFile(videoPath, { signal, timeoutMs: 15_000 });
         }
         const { durationSec, hasAudio } = probe;
-        if (!hasAudio) throw new Error("This video has no audio track to transcribe.");
+        if (!hasAudio) throw new HttpRouteError("This video has no audio track to transcribe.", 422);
 
         onProgress?.("DECODING 16KHZ MONO AUDIO...", 10);
         await spawnExec("ffmpeg", [
@@ -125,16 +124,16 @@ export async function POST(request: Request) {
 
     try {
         let body: unknown;
-        try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 }); }
+        try { body = await request.json(); } catch { return jsonNoStore({ error: "Invalid JSON request body." }, 400); }
         const rawVideoUrl = body && typeof body === "object" && "videoUrl" in body && typeof (body as { videoUrl?: unknown }).videoUrl === "string"
             ? (body as { videoUrl: string }).videoUrl
             : undefined;
         const videoPath = await resolveCachedVideoPath(rawVideoUrl);
-        if (!videoPath) return NextResponse.json({ error: "Transcribe requires an ingested studio video on disk." }, { status: 400 });
+        if (!videoPath) return jsonNoStore({ error: "Transcribe requires an ingested studio video on disk." }, 400);
 
         const whisper = await findWhisperSetup();
         if (!whisper) {
-            return NextResponse.json({ error: "Local Whisper not installed yet. Place whisper-cli.exe and ggml-small.bin inside tools/whisper/." }, { status: 422 });
+            return jsonNoStore({ error: "Local Whisper not installed yet. Place whisper-cli.exe and ggml-small.bin inside tools/whisper/." }, 422);
         }
 
         if (request.headers.get("accept")?.includes("application/x-ndjson")) {
@@ -152,7 +151,7 @@ export async function POST(request: Request) {
             });
         }
 
-        return NextResponse.json({ segments: await runTranscriptionPipeline(videoPath, whisper, undefined, request.signal) });
+        return jsonNoStore({ segments: await runTranscriptionPipeline(videoPath, whisper, undefined, request.signal) });
     } catch (error) {
         return handleRouteError(request, error, "VIDEO_TRANSCRIBE_ERROR", "Transcription failed");
     }

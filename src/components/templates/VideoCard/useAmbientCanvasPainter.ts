@@ -106,7 +106,7 @@ export const useAmbientCanvasPainter = ({
                 mounted.delete(c);
             }
         }
-    }, [ambientBlurActive, isHeavyVideo, ambientCanvases]);
+    });
 
     // Release Canvas2D GPU backing textures immediately on real unmount (React 19 detaches refs before passive cleanup)
     useEffect(() => {

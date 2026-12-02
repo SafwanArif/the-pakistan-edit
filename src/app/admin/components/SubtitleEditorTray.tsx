@@ -113,7 +113,13 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
     const nextSessionKey = `${draft.videoUrl}::${transcribe.generation}`;
     if (sessionKey !== nextSessionKey) {
         const isVideoSwitch = !sessionKey.startsWith(`${draft.videoUrl}::`);
-        const cached = isVideoSwitch ? readSessionCache(draft.videoUrl) : { undoStack: [], rowSplitHistory: {}, deletedNotice: null };
+        const cached = isVideoSwitch
+            ? readSessionCache(draft.videoUrl)
+            : {
+                undoStack: trackedCleanupSubs?.length ? [{ subtitles: trackedCleanupSubs, skippedIds: [], reviewIdx: 0 }] : [],
+                rowSplitHistory: {},
+                deletedNotice: null,
+            };
         setSessionKey(nextSessionKey);
         setTrackedCleanupSubs(draft.subtitles);
         setUndoStack(cached.undoStack);
@@ -569,11 +575,12 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                         <button
                             type="button"
                             disabled={!draft.videoUrl || transcribe.isTranscribing}
+                            data-busy={transcribe.isTranscribing || undefined}
                             onClick={transcribe.startTranscribe}
                             className="tpe-mode-btn tpe-sub-util-btn"
                             title="Re-run Whisper transcription"
                         >
-                            RE-RUN
+                            {transcribe.isTranscribing ? "RUNNING..." : "RE-RUN"}
                         </button>
                         <button
                             type="button"
@@ -651,6 +658,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                         value={searchQuery}
                         onChange={(e) => handleSearchQueryChange(e.target.value)}
                         onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
                             if (e.key === 'Enter') {
                                 e.preventDefault();
                                 cycleSearchMatch(e.shiftKey ? -1 : 1);

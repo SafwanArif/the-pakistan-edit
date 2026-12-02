@@ -88,7 +88,7 @@ export const useVideoElementSync = ({
     const isCameraGlidingRef = useRef(false);
 
     const ctxRef = useRef<VideoSyncRuntimeCtx>({
-        draft, videoSrc, isPlaying, isScrubbing, isOutro, playbackMode,
+        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, isOutro, playbackMode,
         playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
     });
     const currentTimeRef = useRef(currentTime);
@@ -180,7 +180,7 @@ export const useVideoElementSync = ({
     // Sync refs before paint so `useSmoothFramingLoop`'s `useLayoutEffect` reads fresh `audioOutputRef` & `engineStateRef`
     useLayoutEffect(() => {
         Object.assign(ctxRef.current, {
-            draft, videoSrc, isPlaying, isScrubbing, isOutro, playbackMode,
+            draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, isOutro, playbackMode,
             playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
         });
         onTimeUpdateRef.current = onTimeUpdate;
@@ -479,7 +479,8 @@ export const useVideoElementSync = ({
         const isExplicitSeek = seekNonce !== lastSeekNonceRef.current;
         lastSeekNonceRef.current = seekNonce;
 
-        if (!video) {
+        if (!ctxRef.current.hasVideoElement || !video) {
+            cancelActiveOp();
             wasPlayingRef.current = false;
             wasScrubbingRef.current = isScrubbing;
             return;

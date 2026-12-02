@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useRef, useCallback, useEffect } from "react";
+import React, { useMemo, useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import Image from "next/image";
 import { VideoDraft, VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
@@ -91,6 +91,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     }, []);
     const transcribe = useWhisperTranscribe(draft, updateDraft, clearSubtitleTraySessionCache);
     const wasPlayingBeforeScrubRef = useRef(false);
+    const optimisticPlayingRef = useRef(isPlaying);
+    useLayoutEffect(() => {
+        optimisticPlayingRef.current = isPlaying;
+    }, [isPlaying]);
     const timeInputRef = useRef<HTMLInputElement>(null);
     const telemetryBtnRef = useRef<HTMLButtonElement>(null);
     const lastClockRef = useRef({ tenths: -1, z: -1, x: -1, y: -1, lb: -1 });
@@ -197,7 +201,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
         },
     });
 
-    const handleTogglePlay = useCallback(() => { monitorRef.current.togglePlay(); }, [monitorRef]);
+    const handleTogglePlay = useCallback(() => {
+        optimisticPlayingRef.current = !optimisticPlayingRef.current;
+        monitorRef.current.togglePlay();
+    }, [monitorRef]);
     const handleToggleToolTab = useCallback((tab: 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume') => {
         setActiveToolTab((p) => (p === tab ? null : tab));
     }, []);
@@ -371,19 +378,24 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
 
     const beginScrub = useCallback((initialTime?: number) => {
         setIsScrubbing(true);
-        const { isPlaying: playing, togglePlay: toggle } = monitorRef.current;
+        const playing = optimisticPlayingRef.current;
         wasPlayingBeforeScrubRef.current = playing;
-        if (playing) toggle();
+        if (playing) {
+            optimisticPlayingRef.current = false;
+            monitorRef.current.togglePlay();
+        }
         if (initialTime !== undefined) setScrubTime(initialTime);
     }, [monitorRef]);
     const endScrub = useCallback((finalTime: number) => {
         setScrubTime(null);
         setIsScrubbing(false);
-        const { seekTo: seek, togglePlay: toggle, isPlaying: playing } = monitorRef.current;
-        seek(finalTime);
+        monitorRef.current.seekTo(finalTime);
         if (wasPlayingBeforeScrubRef.current) {
             wasPlayingBeforeScrubRef.current = false;
-            if (!playing) toggle();
+            if (!optimisticPlayingRef.current) {
+                optimisticPlayingRef.current = true;
+                monitorRef.current.togglePlay();
+            }
         }
     }, [monitorRef]);
     const handleScrubberPointerDown = useCallback(() => beginScrub(), [beginScrub]);

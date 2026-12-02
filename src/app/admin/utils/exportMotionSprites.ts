@@ -53,18 +53,40 @@ const computeSpriteGrid = (cellW: number, cellH: number, frameCount: number) => 
 
 const ceilEven = (n: number): number => Math.ceil(n / 2) * 2;
 
-const renderPngCanvas = async (width: number, height: number, draw: (ctx: CanvasRenderingContext2D) => void): Promise<Blob | null> => {
+const renderPngCanvas = async (
+    width: number,
+    height: number,
+    draw: (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => void
+): Promise<Blob | null> => {
+    if (typeof OffscreenCanvas !== "undefined") {
+        const offscreen = new OffscreenCanvas(width, height);
+        try {
+            const ctx = offscreen.getContext("2d");
+            if (!ctx) return null;
+            draw(ctx);
+            const blob = await offscreen.convertToBlob({ type: "image/png" });
+            return blob.size > 0 ? blob : null;
+        } finally {
+            offscreen.width = 0;
+            offscreen.height = 0;
+        }
+    }
     const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    draw(ctx);
-    return canvasToPngBlob(canvas);
+    try {
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return null;
+        draw(ctx);
+        return await canvasToPngBlob(canvas);
+    } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+    }
 };
 
 const drawEmblemPathAt = (
-    ctx: CanvasRenderingContext2D,
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     d: string,
     liftY: number,
     angleDeg: number,
@@ -187,7 +209,7 @@ export const renderEmblemSpriteSheet = async (
 };
 
 const drawWordmarkFrame = (
-    ctx: CanvasRenderingContext2D, cellX: number, cellY: number, cellW: number, originOffsetY: number,
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, cellX: number, cellY: number, cellW: number, originOffsetY: number,
     anchors: MeasuredMotionAnchors, wipe: { p1: number; p2: number }, sheenProgress: number, sheenDirection: SheenDirection = "ltr"
 ) => {
     const scale = anchors.logoScale;

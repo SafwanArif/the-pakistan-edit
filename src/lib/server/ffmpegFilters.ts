@@ -16,11 +16,11 @@ const formatAssTime = (sec: number): string => {
 };
 
 const escapeAssText = (text: string): string =>
-    text.replace(/\\/g, "\\\\").replace(/\{/g, "\\{").replace(/\}/g, "\\}").replace(/\r?\n/g, "\\N");
+    text.replace(/\\/g, "\\\u2060").replace(/\{/g, "\\{").replace(/\}/g, "\\}").replace(/\r\n?/g, "\\N").replace(/\n/g, "\\N");
 
 /** Escapes a local file path for FFmpeg's `ass=` filter argument (cross-platform Windows/POSIX). */
 export const escapeFfmpegFilterPath = (filePath: string): string =>
-    filePath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
+    filePath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "'\\\\\\''");
 
 const collectSceneBoundaries = (sortedKfs: readonly VideoKeyframe[], sceneStart: number, safeDur: number): number[] => {
     const raw: number[] = [0, safeDur];
@@ -270,13 +270,17 @@ export const buildAssSubtitles = (
     const ratioKey = is45 ? "4:5" : is916 ? "9:16" : "16:9";
     const { marginPx: marginV, assAlignment } = getSubtitleVerticalLayout(ratioKey, draft.subtitlePosition);
     const { left: marginL, right: marginR } = getSubtitleHorizontalMargins(ratioKey);
-    const fontOpt = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"] ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
+    const rawFontKey = draft.subtitleFont || "plus-jakarta";
+    const fontOpt = (Object.hasOwn(SUBTITLE_FONT_OPTIONS, rawFontKey) ? SUBTITLE_FONT_OPTIONS[rawFontKey] : undefined)
+        ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
     const cssFontSize = resolveSubtitleFontSize(draft);
     // Calibrate CSS em-square px -> libass (usWinAscent + usWinDescent) metric for 1:1 visual parity
     const fontSize = Math.round(cssFontSize * fontOpt.assScale);
     const fontName = fontOpt.assName;
+    const rawBackdropKey = draft.subtitleBackdrop || "pill";
     const [outlineColor, backColor, borderStyle, outline, shadow] =
-        ASS_BACKDROP_PRESETS[draft.subtitleBackdrop || "pill"] ?? ASS_BACKDROP_PRESETS.pill!;
+        (Object.hasOwn(ASS_BACKDROP_PRESETS, rawBackdropKey) ? ASS_BACKDROP_PRESETS[rawBackdropKey] : undefined)
+        ?? ASS_BACKDROP_PRESETS.pill!;
     const playResX = Number.isFinite(W) && W > 0 ? Math.round(W) : 1080;
     const playResY = Number.isFinite(H) && H > 0 ? Math.round(H) : 1920;
 

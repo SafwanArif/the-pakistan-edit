@@ -39,9 +39,11 @@ const decodeImageThen = (img: HTMLImageElement, done: () => void) => {
 };
 
 /** Waits deterministically for React 19 commit, decoded `<img>` bitmaps, and paint frames (`P130`, `P144`, `P152`, `P159`). */
-const waitForCaptureReady = async (node: HTMLElement, signal?: AbortSignal): Promise<void> => {
-    await nextFrame(signal);
-    if (!node.firstElementChild) await nextFrame(signal);
+const waitForCaptureReady = async (node: HTMLElement, expectedSeq: number, signal?: AbortSignal): Promise<void> => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+        await nextFrame(signal);
+        if (node.firstElementChild?.getAttribute("data-capture-seq") === String(expectedSeq)) break;
+    }
     assertNotAborted(signal);
 
     const images = Array.from(node.querySelectorAll("img"));
@@ -116,19 +118,21 @@ export const createDomCaptureSession = async (
     container.appendChild(temp);
     const root = createRoot(temp);
     let cachedFontEmbedCSS: string | undefined;
+    let captureSeq = 0;
 
     return {
         async capture(element, config, signal) {
             assertNotAborted(signal);
+            const seq = ++captureSeq;
             temp.style.width = `${config.width}px`;
             temp.style.height = `${config.height}px`;
             root.render(
-                <div id="export-freeze-frame" style={options.transparent ? { background: "transparent" } : undefined}>
+                <div id="export-freeze-frame" data-capture-seq={seq} style={options.transparent ? { background: "transparent" } : undefined}>
                     <style>{`* { transition: none !important; animation: none !important; }`}</style>
                     {element}
                 </div>
             );
-            await waitForCaptureReady(temp, signal);
+            await waitForCaptureReady(temp, seq, signal);
             config.onAfterReady?.(temp);
             if (cachedFontEmbedCSS === undefined) {
                 cachedFontEmbedCSS = await raceWithAbortAndTimeout(

@@ -73,10 +73,13 @@ const wrapCueWindowExpr = (
     duration: number,
     buildFrameExpr: (startStr: string) => string
 ): string => {
-    if (!cues?.length) return baseExpr;
+    if (!cues?.length || !Number.isFinite(duration) || duration <= 0) return baseExpr;
     let expr = baseExpr;
-    for (let i = cues.length - 1; i >= 0; i--) {
-        const start = Math.max(0, cues[i]!);
+    const limit = Math.min(cues.length, 64);
+    for (let i = limit - 1; i >= 0; i--) {
+        const raw = cues[i];
+        if (typeof raw !== "number" || !Number.isFinite(raw)) continue;
+        const start = Math.max(0, raw);
         const startStr = start.toFixed(3);
         expr = `if(between(t,${startStr},${(start + duration).toFixed(3)}),${buildFrameExpr(startStr)},${expr})`;
     }
@@ -153,7 +156,8 @@ export const buildGlobalMotionFilters = (
     motion: GlobalMotionOverlayInputs
 ): { filters: string[]; outputLabel: string } => {
     const filters: string[] = [];
-    const enableArg = motion.hasOutro ? `:eof_action=pass:enable='lt(t,${motion.mainDuration.toFixed(3)})'` : "";
+    const outroCutT = Math.max(0, motion.mainDuration - 0.002).toFixed(4);
+    const enableArg = motion.hasOutro ? `:eof_action=pass:enable='lt(t,${outroCutT})'` : "";
     let cur = appendLogoSprites(inputLabel, motion, "mot", enableArg, filters);
 
     if (motion.slashes) {
@@ -230,7 +234,8 @@ export const build45ProgressBarYExpr = (
     }
 
     if (hasOutro && mainExpr !== String(barMaxY)) {
-        return `if(lt(t,${mainDuration.toFixed(4)}),${mainExpr},${barMaxY})`;
+        const outroCutT = Math.max(0, mainDuration - 0.002).toFixed(4);
+        return `if(lt(t,${outroCutT}),${mainExpr},${barMaxY})`;
     }
     return mainExpr;
 };

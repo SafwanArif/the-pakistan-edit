@@ -178,7 +178,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const bounds = getSceneBoundaries(draft.scenes);
         const ass916 = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1920, false, true, 20);
         expect(ass916).toContain("&H78000000,&H78000000,-1,0,0,0,100,100,0.4,0,3,14,0,2,60,140,435,1");
-        expect(ass916).toContain("Line1\\N\\{Tag\\}\\\\Path");
+        expect(ass916).toContain("Line1\\N\\{Tag\\}\\\u2060Path");
         expect(ass916).not.toContain("NaN");
 
         const ass45 = buildAssSubtitles({ ...draft, subtitlePosition: "middle" }, draft.scenes, bounds, 1080, 1350, true, false, 20);
@@ -186,7 +186,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const ass169 = buildAssSubtitles({ ...draft, subtitlePosition: "bottom" }, draft.scenes, bounds, 1920, 1080, false, false, 20);
         expect(ass169).toContain(",2,96,96,150,1");
 
-        expect(escapeFfmpegFilterPath("C:\\tools\\fonts\\a'b.ass")).toBe("C\\:/tools/fonts/a\\'b.ass");
+        expect(escapeFfmpegFilterPath("C:\\tools\\fonts\\a'b.ass")).toBe("C\\:/tools/fonts/a'\\\\\\''b.ass");
         expect(buildAudioFadeFilters(Number.NaN, 4, 0.5, 0.5, "full", "declick")).toEqual([
             "afade=t=in:st=0:d=0.500:curve=hsin",
             "afade=t=out:st=3.985:d=0.015:curve=hsin",
@@ -294,9 +294,9 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         const contain45 = createDefaultVideoDraft();
         contain45.aspectRatio = "4:5";
         const containY = build45ProgressBarYExpr(contain45, [{ start: 0, dur: 60, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 60, true);
-        expect(containY).toBe("if(lt(t,60.0000),608,1346)");
+        expect(containY).toBe("if(lt(t,59.9980),608,1346)");
         const attachedBar = buildProgressBarFilters("vsub", { width: 1080, height: 1350, totalDuration: 65, targetFps: 30, is916: false, yExpr: containY });
-        expect(attachedBar.filters[1]).toContain("y='if(lt(t,60.0000),608,1346)':shortest=1");
+        expect(attachedBar.filters[1]).toContain("y='if(lt(t,59.9980),608,1346)':shortest=1");
 
         // 4:5 Fill (100%+) collapses cleanly to plain constant 1346 even with Outro
         const fill45 = createDefaultVideoDraft();

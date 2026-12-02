@@ -12,6 +12,20 @@ export const SAFE_EXPORT_ID_RE = /^export-\d+-[a-f0-9]{8}\.mp4$/;
 export const AUDIO_SIDECAR_SUFFIX = ".tpe-audio.m4a";
 const STALE_EXPORT_TEMP_RE = /^(exp|subs|filter|export|audio|raw)-/;
 const MAX_LINE_BUF_CHARS = 65_536;
+const DEFAULT_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
+
+/** Creates a JSON NextResponse with `Cache-Control: no-store` for private API payloads & errors. */
+export const jsonNoStore = (body: unknown, status = 200): NextResponse =>
+    NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+/** Error carrying an explicit HTTP status code for local media routes. */
+export class HttpRouteError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+        super(message);
+        this.status = status;
+    }
+}
 let lastSweepAt = 0;
 let filterScriptFlagPromise: Promise<"-/filter_complex" | "-filter_complex_script"> | null = null;
 
@@ -85,17 +99,18 @@ export const getFilterComplexScriptFlag = (): Promise<"-/filter_complex" | "-fil
 
 /** Blocks serverless runtimes (501) and already-aborted requests (499) before heavy local media work. */
 export const guardLocalMediaRoute = (request: Request, serverlessMessage: string): Response | null => {
-    if (process.env.VERCEL === "1") return NextResponse.json({ error: serverlessMessage }, { status: 501 });
+    if (process.env.VERCEL === "1") return jsonNoStore({ error: serverlessMessage }, 501);
     if (request.signal.aborted) return new Response(null, { status: 499 });
     return null;
 };
 
-/** Uniform terminal error response for local media routes (499 on abort, 500 JSON with tagged server log). */
+/** Uniform terminal error response for local media routes (499 on abort, explicit HttpRouteError status, or 500). */
 export const handleRouteError = (request: Request, error: unknown, logTag: string, fallbackMessage: string): Response => {
     if (request.signal.aborted) return new Response(null, { status: 499 });
+    const status = error instanceof HttpRouteError ? error.status : 500;
     const message = error instanceof Error ? error.message : fallbackMessage;
     console.error(`${logTag}:`, message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return jsonNoStore({ error: message }, status);
 };
 
 /** Returns a verified non-empty `.tpe-audio.m4a` sidecar path & size for `mp4Path`, or `null` if absent. */
@@ -324,6 +339,7 @@ export const parseWhisperProgressLine = (line: string, durationSec = 0): number 
 interface SpawnExecOptions {
     signal?: AbortSignal;
     timeoutMs?: number;
+    maxStdoutBytes?: number;
     onStdoutLine?: (line: string) => void;
     onStderrLine?: (line: string) => void;
 }
@@ -403,11 +419,21 @@ export const spawnExec = (
 
         const outSplitter = options.onStdoutLine ? createLineSplitter(options.onStdoutLine, /\r?\n/, false) : null;
         const errSplitter = options.onStderrLine ? createLineSplitter(options.onStderrLine, /[\r\n]+/, true) : null;
+        const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES;
+        let stdoutBytes = 0;
 
         child.stdout.on("data", (text: string) => {
             if (settled || killReason !== null) return;
-            if (outSplitter) outSplitter.push(text);
-            else stdout += text;
+            if (outSplitter) {
+                outSplitter.push(text);
+                return;
+            }
+            stdoutBytes += Buffer.byteLength(text, "utf8");
+            if (stdoutBytes > maxStdoutBytes) {
+                killChild(`${bin} stdout exceeded ${Math.round(maxStdoutBytes / (1024 * 1024))}MB limit`);
+                return;
+            }
+            stdout += text;
         });
         child.stderr.on("data", (text: string) => {
             if (settled || killReason !== null) return;
@@ -463,7 +489,6 @@ export const createFileWebStream = (
         : { highWaterMark: 256 * 1024 };
     const nodeStream = fs.createReadStream(filePath, streamOpts);
     nodeStream.once("close", cleanupFile);
-    nodeStream.once("error", cleanupFile);
     return Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 };
 

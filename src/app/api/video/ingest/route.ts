@@ -6,7 +6,7 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import {
     assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
-    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned,
+    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore,
     pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec,
 } from "@/lib/server/videoMedia";
 import type { SourceFrameIndex, SourceMediaInfo } from "@/types/news";
@@ -76,15 +76,21 @@ const probeSourceFrameIndex = async (
     inputPath: string, mediaUrl: string, nominalFps: number, exactFps: number, signal?: AbortSignal
 ): Promise<SourceFrameIndex | null> => {
     try {
-        const { stdout } = await spawnExec("ffprobe", [
-            "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "json", inputPath,
-        ], { signal, timeoutMs: 60_000 });
-        const parsed = JSON.parse(stdout) as { packets?: Array<{ pts_time?: string; flags?: string }> };
-        const rawPackets = Array.isArray(parsed.packets) ? parsed.packets : [];
-        const entries = rawPackets
-            .map((pkt) => ({ pts: Number(pkt?.pts_time), isKey: Boolean(pkt?.flags && pkt.flags.includes("K")) }))
-            .filter((item) => Number.isFinite(item.pts))
-            .sort((a, b) => a.pts - b.pts);
+        const entries: { pts: number; isKey: boolean }[] = [];
+        await spawnExec("ffprobe", [
+            "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", inputPath,
+        ], {
+            signal,
+            timeoutMs: 60_000,
+            onStdoutLine: (line) => {
+                const commaIdx = line.indexOf(",");
+                if (commaIdx <= 0) return;
+                const pts = Number(line.slice(0, commaIdx));
+                if (!Number.isFinite(pts)) return;
+                entries.push({ pts, isKey: line.slice(commaIdx + 1).includes("K") });
+            },
+        });
+        entries.sort((a, b) => a.pts - b.pts);
         if (!entries.length) return null;
 
         const startTime = entries[0]!.pts;
@@ -253,20 +259,21 @@ export async function POST(request: Request) {
 
     const contentLength = Number(request.headers.get("content-length") || 0);
     if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES + 1024 * 1024) {
-        return NextResponse.json({ error: "Video exceeds 500MB upload limit" }, { status: 413 });
+        return jsonNoStore({ error: "Video exceeds 500MB upload limit" }, 413);
     }
 
     let rawPath: string | null = null;
     let mediaName: string | null = null;
 
     try {
-        const formData = await request.formData();
+        let formData: FormData;
+        try { formData = await request.formData(); } catch { return jsonNoStore({ error: "Invalid multipart upload form data" }, 400); }
         const file = formData.get("file");
-        if (!(file instanceof Blob) || file.size === 0) return NextResponse.json({ error: "Missing or empty video file in form data" }, { status: 400 });
-        if (file.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "Video exceeds 500MB upload limit" }, { status: 413 });
+        if (!(file instanceof Blob) || file.size === 0) return jsonNoStore({ error: "Missing or empty video file in form data" }, 400);
+        if (file.size > MAX_UPLOAD_BYTES) return jsonNoStore({ error: "Video exceeds 500MB upload limit" }, 413);
 
         await fs.promises.mkdir(CACHE_DIR, { recursive: true });
-        await assertDiskHeadroom();
+        await assertDiskHeadroom(Math.max(500 * 1024 * 1024, file.size * 2 + 64 * 1024 * 1024));
         const uid = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
         const rawName = file instanceof File ? file.name : "upload.mp4";
         const safeExt = /\.(mp4|mov|webm|mkv|m4v)$/i.exec(rawName)?.[0].toLowerCase() ?? ".mp4";
@@ -304,7 +311,7 @@ export async function POST(request: Request) {
             });
         }
 
-        return NextResponse.json(await finalizeIngestedMedia(rawPath, outPath, mediaName, file.size, stripEditList, undefined, request.signal));
+        return jsonNoStore(await finalizeIngestedMedia(rawPath, outPath, mediaName, file.size, stripEditList, undefined, request.signal));
     } catch (error) {
         if (mediaName) await unlinkMediaWithSidecars(mediaName);
         return handleRouteError(request, error, "VIDEO_INGEST_ERROR", "Video ingest failed");
@@ -325,12 +332,12 @@ export async function GET(request: Request) {
     const frameIndexName = new URL(request.url).searchParams.get("frameIndex") || "";
     if (frameIndexName) {
         const mediaId = frameIndexName.endsWith(FRAME_LOG_SUFFIX) ? frameIndexName.slice(0, -FRAME_LOG_SUFFIX.length) : "";
-        if (!SAFE_MEDIA_ID_RE.test(mediaId)) return NextResponse.json({ error: "Invalid frame index name" }, { status: 400 });
+        if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid frame index name" }, 400);
         try {
             const contents = await fs.promises.readFile(path.join(CACHE_DIR, path.basename(frameIndexName)), "utf8");
             return new Response(contents, { headers: { "Content-Type": "application/json", "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
         } catch {
-            return NextResponse.json({ error: "Frame index not found" }, { status: 404 });
+            return jsonNoStore({ error: "Frame index not found" }, 404);
         }
     }
 

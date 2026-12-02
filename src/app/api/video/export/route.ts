@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -8,7 +7,8 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import {
     assertDiskHeadroom, CACHE_DIR, computeExportVbvCeiling, createFfmpegProgressListener, createFileWebStream,
     createNdjsonResponse, fileExists, getFilterComplexScriptFlag, getWorkerThreadCount, guardLocalMediaRoute,
-    handleRouteError, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE, spawnExec, sweepStaleExportFiles, withExportSlot,
+    handleRouteError, jsonNoStore, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE,
+    spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { buildAssSubtitles, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
 import { build45ProgressBarYExpr, buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages, OV_SCALE_FLAGS, OVERLAY_OUTPUT_TAIL } from "@/lib/server/ffmpegSceneGraph";
@@ -18,7 +18,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-const badRequest = (error: string) => NextResponse.json({ error }, { status: 400 });
+const MAX_EXPORT_UPLOAD_BYTES = 550 * 1024 * 1024;
+const MAX_TIMELINE_EXPORT_SEC = 600;
+const badRequest = (error: string) => jsonNoStore({ error }, 400);
 
 const probeVideoInfo = async (filePath: string, signal?: AbortSignal) => {
     const { durationSec, hasAudio, mediaInfo } = await probeMediaFile(filePath, { signal });
@@ -38,13 +40,42 @@ const clampOffset = (raw: number | undefined, maxDur: number): number => {
 
 const isValidSprite = (m: unknown): m is SpriteTrackMeta => {
     const s = m as Partial<SpriteTrackMeta> | null | undefined;
-    return Boolean(s && typeof s === "object" && Number.isFinite(s.x) && Number.isFinite(s.y) && (s.cellW ?? 0) >= 2 && (s.cellH ?? 0) >= 2 && (s.cols ?? 0) >= 1 && (s.frameCount ?? 0) >= 1 && (s.fps ?? 0) >= 1);
+    return Boolean(
+        s && typeof s === "object"
+        && Number.isFinite(s.x) && Number.isFinite(s.y)
+        && Number.isFinite(s.cellW) && (s.cellW ?? 0) >= 2 && (s.cellW ?? 0) <= 8192
+        && Number.isFinite(s.cellH) && (s.cellH ?? 0) >= 2 && (s.cellH ?? 0) <= 8192
+        && Number.isInteger(s.cols) && (s.cols ?? 0) >= 1 && (s.cols ?? 0) <= 4096
+        && Number.isInteger(s.frameCount) && (s.frameCount ?? 0) >= 1 && (s.frameCount ?? 0) <= 4096
+        && Number.isFinite(s.fps) && (s.fps ?? 0) >= 1 && (s.fps ?? 0) <= 120
+    );
 };
-const isValidEmblemMeta = (m: unknown): m is EmblemSpriteMeta => isValidSprite(m) && (m as EmblemSpriteMeta).cueDuration > 0 && Array.isArray((m as EmblemSpriteMeta).cues);
-const isValidWordmarkMeta = (m: unknown): m is WordmarkSpriteMeta => isValidSprite(m) && Number.isFinite((m as WordmarkSpriteMeta).restIndex) && Array.isArray((m as WordmarkSpriteMeta).sheenCues);
+const isValidCueList = (cues: unknown): cues is number[] =>
+    Array.isArray(cues) && cues.length <= 64 && cues.every((c) => typeof c === "number" && Number.isFinite(c) && c >= 0);
+const isValidEmblemMeta = (m: unknown): m is EmblemSpriteMeta => {
+    const e = m as Partial<EmblemSpriteMeta> | null | undefined;
+    return isValidSprite(m) && Boolean(e && typeof e.cueDuration === "number" && Number.isFinite(e.cueDuration) && e.cueDuration > 0 && e.cueDuration <= 30 && isValidCueList(e.cues));
+};
+const isValidWordmarkMeta = (m: unknown): m is WordmarkSpriteMeta => {
+    const w = m as Partial<WordmarkSpriteMeta> | null | undefined;
+    return isValidSprite(m) && Boolean(
+        w && typeof w.restIndex === "number" && Number.isInteger(w.restIndex) && w.restIndex >= 0
+        && typeof w.wipeFrames === "number" && Number.isInteger(w.wipeFrames) && w.wipeFrames >= 0
+        && typeof w.sheenFrames === "number" && Number.isInteger(w.sheenFrames) && w.sheenFrames >= 0
+        && typeof w.sheenDuration === "number" && Number.isFinite(w.sheenDuration) && w.sheenDuration >= 0 && w.sheenDuration <= 30
+        && isValidCueList(w.sheenCues)
+        && (w.rtlSheenCues === undefined || isValidCueList(w.rtlSheenCues))
+    );
+};
 const isValidSlashMeta = (m: unknown): m is SlashMotionMeta => {
     const s = m as Partial<SlashMotionMeta> | null | undefined;
-    return Boolean(s && typeof s === "object" && Number.isFinite(s.x1) && Number.isFinite(s.y1) && Number.isFinite(s.x2) && Number.isFinite(s.y2) && (s.w ?? 0) >= 2 && (s.h ?? 0) >= 2);
+    return Boolean(
+        s && typeof s === "object"
+        && Number.isFinite(s.x1) && Number.isFinite(s.y1)
+        && Number.isFinite(s.x2) && Number.isFinite(s.y2)
+        && Number.isFinite(s.w) && (s.w ?? 0) >= 2 && (s.w ?? 0) <= 8192
+        && Number.isFinite(s.h) && (s.h ?? 0) >= 2 && (s.h ?? 0) <= 8192
+    );
 };
 
 /** Streams a completed broadcast MP4 once and unlinks it on stream close (`unlinkOnClose: true`). */
@@ -55,7 +86,7 @@ export async function GET(request: Request) {
     if (!SAFE_EXPORT_ID_RE.test(id)) return badRequest("Invalid export id");
     const filePath = path.join(CACHE_DIR, path.basename(id));
     const stat = await fs.promises.stat(filePath).catch(() => null);
-    if (!stat?.isFile()) return NextResponse.json({ error: "Export file not found or already downloaded" }, { status: 404 });
+    if (!stat?.isFile()) return jsonNoStore({ error: "Export file not found or already downloaded" }, 404);
 
     return new Response(createFileWebStream(filePath, { unlinkOnClose: true }), {
         status: 200,
@@ -93,7 +124,13 @@ export async function POST(request: Request) {
     };
 
     try {
-        const formData = await request.formData();
+        const contentLength = Number(request.headers.get("content-length") || 0);
+        if (Number.isFinite(contentLength) && contentLength > MAX_EXPORT_UPLOAD_BYTES) {
+            return jsonNoStore({ error: "Export payload exceeds 550MB upload limit" }, 413);
+        }
+
+        let formData: FormData;
+        try { formData = await request.formData(); } catch { return badRequest("Invalid multipart export form data"); }
         const draftRaw = formData.get("draft");
         if (typeof draftRaw !== "string") return badRequest("Missing draft payload");
 
@@ -101,7 +138,9 @@ export async function POST(request: Request) {
         try { draft = JSON.parse(draftRaw) as VideoDraft; } catch { return badRequest("Invalid draft JSON payload"); }
         if (!draft || typeof draft !== "object") return badRequest("Invalid draft payload");
 
-        const format = VIDEO_FORMAT_CONFIGS[draft.aspectRatio];
+        const format = typeof draft.aspectRatio === "string" && Object.hasOwn(VIDEO_FORMAT_CONFIGS, draft.aspectRatio)
+            ? VIDEO_FORMAT_CONFIGS[draft.aspectRatio]
+            : undefined;
         if (!format) return badRequest("Unsupported video aspect ratio");
 
         const scenes = Array.isArray(draft.scenes) ? draft.scenes : [];
@@ -110,6 +149,33 @@ export async function POST(request: Request) {
 
         const masterPath = await resolveCachedVideoPath(draft.videoUrl);
         if (!masterPath) return badRequest("Master video must be uploaded to the studio first.");
+
+        const rawOverlayMap = formData.get("overlayMap");
+        let parsedOverlayMap: number[] | null = null;
+        if (typeof rawOverlayMap === "string" && rawOverlayMap.trim()) {
+            try {
+                const arr = JSON.parse(rawOverlayMap) as unknown;
+                if (Array.isArray(arr) && arr.length === scenes.length && arr.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0)) {
+                    parsedOverlayMap = arr as number[];
+                }
+            } catch { /* handled below */ }
+        }
+        if (!parsedOverlayMap) return badRequest("Missing or invalid overlayMap payload");
+
+        const uniqueOverlayBlobs: Blob[] = [];
+        const localIdxByClientIdx = new Map<number, number>();
+        const sceneOverlayKeyIdx: number[] = [];
+        for (const uIdx of parsedOverlayMap) {
+            let localIdx = localIdxByClientIdx.get(uIdx);
+            if (localIdx === undefined) {
+                const ovBlob = formData.get(`overlay_u${uIdx}`);
+                if (!(ovBlob instanceof Blob) || ovBlob.size === 0) return badRequest(`Missing overlay_u${uIdx}`);
+                localIdx = uniqueOverlayBlobs.length;
+                uniqueOverlayBlobs.push(ovBlob);
+                localIdxByClientIdx.set(uIdx, localIdx);
+            }
+            sceneOverlayKeyIdx.push(localIdx);
+        }
 
         let motionManifest: ExportMotionManifest = {};
         const manifestRaw = formData.get("motionManifest");
@@ -139,15 +205,20 @@ export async function POST(request: Request) {
             const is45 = draft.aspectRatio === "4:5";
             const is916 = draft.aspectRatio === "9:16";
             const targetFps = masterInfo.fps || 30;
+            const sceneMaxDur = Math.max(180, Math.min(MAX_TIMELINE_EXPORT_SEC, Math.ceil(masterInfo.duration) + 10));
             const quantizedScenes = scenes.map((s) => ({
                 ...s,
-                duration: Math.max(1, Math.round(clamp(Number(s.duration) || 5, 0.5, 180) * targetFps)) / targetFps,
+                duration: Math.max(1, Math.round(clamp(Number(s.duration) || 5, 0.5, sceneMaxDur) * targetFps)) / targetFps,
             }));
             const exportDraft: VideoDraft = { ...draft, scenes: quantizedScenes };
             const exportAudioVol = draft.isMuted ? 0 : clamp(Number.isFinite(draft.volume) ? draft.volume! : 1, 0, 1);
             const bounds = getSceneBoundaries(quantizedScenes);
             const sceneSpans = getSceneMediaSpans(quantizedScenes);
             const mainDuration = bounds.length > 0 ? bounds[bounds.length - 1]!.end : 0;
+            const outroCheckDur = draft.enableOutro ? clamp(Number(draft.outroDuration) || 5, 1, 15) : 0;
+            if (mainDuration + outroCheckDur > MAX_TIMELINE_EXPORT_SEC) {
+                throw new Error(`Timeline duration exceeds maximum ${MAX_TIMELINE_EXPORT_SEC}s per export.`);
+            }
             const { hasReHook, storyIdx: setupIdx, storyOffset: setupOffset } = getTimelineStructure(quantizedScenes);
 
             const args: string[] = [];
@@ -168,37 +239,13 @@ export async function POST(request: Request) {
                 if (!(raw instanceof Blob) || raw.size === 0) return undefined;
                 const spritePath = await writeTempBuffer(Buffer.from(await raw.arrayBuffer()), ".png");
                 const idx = inputIdx++;
-                args.push("-loop", "1", "-framerate", String(targetFps), "-t", Math.max(0.05, durSec).toFixed(3), "-i", spritePath);
+                args.push("-loop", "1", "-framerate", String(targetFps), "-t", Math.max(0.05, durSec).toFixed(6), "-i", spritePath);
                 return { inputIdx: idx, meta };
             };
 
-            // Resolve unique deduplicated scene overlays (`overlayMap` + `overlay_u*`)
-            const uniqueOverlayPaths: string[] = [];
-            const sceneOverlayKeyIdx: number[] = [];
-            const rawOverlayMap = formData.get("overlayMap");
-            let parsedOverlayMap: number[] | null = null;
-            if (typeof rawOverlayMap === "string" && rawOverlayMap.trim()) {
-                try {
-                    const arr = JSON.parse(rawOverlayMap) as unknown;
-                    if (Array.isArray(arr) && arr.length === quantizedScenes.length && arr.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0)) {
-                        parsedOverlayMap = arr as number[];
-                    }
-                } catch { /* handled below */ }
-            }
-            if (!parsedOverlayMap) throw new Error("Missing or invalid overlayMap payload");
-
-            const localIdxByClientIdx = new Map<number, number>();
-            for (const uIdx of parsedOverlayMap) {
-                let localIdx = localIdxByClientIdx.get(uIdx);
-                if (localIdx === undefined) {
-                    const ovBlob = formData.get(`overlay_u${uIdx}`);
-                    if (!(ovBlob instanceof Blob) || ovBlob.size === 0) throw new Error(`Missing overlay_u${uIdx}`);
-                    localIdx = uniqueOverlayPaths.length;
-                    uniqueOverlayPaths.push(await writeTempBuffer(Buffer.from(await ovBlob.arrayBuffer()), ".png"));
-                    localIdxByClientIdx.set(uIdx, localIdx);
-                }
-                sceneOverlayKeyIdx.push(localIdx);
-            }
+            const uniqueOverlayPaths = await Promise.all(
+                uniqueOverlayBlobs.map((ovBlob) => ovBlob.arrayBuffer().then((ab) => writeTempBuffer(Buffer.from(ab), ".png")))
+            );
 
             // Attach & scale each unique overlay PNG once, splitting only when shared across multiple scenes
             const overlayRefCounts = new Array<number>(uniqueOverlayPaths.length).fill(0);
@@ -252,7 +299,7 @@ export async function POST(request: Request) {
                 let customLoopAudioSource: string | null = null;
 
                 if (isImage) {
-                    args.push("-framerate", String(targetFps), "-loop", "1", "-t", dur.toFixed(3), "-i", srcPath);
+                    args.push("-framerate", String(targetFps), "-loop", "1", "-t", dur.toFixed(6), "-i", srcPath);
                 } else {
                     const rawStart = i === 0 || (hasReHook && i === 1) || srcPath !== masterPath
                         ? clampOffset(s.clipStartOffset, srcInfo.duration)
@@ -297,11 +344,11 @@ export async function POST(request: Request) {
                             }
                         } else {
                             args.push("-fflags", "+genpts+discardcorrupt", "-stream_loop", "-1", "-i", srcPath);
-                            loopTrim = `trim=start=${rawStart.toFixed(3)}:duration=${dur.toFixed(3)},`;
-                            aLoopTrim = `atrim=start=${rawStart.toFixed(3)}:duration=${dur.toFixed(3)},`;
+                            loopTrim = `trim=start=${rawStart.toFixed(6)}:duration=${dur.toFixed(6)},`;
+                            aLoopTrim = `atrim=start=${rawStart.toFixed(6)}:duration=${dur.toFixed(6)},`;
                         }
                     } else {
-                        args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(3), "-t", dur.toFixed(3), "-i", srcPath);
+                        args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", dur.toFixed(6), "-i", srcPath);
                     }
                 }
 
@@ -329,10 +376,10 @@ export async function POST(request: Request) {
                     wordmark: await attachValidatedSprite("outroWordmarkSprite", motionManifest.outroWordmark, isValidWordmarkMeta, outroDur),
                 });
                 filters.push(
-                    `[${oIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS}:out_color_matrix=bt709:out_range=tv,format=yuv420p,loop=loop=-1:size=1:start=0,fps=${targetFps},trim=duration=${outroDur.toFixed(3)}[v_outro_base]`,
+                    `[${oIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS}:out_color_matrix=bt709:out_range=tv,format=yuv420p,loop=loop=-1:size=1:start=0,fps=${targetFps},trim=duration=${outroDur.toFixed(6)}[v_outro_base]`,
                     ...outroMotion.filters,
                     `[${outroMotion.outputLabel}]fade=t=in:st=0:d=0.25:color=#000000,${OVERLAY_OUTPUT_TAIL}[v_outro]`,
-                    `anullsrc=r=48000:cl=stereo:d=${outroDur.toFixed(3)}[a_outro]`,
+                    `anullsrc=r=48000:cl=stereo:d=${outroDur.toFixed(6)}[a_outro]`,
                 );
                 concatInputs.push(`[v_outro][a_outro]`);
             }
@@ -400,7 +447,8 @@ export async function POST(request: Request) {
             onProgress?.({ stage: "WAITING FOR RENDER SLOT...", percent: 22 });
             let lastMappedPct = -1;
 
-            await withExportSlot(() => {
+            await withExportSlot(async () => {
+                await assertDiskHeadroom();
                 onProgress?.({ stage: "ENCODING BROADCAST H.264 + 48KHZ AAC...", percent: 24 });
                 return spawnExec("ffmpeg", [
                     "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", ...args,

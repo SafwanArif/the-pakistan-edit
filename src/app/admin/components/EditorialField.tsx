@@ -51,7 +51,7 @@ export const EditorialField: React.FC<EditorialFieldProps> = React.memo(({
                     autoCapitalize="characters"
                     spellCheck={false}
                     onChange={(e) => handleChange(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
                 />
             ) : (
                 <>

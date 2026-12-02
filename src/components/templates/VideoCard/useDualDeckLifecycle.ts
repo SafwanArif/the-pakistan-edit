@@ -63,6 +63,10 @@ export const useDualDeckLifecycle = (ctxRef: RefObject<{ isPlaying: boolean }>) 
         if (prevPrimary && prevPrimary !== videoRef.current) releaseDetachedDeck(prevPrimary);
         if (prevStandby && prevStandby !== standbyVideoRef.current) releaseDetachedDeck(prevStandby);
 
+        if (!videoRef.current && activeVideoRef.current && !activeVideoRef.current.isConnected) {
+            activeVideoRef.current = null;
+            activeDeckRef.current = 0;
+        }
         const forcedFallback = !useStandbyDeck && activeDeckRef.current === 1;
         if ((!activeVideoRef.current || !activeVideoRef.current.isConnected || forcedFallback) && videoRef.current) {
             activeVideoRef.current = videoRef.current;

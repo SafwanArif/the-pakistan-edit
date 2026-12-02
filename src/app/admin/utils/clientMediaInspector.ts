@@ -244,10 +244,13 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
         let totalSamples = 0;
         let totalTicks = 0;
         const distinctDeltas = new Set<number>();
-        for (const e of sttsEntries) {
+        for (let i = 0; i < sttsEntries.length; i++) {
+            const e = sttsEntries[i]!;
             totalSamples += e.count;
             totalTicks += e.count * e.delta;
-            if (e.count > 1 && e.delta > 0) distinctDeltas.add(e.delta);
+            if ((e.count > 1 || (e.count === 1 && i < sttsEntries.length - 1)) && e.delta > 0) {
+                distinctDeltas.add(e.delta);
+            }
         }
         out.frameCount = totalSamples;
         if (totalSamples > 0 && totalTicks > 0) {

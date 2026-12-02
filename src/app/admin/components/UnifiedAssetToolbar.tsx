@@ -87,7 +87,7 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                                     value={imageCredit}
                                     onFocus={() => setActiveMetaField("credit")}
                                     onChange={(e) => onChange(DraftResolver.set(creditFieldId, e.target.value, draft))}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
                                 />
                             </div>
                         )}
@@ -105,7 +105,7 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                                     value={sourceName}
                                     onFocus={() => setActiveMetaField("source")}
                                     onChange={(e) => onChange(DraftResolver.set(sourceFieldId, e.target.value, draft))}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
                                 />
                             </div>
                         )}

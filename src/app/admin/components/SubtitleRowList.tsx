@@ -166,7 +166,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                                     aria-label={`${isMultiline ? "Dual-speaker subtitle" : "Subtitle text"} at ${formatTimecode(seg.start)}`}
                                     value={seg.text}
                                     onChange={(e) => onUpdateText(seg.id, e.target.value)}
-                                    onKeyDown={!isMultiline ? (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.blur(); } } : undefined}
+                                    onKeyDown={!isMultiline ? (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur(); } } : undefined}
                                     className="tpe-sub-text-input"
                                 />
                                 {isAltered && onUndoRow && (

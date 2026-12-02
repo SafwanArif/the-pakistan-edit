@@ -87,6 +87,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
     };
 
     const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter") {
             e.preventDefault();
             e.currentTarget.blur();

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { clamp, type Draft } from "@/types/news";
+import { clamp, getSlideCount, type Draft } from "@/types/news";
 import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
 import { getEffectiveSlideAsset } from "@/app/admin/utils/dataAccessors";
 import { AssetLayer } from "./AssetLayer";
@@ -30,8 +30,9 @@ const renderMeta = (prefix: string, text: string) => (
  * Pure visual component with full narrative fidelity and asset resolution.
  */
 export const NewsCard: React.FC<NewsCardProps> = React.memo(({ draft, step = 1, platform = 'instagram' }) => {
-    const totalSteps = 2 + (Array.isArray(draft.extraSlides) ? draft.extraSlides.length : 0);
-    const safeStep = Number.isFinite(step) ? clamp(Math.trunc(step), 1, totalSteps) : 1;
+    const maxStep = 2 + (Array.isArray(draft.extraSlides) ? draft.extraSlides.length : 0);
+    const safeStep = Number.isFinite(step) ? clamp(Math.trunc(step), 1, maxStep) : 1;
+    const totalSteps = Math.max(safeStep, getSlideCount(draft));
     const asset = getEffectiveSlideAsset(safeStep, draft);
     const type = safeStep === 1 ? "bulletin" : "narrative";
     const extra = safeStep >= 3 ? draft.extraSlides?.[safeStep - 3] : undefined;

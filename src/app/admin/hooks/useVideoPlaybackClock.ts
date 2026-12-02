@@ -56,12 +56,25 @@ export function useVideoPlaybackClock({
 
     const sceneBoundsRef = useRef(getSceneBoundaries(videoDraft.scenes));
     const rVfcAnchorRef = useRef<{ time: number; perfNow: number } | null>(null);
-    const lockedLoopSceneIdxRef = useRef<number | null>(null);
+    const lockedLoopSceneIdRef = useRef<string | null>(null);
     const lastDiscreteKeyRef = useRef("");
     const currentTimeRef = useRef(currentTime);
+    const lastSyncedSeekNonceRef = useRef(seekNonce);
     const isPlayingRef = useRef(isPlaying);
     const playbackModeRef = useRef(playbackMode);
     const totalDurationRef = useRef(totalDuration);
+
+    const [prevTotalDuration, setPrevTotalDuration] = useState(totalDuration);
+    if (totalDuration !== prevTotalDuration) {
+        setPrevTotalDuration(totalDuration);
+        if (totalDuration <= 0 && currentTime > 0) {
+            setCurrentTime(0);
+            setSeekNonce((n) => n + 1);
+        } else if (totalDuration > 0 && currentTime > totalDuration + 0.01) {
+            setCurrentTime(Math.max(0, totalDuration - 0.05));
+            setSeekNonce((n) => n + 1);
+        }
+    }
 
     useLayoutEffect(() => {
         sceneBoundsRef.current = getSceneBoundaries(videoDraft.scenes);
@@ -74,27 +87,32 @@ export function useVideoPlaybackClock({
     });
 
     const lockLoopSceneAt = useCallback((t: number) => {
-        const idx = sceneBoundsRef.current.findIndex((b) => t >= b.start && t < b.end);
-        lockedLoopSceneIdxRef.current = idx >= 0 ? idx : null;
+        const active = sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
+        lockedLoopSceneIdRef.current = active?.id ?? null;
     }, []);
 
     const resolveLockedLoopBound = useCallback((t: number) => {
-        const lockedIdx = lockedLoopSceneIdxRef.current;
-        const active = (lockedIdx !== null ? sceneBoundsRef.current[lockedIdx] : undefined)
+        const lockedId = lockedLoopSceneIdRef.current;
+        const active = (lockedId ? sceneBoundsRef.current.find((b) => b.id === lockedId) : undefined)
             ?? sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
-        if (active && lockedIdx === null) lockedLoopSceneIdxRef.current = active.idx;
+        if (active && lockedId === null) lockedLoopSceneIdRef.current = active.id;
         return active;
     }, []);
 
     useLayoutEffect(() => {
         currentTimeRef.current = currentTime;
-    }, [currentTime]);
+        if (seekNonce !== lastSyncedSeekNonceRef.current) {
+            lastSyncedSeekNonceRef.current = seekNonce;
+            rVfcAnchorRef.current = { time: currentTime, perfNow: performance.now() };
+            liveClock.emit(currentTime);
+        }
+    }, [currentTime, seekNonce, liveClock]);
 
     const resetPlaybackState = useCallback(() => {
         isPlayingRef.current = false;
         currentTimeRef.current = 0;
         rVfcAnchorRef.current = null;
-        lockedLoopSceneIdxRef.current = null;
+        lockedLoopSceneIdRef.current = null;
         lastDiscreteKeyRef.current = "";
         liveClock.emit(0);
         setIsPlaying(false);
@@ -103,7 +121,7 @@ export function useVideoPlaybackClock({
     }, [liveClock]);
 
     const setPlaybackMode = useCallback((next: VideoPlaybackMode | ((prev: VideoPlaybackMode) => VideoPlaybackMode)) => {
-        lockedLoopSceneIdxRef.current = null;
+        lockedLoopSceneIdRef.current = null;
         setPlaybackModeState(next);
     }, []);
 
@@ -178,7 +196,7 @@ export function useVideoPlaybackClock({
             const exactPausedTime = Number.isFinite(rawPaused) ? Math.max(0, rawPaused) : currentTimeRef.current;
             currentTimeRef.current = exactPausedTime;
             setCurrentTime(exactPausedTime);
-            lockedLoopSceneIdxRef.current = null;
+            lockedLoopSceneIdRef.current = null;
         } else if (playbackModeRef.current === "loop-angle") {
             lockLoopSceneAt(currentTimeRef.current);
         }
@@ -191,7 +209,7 @@ export function useVideoPlaybackClock({
         rVfcAnchorRef.current = { time: safeTime, perfNow: performance.now() };
         currentTimeRef.current = safeTime;
         if (playbackModeRef.current === "loop-angle") lockLoopSceneAt(safeTime);
-        else lockedLoopSceneIdxRef.current = null;
+        else lockedLoopSceneIdRef.current = null;
         liveClock.emit(safeTime);
         setCurrentTime(safeTime);
         setSeekNonce((n) => n + 1);

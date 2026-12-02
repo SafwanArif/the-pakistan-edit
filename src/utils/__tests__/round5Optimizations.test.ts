@@ -83,7 +83,7 @@ describe("Round 5 regression tests", () => {
         expect(globalMotion.filters.some((f) => f.includes("crop=64:64") && f.includes("between(t,12.000,14.350)"))).toBe(true);
         expect(globalMotion.filters.some((f) => f.includes("crop=152:72") && f.includes("between(t,5.500,6.200)"))).toBe(true);
         expect(globalMotion.filters.some((f) => f.includes("cos(2*PI*T/2.4)"))).toBe(true);
-        expect(globalMotion.filters.some((f) => f.includes("eof_action=pass:enable='lt(t,20.000)'"))).toBe(true);
+        expect(globalMotion.filters.some((f) => f.includes("eof_action=pass:enable='lt(t,19.9980)'"))).toBe(true);
         expect(globalMotion.filters.at(-1)).toContain("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p");
 
         const outroMotion = buildOutroMotionFilters("v_outro_base", {

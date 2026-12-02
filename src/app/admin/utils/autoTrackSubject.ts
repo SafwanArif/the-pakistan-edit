@@ -1,4 +1,5 @@
 import { clamp } from "@/types/news";
+import { waitForMediaEvent } from "@/components/templates/VideoCard/mediaAsyncHelpers";
 
 interface FaceDetectorInstance {
     detect: (image: HTMLCanvasElement) => Promise<{ boundingBox: { x: number; width: number; height: number } }[]>;
@@ -56,26 +57,6 @@ const setCachedFaceScan = (key: string, detected: boolean) => {
 export const getCachedFaceScan = (videoUrl: string, hookStartSec: number): boolean | undefined =>
     videoUrl ? FACE_SCAN_CACHE.get(getFaceScanCacheKey(videoUrl, hookStartSec)) : undefined;
 
-const waitForVideoEvent = (
-    video: HTMLVideoElement,
-    eventName: "seeked" | "loadeddata",
-    timeoutMs: number,
-    signal: AbortSignal | undefined,
-    rejectOnFailure: boolean
-): Promise<void> => new Promise((resolve, reject) => {
-    const ac = new AbortController();
-    const done = (err?: Error) => {
-        clearTimeout(timer);
-        ac.abort();
-        if (err && rejectOnFailure) reject(err);
-        else resolve();
-    };
-    const timer = setTimeout(() => done(new Error(`Video ${eventName} timed out`)), timeoutMs);
-    video.addEventListener(eventName, () => done(), { once: true, signal: ac.signal });
-    if (rejectOnFailure) video.addEventListener("error", () => done(new Error("Video load failed")), { once: true, signal: ac.signal });
-    signal?.addEventListener("abort", () => done(new DOMException("Scan aborted", "AbortError")), { once: true, signal: ac.signal });
-});
-
 /** Samples the first 0.5s of the Hook window to detect whether a human face or foreground subject appears. */
 export const detectFaceInHookWindow = async (
     videoUrl: string,
@@ -95,14 +76,23 @@ export const detectFaceInHookWindow = async (
     // `auto` ensures `loadeddata` fires reliably across Safari & mobile Chrome (`P150`)
     video.preload = "auto";
     video.src = videoUrl;
+    const scanAc = new AbortController();
+    const scanSignal = signal ? AbortSignal.any([signal, scanAc.signal]) : scanAc.signal;
+    let canvas: HTMLCanvasElement | null = null;
 
     try {
-        if (video.readyState < 2) await waitForVideoEvent(video, "loadeddata", 6000, signal, true);
+        if (video.readyState < 2) {
+            await waitForMediaEvent(video, ["loadeddata", "error"], {
+                signal: scanSignal,
+                timeoutMs: 6000,
+                predicate: () => video.readyState >= 2 || Boolean(video.error),
+            });
+        }
 
-        if (signal?.aborted || !video.videoWidth || !video.videoHeight) return false;
+        if (signal?.aborted || video.error || !video.videoWidth || !video.videoHeight) return false;
         const w = 160;
         const h = Math.max(90, Math.round((video.videoHeight / video.videoWidth) * w));
-        const canvas = document.createElement("canvas");
+        canvas = document.createElement("canvas");
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -115,16 +105,24 @@ export const detectFaceInHookWindow = async (
             catch { detector = null; }
         }
         const vDur = Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0.5, video.duration) : 10;
+        let completedSample = false;
 
         for (const offset of [0.05, 0.45]) {
             if (signal?.aborted) return false;
             const t = clamp(safeStart + offset, 0, Math.max(0, vDur - 0.05));
-            if (Math.abs(video.currentTime - t) >= 0.001) {
-                const wait = waitForVideoEvent(video, "seeked", 1200, signal, false);
+            let seekReady = Math.abs(video.currentTime - t) < 0.001;
+            if (!seekReady) {
+                const wait = waitForMediaEvent(video, ["seeked"], {
+                    signal: scanSignal,
+                    timeoutMs: 1200,
+                    predicate: () => !video.seeking && Math.abs(video.currentTime - t) < 0.1,
+                });
                 video.currentTime = t;
-                await wait;
+                seekReady = await wait;
             }
             if (signal?.aborted) return false;
+            if (!seekReady) continue;
+            completedSample = true;
             ctx.drawImage(video, 0, 0, w, h);
             if (detector) {
                 try {
@@ -142,11 +140,13 @@ export const detectFaceInHookWindow = async (
             }
         }
         if (signal?.aborted) return false;
-        setCachedFaceScan(cacheKey, false);
+        if (completedSample) setCachedFaceScan(cacheKey, false);
         return false;
     } catch {
         return false;
     } finally {
+        scanAc.abort();
+        if (canvas) { canvas.width = 0; canvas.height = 0; }
         video.pause();
         video.removeAttribute("src");
         video.load();

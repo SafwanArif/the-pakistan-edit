@@ -4,7 +4,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { Readable } from "node:stream";
-import { createByteLimitTransform } from "@/lib/server/videoMedia";
+import { createByteLimitTransform, jsonNoStore } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,10 +105,10 @@ const validateAndPinTarget = async (
     signal: AbortSignal
 ): Promise<{ parsedUrl: URL; pinned: PinnedAddress } | NextResponse> => {
     if (!rawUrl || rawUrl.length > MAX_URL_LENGTH) {
-        return NextResponse.json({ error: "Missing or invalid URL parameter" }, { status: 400 });
+        return jsonNoStore({ error: "Missing or invalid URL parameter" }, 400);
     }
     let parsedUrl: URL;
-    try { parsedUrl = new URL(rawUrl); } catch { return NextResponse.json({ error: "Invalid URL" }, { status: 400 }); }
+    try { parsedUrl = new URL(rawUrl); } catch { return jsonNoStore({ error: "Invalid URL" }, 400); }
 
     const cleanHost = normalizeHost(parsedUrl.hostname);
     if (
@@ -117,7 +117,7 @@ const validateAndPinTarget = async (
         || !ALLOWED_PORTS.has(parsedUrl.port)
         || isPrivateOrReservedHost(cleanHost)
     ) {
-        return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
+        return jsonNoStore({ error: "Unsupported URL target" }, 400);
     }
 
     const ipKind = net.isIP(cleanHost);
@@ -136,14 +136,14 @@ const validateAndPinTarget = async (
             );
         });
         if (resolved.length === 0 || resolved.some((entry) => isPrivateOrReservedHost(entry.address))) {
-            return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
+            return jsonNoStore({ error: "Unsupported URL target" }, 400);
         }
         const first = resolved[0]!;
         const family: 4 | 6 = first.family === 6 || net.isIPv6(first.address) ? 6 : 4;
         return { parsedUrl, pinned: { address: first.address, family } };
     } catch (err) {
         if (signal.aborted) throw err;
-        return NextResponse.json({ error: "Failed to resolve target host" }, { status: 400 });
+        return jsonNoStore({ error: "Failed to resolve target host" }, 400);
     }
 };
 
@@ -184,12 +184,15 @@ const openPinnedGet = (parsedUrl: URL, pinned: PinnedAddress, signal: AbortSigna
         req.end();
     });
 
-/** Proxies external image assets with DNS-pinned SSRF protection and up to 3 validated redirect hops. */
+/** Proxies external image assets same-origin with DNS-pinned SSRF protection and up to 3 validated redirects. */
 export async function GET(request: Request) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
+    if (request.headers.get("sec-fetch-site") === "cross-site") {
+        return jsonNoStore({ error: "Cross-site proxy requests are forbidden" }, 403);
+    }
     const imageUrl = new URL(request.url).searchParams.get("url");
     if (!imageUrl || imageUrl.length > MAX_URL_LENGTH) {
-        return NextResponse.json({ error: "Missing or invalid URL parameter" }, { status: 400 });
+        return jsonNoStore({ error: "Missing or invalid URL parameter" }, 400);
     }
 
     const timeoutSignal = AbortSignal.timeout(10_000);
@@ -211,10 +214,10 @@ export async function GET(request: Request) {
                 res.resume();
                 res.destroy();
                 if (!location || hop === MAX_REDIRECTS) {
-                    return NextResponse.json({ error: "Too many redirects" }, { status: 502 });
+                    return jsonNoStore({ error: "Too many redirects" }, 502);
                 }
                 try { currentUrl = new URL(location, target.parsedUrl).toString(); } catch {
-                    return NextResponse.json({ error: "Invalid redirect URL" }, { status: 502 });
+                    return jsonNoStore({ error: "Invalid redirect URL" }, 502);
                 }
                 continue;
             }
@@ -223,12 +226,12 @@ export async function GET(request: Request) {
             break;
         }
 
-        if (!response) return NextResponse.json({ error: "Upstream fault" }, { status: 502 });
+        if (!response) return jsonNoStore({ error: "Upstream fault" }, 502);
         const status = response.statusCode ?? 0;
         const destroyBody = () => { response.resume(); response.destroy(); };
         if (status < 200 || status >= 300) {
             destroyBody();
-            return NextResponse.json({ error: `Upstream fault: ${status}` }, { status: 502 });
+            return jsonNoStore({ error: `Upstream fault: ${status}` }, 502);
         }
 
         const rawContentType = Array.isArray(response.headers["content-type"])
@@ -237,7 +240,7 @@ export async function GET(request: Request) {
         const mime = (rawContentType || "").split(";")[0]?.trim().toLowerCase() ?? "";
         if (!VALID_IMAGE_MIME_RE.test(mime) || mime.includes("svg")) {
             destroyBody();
-            return NextResponse.json({ error: "Invalid asset type" }, { status: 415 });
+            return jsonNoStore({ error: "Invalid asset type" }, 415);
         }
 
         const rawContentLength = Array.isArray(response.headers["content-length"])
@@ -246,7 +249,7 @@ export async function GET(request: Request) {
         const contentLength = Number(rawContentLength || 0);
         if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
             destroyBody();
-            return NextResponse.json({ error: "Image exceeds 25MB limit" }, { status: 413 });
+            return jsonNoStore({ error: "Image exceeds 25MB limit" }, 413);
         }
 
         const webStream = Readable.toWeb(response) as ReadableStream<Uint8Array>;
@@ -256,19 +259,19 @@ export async function GET(request: Request) {
                 "Content-Type": mime,
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'none'; sandbox",
-                "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=31536000, immutable",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Cache-Control": "private, max-age=86400",
             },
         });
     } catch (e) {
         if (timeoutSignal.aborted || (e instanceof Error && e.name === "TimeoutError")) {
-            return NextResponse.json({ error: "Upstream image request timed out" }, { status: 504 });
+            return jsonNoStore({ error: "Upstream image request timed out" }, 504);
         }
         if (request.signal.aborted || (e instanceof Error && e.name === "AbortError")) {
             return new Response(null, { status: 499 });
         }
         const errorMsg = e instanceof Error ? e.message : "Proxy Failure";
         console.error("ASSET_PROXY_FAULT:", errorMsg);
-        return NextResponse.json({ error: errorMsg }, { status: 502 });
+        return jsonNoStore({ error: errorMsg }, 502);
     }
 }

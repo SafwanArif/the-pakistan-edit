@@ -68,6 +68,7 @@ export const SubtitleCleanupCard: React.FC<SubtitleCleanupCardProps> = React.mem
                     value={cleanupEdit.text}
                     onChange={(e) => onChangeEdit({ segmentId: suggestion.segmentId, text: e.target.value })}
                     onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter') { e.preventDefault(); onSaveEdit(suggestion); }
                         else if (e.key === 'Escape') { e.preventDefault(); onChangeEdit(null); }
                     }}

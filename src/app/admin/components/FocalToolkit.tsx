@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Draft, clamp } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { FocalSlider } from "./FocalSlider";
-import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
+import { useNativePopover } from "./EditorialTools";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
 const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
@@ -30,21 +30,13 @@ interface FocalToolkitProps {
 export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
     activeDraft, updateDraft, currentStep, setStep, undo, redo, canUndo, canRedo,
 }) => {
-    const [isExpanded, setIsExpanded] = useState(false);
-    const triggerRef = useRef<HTMLButtonElement>(null);
+    const hudPop = useNativePopover();
+    const { hide: hideHud } = hudPop;
     const asset = useMemo(() => getEffectiveSlideAsset(currentStep, activeDraft), [currentStep, activeDraft]);
     const hasImage = Boolean(asset.image);
-    const [prevHasImage, setPrevHasImage] = useState(hasImage);
-    if (hasImage !== prevHasImage) {
-        setPrevHasImage(hasImage);
-        if (!hasImage && isExpanded) setIsExpanded(false);
-    }
-
-    const closeHud = useCallback((reason?: CloseReason) => {
-        setIsExpanded(false);
-        if (reason === "escape") triggerRef.current?.focus();
-    }, []);
-    const hudRef = useClickOutside(closeHud, undefined, isExpanded && hasImage);
+    useEffect(() => {
+        if (!hasImage) hideHud();
+    }, [hasImage, hideHud]);
 
     const stateRef = useRef({ activeDraft, currentStep, updateDraft, setStep, snapMode: asset.snapMode });
     useLayoutEffect(() => {
@@ -106,14 +98,12 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
         }, s.activeDraft));
     }, []);
 
-    const handleToggleExpanded = useCallback(() => setIsExpanded((prev) => !prev), []);
-
     if (currentStep < 1) return null;
 
     const currentSnapMode = asset.snapMode || 'height';
 
     return (
-        <div ref={hudRef} className="tpe-flex-col tpe-focal-hud">
+        <div className="tpe-flex-col tpe-focal-hud">
             {/* CONTEXTUAL HUD ROW */}
             <div className="tpe-flex-row tpe-focal-hud-row">
                 <button
@@ -134,13 +124,13 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
 
                 {hasImage && (
                     <button
-                        ref={triggerRef}
                         type="button"
-                        aria-expanded={isExpanded}
+                        popoverTarget={hudPop.popoverId}
+                        aria-expanded={hudPop.open}
                         aria-haspopup="dialog"
-                        onClick={handleToggleExpanded}
                         className="tpe-hud-toggle tpe-focal-hud-toggle-btn"
-                        data-active={isExpanded}
+                        data-active={hudPop.open}
+                        style={hudPop.triggerStyle}
                     >
                         FOCAL TOOLS
                     </button>
@@ -170,8 +160,16 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
                 </button>
             </div>
 
-            {isExpanded && hasImage && (
-                <div role="dialog" aria-label="Focal controls" className="tpe-flex-col tpe-glass-panel tpe-hud-container tpe-focal-hud-panel">
+            <div
+                id={hudPop.popoverId}
+                popover="auto"
+                role="dialog"
+                aria-label="Focal controls"
+                className="tpe-popover-surface tpe-flex-col tpe-glass-panel tpe-hud-container tpe-focal-hud-panel"
+                style={hudPop.popoverStyle}
+                onToggle={hudPop.onToggle}
+            >
+                {hudPop.open && hasImage && (
                     <div className="tpe-hud-grid">
                         <FocalSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} defaultValue={100} field="imageZoom" unit="%" onChange={handleSliderChange} />
                         <FocalSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} defaultValue={50} field="imagePosX" onChange={handleSliderChange} />
@@ -197,8 +195,8 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
                             <span className="focal-slider-label">{SNAP_MODE_LABELS[currentSnapMode]}</span>
                         </div>
                     </div>
-                </div>
-            )}
+                )}
+            </div>
         </div>
     );
 });

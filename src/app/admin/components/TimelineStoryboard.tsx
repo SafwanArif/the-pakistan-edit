@@ -91,18 +91,9 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
     draft, onChange, currentTime, liveClock, isPlaying = false, seekTo, onScrubStart, onScrubMove, onScrubEnd, playbackMode = 'play-all', onTogglePlaybackMode, isMobileDrawerOpen, onCloseMobileDrawer,
 }) => {
     const isMobileViewport = useMediaQuery("(max-width: 900px)");
-    const [openChecklistSceneId, setOpenChecklistSceneId] = useState<string | null>(null);
     const [openSubSceneId, setOpenSubSceneId] = useState<string | null>(null);
     const [drawerSceneIndex, setDrawerSceneIndex] = useState<number | null>(null);
     const [sceneUploadWarning, setSceneUploadWarning] = useState<string | null>(null);
-    const closeChecklist = useCallback((reason?: CloseReason) => {
-        setOpenChecklistSceneId(null);
-        if (reason === "escape") {
-            const btn = document.querySelector('.tpe-scene-checklist-btn[data-active="true"]') as HTMLElement | null;
-            btn?.focus();
-        }
-    }, []);
-    const checklistRef = useClickOutside(closeChecklist, undefined, openChecklistSceneId !== null);
     const carouselSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const offsetSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const suppressScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -265,7 +256,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         releaseSceneMedia(removed.mediaUrl);
         ingestAbortsRef.current.get(removed.id)?.abort();
         ingestAbortsRef.current.delete(removed.id);
-        setOpenChecklistSceneId((prev) => (prev === removed.id ? null : prev));
         setOpenSubSceneId((prev) => (prev === removed.id ? null : prev));
         onChange({ ...curDraft, scenes: curScenes.filter((_, i) => i !== index) });
     }, [onChange]);
@@ -332,12 +322,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         const b1 = sceneBoundariesRef.current[1];
         if (b1) seekTo(b1.start);
     }, [seekTo]);
-
-    const handleToggleChecklist = useCallback((idx: number) => {
-        const sceneId = draftRef.current.scenes?.[idx]?.id;
-        if (!sceneId) return;
-        setOpenChecklistSceneId((prev) => (prev === sceneId ? null : sceneId));
-    }, []);
 
     const handleToggleSubs = useCallback((idx: number) => {
         const sceneId = draftRef.current.scenes?.[idx]?.id;
@@ -548,7 +532,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                         const localTime = bounds
                             ? (isSceneActive ? clamp(currentTime - bounds.start, 0, scene.duration) : (currentTime >= bounds.end ? scene.duration : 0))
                             : 0;
-                        const isChecklistOpen = openChecklistSceneId === scene.id;
                         return (
                             <SceneStoryboardCard
                                 key={scene.id || idx}
@@ -576,10 +559,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                                 isPlaying={isPlaying}
                                 rf={rf}
                                 cardSubs={cardSubs}
-                                isChecklistOpen={isChecklistOpen}
                                 isSubsOpen={openSubSceneId === scene.id}
-                                checklistRef={isChecklistOpen ? checklistRef : undefined}
-                                checklistDraft={isChecklistOpen ? draft : undefined}
+                                checklistDraft={idx === 0 || isReHook || isSetup ? draft : undefined}
                                 onSeekTo={seekTo}
                                 onScrubStart={onScrubStart}
                                 onScrubMove={onScrubMove}
@@ -587,7 +568,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                                 onUpdateScene={updateScene}
                                 onDeleteScene={handleDeleteScene}
                                 onSetOffset={setSceneOffset}
-                                onToggleChecklist={handleToggleChecklist}
                                 onToggleSubs={handleToggleSubs}
                                 onAddReHook={handleAddReHook}
                                 onJumpToReHook={handleJumpToReHook}

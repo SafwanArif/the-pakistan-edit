@@ -18,6 +18,7 @@ import { ClipOffsetTrimmer, HookGlyph } from "./ClipOffsetTrimmer";
 import { FadePresetControl, SceneChecklistPopover } from "./SceneChecklistPopover";
 import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
+import { useNativePopover } from "./EditorialTools";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 
 const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = React.memo(({ value, sceneId, onCommit }) => {
@@ -105,9 +106,7 @@ interface SceneStoryboardCardProps {
     isPlaying: boolean;
     rf: ResolvedSceneFade;
     cardSubs: SubtitleSegment[];
-    isChecklistOpen: boolean;
     isSubsOpen: boolean;
-    checklistRef?: React.Ref<HTMLDivElement>;
     checklistDraft?: VideoDraft;
     onSeekTo: (time: number) => void;
     onScrubStart?: () => void;
@@ -116,7 +115,6 @@ interface SceneStoryboardCardProps {
     onUpdateScene: (index: number, patch: Partial<TimelineScene>) => void;
     onDeleteScene: (index: number) => void;
     onSetOffset: (sceneIdx: number, nextOffset?: number, snapToStart?: boolean) => void;
-    onToggleChecklist: (index: number) => void;
     onToggleSubs: (index: number) => void;
     onAddReHook: () => void;
     onJumpToReHook: () => void;
@@ -173,9 +171,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     isPlaying,
     rf,
     cardSubs,
-    isChecklistOpen,
     isSubsOpen,
-    checklistRef,
     checklistDraft,
     onSeekTo,
     onScrubStart,
@@ -184,7 +180,6 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     onUpdateScene,
     onDeleteScene,
     onSetOffset,
-    onToggleChecklist,
     onToggleSubs,
     onAddReHook,
     onJumpToReHook,
@@ -193,6 +188,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     onRemoveSubtitle,
     onSeekSceneSubtitle,
 }) => {
+    const checklistPop = useNativePopover();
     const handleCommitDuration = useCallback(
         (nextDur: number) => onUpdateScene(idx, { duration: nextDur }),
         [idx, onUpdateScene]
@@ -224,7 +220,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
             aria-roledescription="slide"
             aria-label={`${sceneLabel}, scene ${idx + 1} of ${carouselItemCount}`}
             aria-current={isSceneActive ? "step" : undefined}
-            className={`${isChecklistOpen ? "tpe-storyboard-slide" : "tpe-storyboard-card tpe-storyboard-slide"} tpe-scene-card`}
+            className="tpe-storyboard-card tpe-storyboard-slide tpe-scene-card"
             data-active={isSceneActive}
             onClick={() => { if (bounds && !isSceneActive) onSeekTo(bounds.start); }}
             style={{ "--role-color": roleColor } as React.CSSProperties}
@@ -235,32 +231,44 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     {isSceneActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
                 </div>
 
-                <div className="tpe-flex-row tpe-rel tpe-scene-card-actions" onClick={stopEventPropagation} ref={isChecklistOpen ? checklistRef : undefined}>
+                <div className="tpe-flex-row tpe-rel tpe-scene-card-actions" onClick={stopEventPropagation}>
                     {(idx === 0 || isReHook || isSetup) && (
                         <>
                             <button
                                 type="button"
-                                className="tpe-asset-btn tpe-icon-btn tpe-scene-checklist-btn"
-                                data-active={isChecklistOpen}
+                                popoverTarget={checklistPop.popoverId}
+                                className="tpe-asset-btn tpe-icon-btn"
+                                data-active={checklistPop.open}
                                 aria-label={checklistTitle}
-                                aria-expanded={isChecklistOpen}
+                                aria-expanded={checklistPop.open}
                                 aria-haspopup="dialog"
-                                onClick={() => onToggleChecklist(idx)}
+                                style={checklistPop.triggerStyle}
                                 title={checklistTitle}
                             >
                                 <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
                                 </svg>
                             </button>
-                            {isChecklistOpen && checklistDraft && (
-                                <SceneChecklistPopover
-                                    sceneMode={idx === 0 ? 'hook' : (isReHook ? 'rehook' : 'setup')}
-                                    scene={scene}
-                                    draft={checklistDraft}
-                                    sceneBounds={bounds}
-                                    onUpdateScene={handleChecklistUpdate}
-                                />
-                            )}
+                            <div
+                                id={checklistPop.popoverId}
+                                popover="auto"
+                                role="dialog"
+                                aria-label={checklistTitle}
+                                onClick={stopEventPropagation}
+                                onToggle={checklistPop.onToggle}
+                                className="tpe-popover-surface tpe-scene-checklist"
+                                style={checklistPop.popoverStyle}
+                            >
+                                {checklistPop.open && checklistDraft && (
+                                    <SceneChecklistPopover
+                                        sceneMode={idx === 0 ? 'hook' : (isReHook ? 'rehook' : 'setup')}
+                                        scene={scene}
+                                        draft={checklistDraft}
+                                        sceneBounds={bounds}
+                                        onUpdateScene={handleChecklistUpdate}
+                                    />
+                                )}
+                            </div>
                         </>
                     )}
                     <div className="tpe-mode-cluster tpe-scene-media-cluster" role="group" aria-label="Scene media mode">
@@ -465,7 +473,6 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.currentMediaTime === next.currentMediaTime
     && prev.liveClock === next.liveClock
     && prev.isPlaying === next.isPlaying
-    && prev.isChecklistOpen === next.isChecklistOpen
     && prev.isSubsOpen === next.isSubsOpen
     && prev.checklistDraft === next.checklistDraft
     && areFadesEqual(prev.rf, next.rf)
@@ -477,7 +484,6 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.onUpdateScene === next.onUpdateScene
     && prev.onDeleteScene === next.onDeleteScene
     && prev.onSetOffset === next.onSetOffset
-    && prev.onToggleChecklist === next.onToggleChecklist
     && prev.onToggleSubs === next.onToggleSubs
     && prev.onAddReHook === next.onAddReHook
     && prev.onJumpToReHook === next.onJumpToReHook

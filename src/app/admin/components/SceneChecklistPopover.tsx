@@ -258,7 +258,7 @@ export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = React
             : '03. THE STORY RETENTION CHECKLIST';
 
     return (
-        <div role="dialog" aria-label={checklistTitle} onClick={stopEventPropagation} className="tpe-scene-checklist">
+        <>
             <div className="tpe-scene-checklist-title tpe-tabular-nums">
                 {checklistTitle} ({checks.filter((c) => c.ok).length}/{checks.length})
             </div>
@@ -272,7 +272,7 @@ export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = React
                     )}
                 </div>
             ))}
-        </div>
+        </>
     );
 });
 SceneChecklistPopover.displayName = "SceneChecklistPopover";

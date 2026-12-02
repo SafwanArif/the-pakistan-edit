@@ -78,9 +78,7 @@
 
 /* Unified Glass Popovers & Native Top-Layer [popover] Surface */
 .tpe-popover-surface,
-.tpe-asset-tray-expanded,
-.tpe-selection-popover,
-.tpe-editorial-popover {
+.tpe-selection-popover {
   background: var(--ui-bg-popover);
   background-clip: padding-box;
   backdrop-filter: blur(var(--blur-md));
@@ -106,6 +104,29 @@
     display 0.18s allow-discrete;
   &:not(:popover-open) { display: none; }
   @starting-style { opacity: 0; scale: 0.96; }
+}
+
+.tpe-anchored-tray {
+  min-inline-size: 220px;
+}
+
+@supports (anchor-name: --a) {
+  .tpe-anchored-tray[popover],
+  .tpe-scene-checklist[popover] {
+    inset: auto;
+    inset-block-start: anchor(bottom);
+    inset-inline-end: anchor(right);
+    position-try-fallbacks: flip-inline, flip-block;
+    margin: 8px 0 0 0;
+  }
+
+  .tpe-focal-hud-panel[popover] {
+    inset: auto;
+    inset-block-start: anchor(bottom);
+    justify-self: anchor-center;
+    position-try-fallbacks: flip-block, flip-inline;
+    margin: 8px 0 0 0;
+  }
 }
 
 /* Inputs & Textareas */
@@ -305,29 +326,7 @@
   pointer-events: none;
 }
 
-/* Legacy Anchored Asset Tray & Selection Popover */
-.tpe-asset-tray-expanded {
-  display: flex;
-  position: absolute;
-  inset-block-start: 100%;
-  inset-inline-end: 0;
-  margin-block-start: 8px;
-  border: 1px solid var(--ui-accent);
-  padding: 8px;
-  z-index: var(--z-popover);
-  min-inline-size: 220px;
-  overscroll-behavior: contain;
-  opacity: 1;
-  translate: 0 0;
-  scale: 1;
-  transition:
-    opacity 0.22s var(--ease-out-expo),
-    translate 0.36s var(--ease-spring),
-    scale 0.36s var(--ease-spring),
-    display 0.22s allow-discrete;
-  @starting-style { opacity: 0; translate: 0 -8px; scale: 0.96; }
-}
-
+/* Selection Popover */
 .tpe-selection-popover {
   position: fixed;
   z-index: var(--z-overlay);
@@ -446,9 +445,7 @@
 @media (prefers-reduced-transparency: reduce), (update: slow) {
   .tpe-hud-toggle,
   .tpe-popover-surface,
-  .tpe-asset-tray-expanded,
   .tpe-selection-popover,
-  .tpe-editorial-popover,
   .tpe-glass-panel {
     background: var(--ui-bg);
     backdrop-filter: none;
@@ -622,34 +619,34 @@
 .tpe-popover-input-mt { margin-block-start: 4px; }
 .tpe-emoji-btn { font-size: 18px; filter: grayscale(100%) opacity(0.6); &[data-open="true"] { filter: none; } }
 
-.tpe-editorial-popover {
-  position: absolute;
-  z-index: var(--z-popover);
-  border: 1px solid var(--ui-border);
+.tpe-editorial-popover[popover] {
+  border-color: var(--ui-border);
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  opacity: 1;
-  scale: 1;
-  transition: opacity 0.16s var(--ease-out-expo), scale 0.24s var(--ease-spring);
+}
+
+.tpe-editorial-prefix-pop { inline-size: 200px; }
+.tpe-editorial-emoji-pop { inline-size: fit-content; }
+
+@supports (anchor-name: --a) {
   @media (width > 768px) {
-    &[data-direction="up"] { inset-block-end: 100%; margin-block-end: 12px; }
-    &[data-direction="down"] { inset-block-start: 100%; margin-block-start: 12px; }
+    .tpe-editorial-popover[popover] {
+      inset: auto;
+      inset-inline-end: anchor(right);
+      position-try-fallbacks: flip-block, flip-inline;
+      &[data-align="start"] { inset-inline-end: auto; inset-inline-start: anchor(left); }
+      &[data-direction="up"] { inset-block-end: anchor(top); margin: 0 0 12px 0; }
+      &[data-direction="down"] { inset-block-start: anchor(bottom); margin: 12px 0 0 0; }
+    }
   }
-  @starting-style { opacity: 0; scale: 0.96; }
 }
 
 @media (width <= 768px) {
-  .tpe-editorial-popover {
-    position: fixed;
-    inset-inline-start: 50%;
-    inset-inline-end: auto;
-    inset-block-start: 58px;
-    inset-block-end: auto;
-    margin: 0;
-    transform: translateX(-50%);
-    z-index: var(--z-overlay);
+  .tpe-editorial-popover[popover] {
+    inset: 58px 0 auto 0;
+    margin-inline: auto;
     max-inline-size: calc(100vw - 32px);
     max-block-size: calc(100dvh - 88px);
     overflow: auto;
@@ -846,7 +843,7 @@
 .tpe-fade-presets { padding: 2px; gap: 2px; inline-size: 100%; justify-content: space-between; }
 .tpe-fade-preset-btn { flex: 1; justify-content: center; padding: 2px 4px; font-size: 8px; }
 .tpe-fade-footer { gap: 4px; font-size: 9px; }
-.tpe-scene-checklist { position: absolute; inset-inline-end: 0; inset-block-start: 26px; inline-size: min(320px, calc(100vw - 24px)); max-block-size: 320px; overflow-y: auto; padding: 10px; border-radius: 8px; background: var(--ui-bg-popover); border: 1px solid var(--ui-accent); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.85); z-index: var(--z-popover); display: flex; flex-direction: column; gap: 5px; contain: layout style; }
+.tpe-scene-checklist { inline-size: min(320px, calc(100vw - 24px)); max-block-size: 320px; overflow-y: auto; padding: 10px; border-radius: 8px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.85); display: flex; flex-direction: column; gap: 5px; }
 .tpe-scene-checklist-title { font-size: 9px; font-weight: 900; letter-spacing: 0.08em; color: var(--ui-accent); border-block-end: 1px solid var(--ui-border); padding-block-end: 4px; }
 .tpe-scene-checklist-row { justify-content: space-between; align-items: center; gap: 6px; font-size: 9.5px; &[data-ok="true"] { color: var(--ui-indicator); } }
 .tpe-scene-checklist-fix { padding: 1px 6px; block-size: 18px; font-size: 8.5px; color: var(--ui-accent); border-color: var(--ui-accent); }
@@ -1083,16 +1080,13 @@
   .tpe-selection-popover { max-inline-size: calc(100vw - 16px); flex-wrap: wrap; justify-content: center; padding-inline: 8px; gap: 4px; }
   .tpe-header-row[data-focused-field] .tpe-ribbon-assets { display: none; }
 
-  .tpe-hud-container {
-    position: fixed;
-    inset-inline: 0;
-    inset-block-end: 0;
+  .tpe-hud-container[popover] {
+    inset: auto 0 0 0;
+    margin: 0;
     inline-size: 100%;
     padding-block-end: max(16px, env(safe-area-inset-bottom));
     border-radius: 0;
     background: var(--ui-bg-popover);
-    z-index: var(--z-toolbar);
-    opacity: 1;
     translate: 0 0;
     transition: opacity 0.28s var(--ease-out-expo), translate 0.36s var(--ease-spring), display 0.28s allow-discrete;
     @starting-style { opacity: 0; translate: 0 20px; }

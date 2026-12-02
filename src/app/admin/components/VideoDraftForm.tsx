@@ -1,17 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { del } from "idb-keyval";
 import { PostMode, VideoDraft, calculatePsychologyPacedScenes, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
 import { isSafeMediaUrl } from "../utils/domUtils";
-import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { probeVideoMetadata, resetClipBoundFields } from "../hooks/useVideoDraftState";
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
-import { VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar } from "./EditorialTools";
+import { VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, useNativePopover } from "./EditorialTools";
 import { CommandRibbonMenu } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
@@ -36,16 +35,15 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     const exportMenuId = useId();
     const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
-    const [isAssetTrayOpen, setIsAssetTrayOpen] = useState(false);
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [urlInput, setUrlInput] = useState("");
+    const assetTray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
     const [prevIsOutro, setPrevIsOutro] = useState(isOutro);
     if (isOutro !== prevIsOutro) {
         setPrevIsOutro(isOutro);
         if (isOutro && focusedField === 'subtitle') setFocusedField(null);
     }
 
-    const assetTriggerRef = useRef<HTMLButtonElement>(null);
     const linkBtnRef = useRef<HTMLButtonElement>(null);
     const exportMenuRef = useRef<HTMLDivElement>(null);
     const isMountedRef = useRef(true);
@@ -61,13 +59,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     useLayoutEffect(() => {
         draftRef.current = draft;
     });
-
-    const closeAssetTray = useCallback((reason?: CloseReason) => {
-        setIsAssetTrayOpen(false);
-        setShowLinkInput(false);
-        if (reason === "escape") assetTriggerRef.current?.focus();
-    }, []);
-    const assetContainerRef = useClickOutside(closeAssetTray, '[data-editorial-popover="true"]', isAssetTrayOpen);
 
     const hasVideo = !!draft.videoUrl;
     const outroDur = draft.outroDuration || 5;
@@ -86,7 +77,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     };
 
     const handleFileUpload = (file: File) => {
-        setIsAssetTrayOpen(false);
+        assetTray.hide();
         setShowLinkInput(false);
         void Promise.resolve(onUploadVideo(file, file.name)).catch((err) => console.error("VIDEO_UPLOAD_ERROR:", err));
     };
@@ -106,7 +97,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
         });
         detectAspectRatioFromMedia(clean, videoName);
         setShowLinkInput(false);
-        setIsAssetTrayOpen(false);
+        assetTray.hide();
         setUrlInput("");
     };
 
@@ -213,24 +204,33 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                 </div>
 
                 {/* Asset Toolbar */}
-                <div className="tpe-flex-row tpe-ribbon-assets tpe-asset-toolbar" ref={assetContainerRef}>
+                <div className="tpe-flex-row tpe-ribbon-assets tpe-asset-toolbar">
                     <button
-                        ref={assetTriggerRef}
                         type="button"
+                        popoverTarget={assetTray.popoverId}
                         aria-label={hasVideo ? `Video loaded: ${draft.videoName || 'Custom Video'}` : "Upload video and source"}
-                        aria-expanded={isAssetTrayOpen}
+                        aria-expanded={assetTray.open}
                         aria-haspopup="dialog"
-                        onClick={() => setIsAssetTrayOpen((open) => !open)}
                         className="tpe-asset-btn"
                         data-active={hasVideo || !!draft.sourceName}
+                        style={assetTray.triggerStyle}
                         title={hasVideo ? `Video loaded: ${draft.videoName || 'Custom Video'}` : "Upload video & source"}
                     >
                         <UploadIcon stroke={hasVideo ? "var(--ui-accent)" : "currentColor"} />
                     </button>
 
-                    {isAssetTrayOpen && (
-                        <div role="dialog" aria-label="Video upload and source credits" className="tpe-asset-tray-expanded tpe-flex-col tpe-asset-tray-stack">
-                            <div className="tpe-flex-row tpe-asset-tray-actions">
+                    <div
+                        id={assetTray.popoverId}
+                        popover="auto"
+                        role="dialog"
+                        aria-label="Video upload and source credits"
+                        className="tpe-popover-surface tpe-flex-col tpe-asset-tray-stack tpe-anchored-tray"
+                        style={assetTray.popoverStyle}
+                        onToggle={assetTray.onToggle}
+                    >
+                        {assetTray.open && (
+                            <>
+                                <div className="tpe-flex-row tpe-asset-tray-actions">
                                 <label className="tpe-asset-btn tpe-upload-label" title="Upload Video File (.mp4, .mov, .webm)" aria-label="Upload Video File">
                                     <input type="file" className="tpe-sr-only" accept="video/mp4,video/quicktime,video/webm" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileUpload(f); e.currentTarget.value = ''; }} />
                                     <UploadIcon />
@@ -285,8 +285,9 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                                     onUpdate={(v) => onChange(activeMetaField === "source" ? { ...draft, sourceName: v } : { ...draft, creditName: v })}
                                 />
                             </div>
-                        </div>
-                    )}
+                            </>
+                        )}
+                    </div>
                 </div>
 
                 {/* Export Cluster (Native Top-Layer Popover) */}

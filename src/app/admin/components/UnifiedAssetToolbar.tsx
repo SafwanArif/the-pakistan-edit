@@ -1,12 +1,11 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { Draft } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { isSafeMediaUrl } from "../utils/domUtils";
-import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
-import { ImageCreditToolbar, SocialIconBar, SourcePrefixToolbar } from "./EditorialTools";
+import { ImageCreditToolbar, SocialIconBar, SourcePrefixToolbar, useNativePopover } from "./EditorialTools";
 
 interface UnifiedAssetToolbarProps {
     step: number;
@@ -23,19 +22,12 @@ interface UnifiedAssetToolbarProps {
 export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
     step, draft, onChange, onUpload, onLink, onClear,
 }) => {
-    const [isExpanded, setIsExpanded] = useState(false);
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("source");
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [urlInput, setUrlInput] = useState("");
-    const triggerRef = useRef<HTMLButtonElement>(null);
     const linkBtnRef = useRef<HTMLButtonElement>(null);
-
-    const closeTray = useCallback((reason?: CloseReason) => {
-        setIsExpanded(false);
-        setShowLinkInput(false);
-        if (reason === "escape") triggerRef.current?.focus();
-    }, []);
-    const containerRef = useClickOutside(closeTray, '[data-editorial-popover="true"]', isExpanded);
+    const tray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
+    const isExpanded = tray.open;
 
     const hasOverride = !!draft.slideAssets?.[step]?.image || (step === 1 && !!draft.image);
 
@@ -72,23 +64,32 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
     const sourcePrefix = isExpanded && step !== 1 ? String(DraftResolver.get(sourcePrefixFieldId, draft) || "SOURCE:") : "SOURCE:";
 
     return (
-        <div className="tpe-flex-row tpe-asset-toolbar" ref={containerRef}>
+        <div className="tpe-flex-row tpe-asset-toolbar">
             <button
-                ref={triggerRef}
                 type="button"
+                popoverTarget={tray.popoverId}
                 aria-label="Slide assets and credits"
                 aria-expanded={isExpanded}
                 aria-haspopup="dialog"
-                onClick={() => setIsExpanded((open) => !open)}
                 className="tpe-asset-btn"
                 data-active={hasOverride}
+                style={tray.triggerStyle}
             >
                 <UploadIcon stroke={hasOverride ? "var(--ui-accent)" : "currentColor"} />
             </button>
 
-            {isExpanded && (
-                <div role="dialog" aria-label="Slide assets and credits" className="tpe-asset-tray-expanded tpe-flex-col tpe-asset-tray-stack">
-                    <div className="tpe-flex-row tpe-asset-tray-actions">
+            <div
+                id={tray.popoverId}
+                popover="auto"
+                role="dialog"
+                aria-label="Slide assets and credits"
+                className="tpe-popover-surface tpe-flex-col tpe-asset-tray-stack tpe-anchored-tray"
+                style={tray.popoverStyle}
+                onToggle={tray.onToggle}
+            >
+                {isExpanded && (
+                    <>
+                        <div className="tpe-flex-row tpe-asset-tray-actions">
                         <label className="tpe-asset-btn tpe-upload-label" aria-label="Upload image" title="Upload image">
                             <input type="file" className="tpe-sr-only" accept="image/png,image/jpeg,image/webp" onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload(f); e.currentTarget.value = ''; }} />
                             <UploadIcon />
@@ -180,8 +181,9 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
                             />
                         </div>
                     )}
-                </div>
-            )}
+                    </>
+                )}
+            </div>
         </div>
     );
 });

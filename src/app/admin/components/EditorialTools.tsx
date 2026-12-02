@@ -1,12 +1,10 @@
 "use client";
 
-import React, { useCallback, useId, useRef, useState, type ComponentProps } from "react";
+import React, { useCallback, useId, useState, type ComponentProps } from "react";
 import dynamic from "next/dynamic";
 import { SOCIAL_ICONS } from "@/config/editorial";
 import { insertTextAtCursor, isActivationKey, isPrimaryPointer, wrapSelectionWithSyntax } from "../utils/domUtils";
-import { EditorialPopover } from "./EditorialPopover";
 import { useMediaQuery } from "../hooks/useMediaQuery";
-import type { CloseReason } from "../hooks/useClickOutside";
 
 const LazyEmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false });
 type EmojiPickerProps = ComponentProps<typeof LazyEmojiPicker>;
@@ -21,25 +19,33 @@ export function normalizeEditorialPrefix(raw: string): string | null {
     return cleaned ? `${cleaned}:` : null;
 }
 
-/** Shared popover toggle wiring: pointer + keyboard activation, per-instance outside-click exclusion, and Escape focus restore. */
-const usePopoverToggle = () => {
+/** Shared native HTML `popover="auto"` + CSS Anchor Positioning wiring with per-instance `useId()`. */
+export function useNativePopover(onOpenChange?: (open: boolean) => void) {
+    const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+    const popoverId = `tpe-pop-${uid}`;
+    const anchorName = `--tpe-anc-${uid}`;
     const [open, setOpen] = useState(false);
-    const triggerRef = useRef<HTMLButtonElement>(null);
-    const triggerId = useId().replace(/:/g, "");
-    const close = useCallback((reason?: CloseReason) => {
-        setOpen(false);
-        if (reason === "escape") triggerRef.current?.focus();
-    }, []);
-    const triggerProps = {
-        ref: triggerRef,
-        type: "button" as const,
-        "data-popover-trigger": triggerId,
-        "aria-expanded": open,
-        onPointerDown: (e: React.PointerEvent) => { if (isPrimaryPointer(e)) { e.preventDefault(); setOpen((v) => !v); } },
-        onKeyDown: (e: React.KeyboardEvent) => { if (isActivationKey(e.key)) { e.preventDefault(); setOpen((v) => !v); } },
+
+    const hide = useCallback(() => {
+        const el = document.getElementById(popoverId);
+        if (el?.matches(":popover-open")) el.hidePopover();
+    }, [popoverId]);
+
+    const onToggle = useCallback((e: React.ToggleEvent<HTMLDivElement>) => {
+        const next = e.newState === "open";
+        setOpen(next);
+        onOpenChange?.(next);
+    }, [onOpenChange]);
+
+    return {
+        popoverId,
+        open,
+        hide,
+        triggerStyle: { anchorName } as React.CSSProperties,
+        popoverStyle: { positionAnchor: anchorName } as React.CSSProperties,
+        onToggle,
     };
-    return { open, setOpen, close, ignoreSelector: `[data-popover-trigger="${triggerId}"]`, triggerProps };
-};
+}
 
 interface FormatButtonProps {
     label: string;
@@ -75,18 +81,38 @@ FormatButton.displayName = "FormatButton";
 /** Lazy-loaded emoji picker popover that inserts into `fieldId` at the caret position. */
 export const EmojiToolbar = React.memo<{ fieldId: string; value: string; onUpdate: (val: string) => void; popDirection?: "up" | "down" }>(
     ({ fieldId, value, onUpdate, popDirection = "up" }) => {
-        const { open, setOpen, close, ignoreSelector, triggerProps } = usePopoverToggle();
+        const pop = useNativePopover();
         const isMobile = useMediaQuery("(max-width: 768px)");
 
         return (
             <div className="tpe-tool-wrap">
-                <button {...triggerProps} aria-label="Insert emoji" aria-haspopup="dialog" className="tpe-emoji-btn" data-open={open}>
+                <button
+                    type="button"
+                    popoverTarget={pop.popoverId}
+                    aria-expanded={pop.open}
+                    aria-label="Insert emoji"
+                    aria-haspopup="dialog"
+                    className="tpe-emoji-btn"
+                    data-open={pop.open}
+                    style={pop.triggerStyle}
+                    onPointerDown={(e) => { if (isPrimaryPointer(e)) e.preventDefault(); }}
+                >
                     🙂
                 </button>
-                {open && (
-                    <EditorialPopover open={open} onClose={close} direction={popDirection} width="auto" ariaLabel="Emoji picker" ignoreSelector={ignoreSelector}>
+                <div
+                    id={pop.popoverId}
+                    popover="auto"
+                    role="dialog"
+                    aria-label="Emoji picker"
+                    data-editorial-popover="true"
+                    data-direction={popDirection}
+                    className="tpe-popover-surface tpe-editorial-popover tpe-editorial-emoji-pop"
+                    style={pop.popoverStyle}
+                    onToggle={pop.onToggle}
+                >
+                    {pop.open && (
                         <LazyEmojiPicker
-                            onEmojiClick={(emojiData) => { insertTextAtCursor(fieldId, value, emojiData.emoji, onUpdate); setOpen(false); }}
+                            onEmojiClick={(emojiData) => { insertTextAtCursor(fieldId, value, emojiData.emoji, onUpdate); pop.hide(); }}
                             theme={"dark" as EmojiPickerProps["theme"]}
                             emojiStyle={"apple" as EmojiPickerProps["emojiStyle"]}
                             searchPlaceHolder="Search emojis..."
@@ -96,8 +122,8 @@ export const EmojiToolbar = React.memo<{ fieldId: string; value: string; onUpdat
                             width={isMobile ? 280 : 320}
                             height={isMobile ? 350 : 400}
                         />
-                    </EditorialPopover>
-                )}
+                    )}
+                </div>
             </div>
         );
     }
@@ -138,55 +164,70 @@ interface PrefixToolbarPublicProps {
 const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly string[] }>(({
     prefix, onPrefixChange, options,
 }) => {
-    const { open, close, ignoreSelector, triggerProps } = usePopoverToggle();
+    const pop = useNativePopover();
 
     return (
         <div className="tpe-tool-wrap">
-            <button {...triggerProps} aria-label={`Change prefix (${prefix})`} aria-haspopup="dialog" className="tpe-prefix-toggle">
+            <button
+                type="button"
+                popoverTarget={pop.popoverId}
+                aria-expanded={pop.open}
+                aria-label={`Change prefix (${prefix})`}
+                aria-haspopup="dialog"
+                className="tpe-prefix-toggle"
+                style={pop.triggerStyle}
+            >
                 {prefix}
             </button>
-            {open && (
-                <EditorialPopover open={open} onClose={close} direction="down" width="200px" right="auto" role="dialog" ariaLabel="Prefix options" ignoreSelector={ignoreSelector}>
-                    {options.map((opt) => (
-                        <button
-                            key={opt}
-                            type="button"
-                            aria-pressed={opt === prefix}
-                            className="tpe-prefix-btn"
-                            onClick={(e) => {
+            <div
+                id={pop.popoverId}
+                popover="auto"
+                role="dialog"
+                aria-label="Prefix options"
+                data-direction="down"
+                data-align="start"
+                className="tpe-popover-surface tpe-editorial-popover tpe-editorial-prefix-pop"
+                style={pop.popoverStyle}
+                onToggle={pop.onToggle}
+            >
+                {pop.open && (
+                    <>
+                        {options.map((opt) => (
+                            <button
+                                key={opt}
+                                type="button"
+                                aria-pressed={opt === prefix}
+                                className="tpe-prefix-btn"
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    if (opt !== prefix) onPrefixChange(opt);
+                                    pop.hide();
+                                }}
+                            >
+                                {opt}
+                            </button>
+                        ))}
+                        <input
+                            type="text"
+                            dir="auto"
+                            aria-label="Custom prefix"
+                            enterKeyHint="done"
+                            autoCapitalize="characters"
+                            autoComplete="off"
+                            spellCheck={false}
+                            placeholder="Custom..."
+                            className="tpe-popover-input tpe-popover-input-mt"
+                            onKeyDown={(e) => {
+                                if (e.key !== "Enter") return;
                                 e.preventDefault();
-                                if (opt !== prefix) onPrefixChange(opt);
-                                close(e.detail === 0 ? "escape" : "outside");
+                                const custom = normalizeEditorialPrefix(e.currentTarget.value);
+                                if (custom && custom !== prefix) onPrefixChange(custom);
+                                pop.hide();
                             }}
-                        >
-                            {opt}
-                        </button>
-                    ))}
-                    <input
-                        type="text"
-                        dir="auto"
-                        aria-label="Custom prefix"
-                        enterKeyHint="done"
-                        autoCapitalize="characters"
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder="Custom..."
-                        className="tpe-popover-input tpe-popover-input-mt"
-                        onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                                e.nativeEvent.stopImmediatePropagation();
-                                close("escape");
-                                return;
-                            }
-                            if (e.key !== "Enter") return;
-                            e.preventDefault();
-                            const custom = normalizeEditorialPrefix(e.currentTarget.value);
-                            if (custom && custom !== prefix) onPrefixChange(custom);
-                            close("escape");
-                        }}
-                    />
-                </EditorialPopover>
-            )}
+                        />
+                    </>
+                )}
+            </div>
         </div>
     );
 });

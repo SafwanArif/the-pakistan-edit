@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback } from "react";
+import React from "react";
 import type { Draft, PostMode } from "@/types/news";
 import { EDITORIAL_STEPS } from "@/config/editorial";
 import { useAssetManager } from "../hooks/useAssetManager";
@@ -23,20 +23,20 @@ interface DraftFormProps {
 }
 
 /** Schema-driven form ribbon for Carousel slide editing and batch export. */
-export const DraftForm: React.FC<DraftFormProps> = React.memo(({
+export const DraftForm: React.FC<DraftFormProps> = ({
     draft, onChange, onSubmit, step, setStep, onReset, isExporting = false, mode, onModeChange,
 }) => {
     const { resolving, resolve, ingestFile, clearAsset } = useAssetManager(draft, onChange);
     const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
 
-    const handleUpload = useCallback((file: File) => ingestFile(file, step), [ingestFile, step]);
-    const handleLink = useCallback((url: string) => resolve(url, step), [resolve, step]);
-    const handleClear = useCallback(() => clearAsset(step), [clearAsset, step]);
-    const handleFocusField = useCallback((fieldId: string) => setFocusedField(fieldId), [setFocusedField]);
-    const goToStep = useCallback((next: number) => {
+    const handleUpload = (file: File) => ingestFile(file, step);
+    const handleLink = (url: string) => resolve(url, step);
+    const handleClear = () => clearAsset(step);
+    const handleFocusField = (fieldId: string) => setFocusedField(fieldId);
+    const goToStep = (next: number) => {
         setFocusedField(null);
         void Promise.resolve(setStep(next)).catch((err) => console.error("STEP_CHANGE_ERROR:", err));
-    }, [setFocusedField, setStep]);
+    };
 
     const config = step >= 3
         ? { step, label: step === 3 ? "Missing Context" : `Deep Angle ${step - 2}`, fields: [`extra-heading-${step - 3}`, `extra-content-${step - 3}`], required: [`extra-content-${step - 3}`] }
@@ -118,5 +118,4 @@ export const DraftForm: React.FC<DraftFormProps> = React.memo(({
             </div>
         </div>
     );
-});
-DraftForm.displayName = "DraftForm";
+};

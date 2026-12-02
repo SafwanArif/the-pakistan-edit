@@ -20,7 +20,7 @@ interface TimelineKeyframeDiamondProps {
 }
 
 /** Shared NLE keyframe diamond marker used by both card and master timeline scrubbers. */
-const TimelineKeyframeDiamond: React.FC<TimelineKeyframeDiamondProps> = React.memo(({
+const TimelineKeyframeDiamond: React.FC<TimelineKeyframeDiamondProps> = ({
     kf,
     pct,
     displayTime,
@@ -70,8 +70,7 @@ const TimelineKeyframeDiamond: React.FC<TimelineKeyframeDiamondProps> = React.me
             style={{ left: `${safePct}%`, width: `${size}px`, height: `${size}px`, zIndex }}
         />
     );
-});
-TimelineKeyframeDiamond.displayName = "TimelineKeyframeDiamond";
+};
 
 interface TimelineKeyframeTrackProps {
     keyframes: VideoKeyframe[];
@@ -222,7 +221,7 @@ interface TimelinePlayheadNeedleProps {
 }
 
 /** Shared slim vertical playhead needle positioned via 100%-width GPU translate3d rail (zero layout reflow). */
-export const TimelinePlayheadNeedle: React.FC<TimelinePlayheadNeedleProps> = React.memo(({
+export const TimelinePlayheadNeedle: React.FC<TimelinePlayheadNeedleProps> = ({
     pct,
     active,
     height,
@@ -246,5 +245,4 @@ export const TimelinePlayheadNeedle: React.FC<TimelinePlayheadNeedleProps> = Rea
             />
         </div>
     );
-});
-TimelinePlayheadNeedle.displayName = "TimelinePlayheadNeedle";
+};

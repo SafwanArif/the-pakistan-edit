@@ -54,7 +54,7 @@ const computeAssetLayout = (
  * 2027 Performance Standard: AssetLayer
  * Pure Edge-Bleed Compositing: CSS blur bleeds exact edge pixels outward and skips blur when foreground fills 100%.
  */
-export const AssetLayer = React.memo<AssetLayerProps>(({
+export const AssetLayer: React.FC<AssetLayerProps> = ({
     bgImage, zoom = 100, posX = 50, posY = 50, mode,
     imageWidth, imageHeight, containerWidth, containerHeight,
 }) => {
@@ -91,6 +91,4 @@ export const AssetLayer = React.memo<AssetLayerProps>(({
             />
         </div>
     );
-});
-
-AssetLayer.displayName = "AssetLayer";
+};

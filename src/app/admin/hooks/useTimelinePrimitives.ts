@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
 import type { LivePlaybackClock, LivePlaybackFrame } from "../utils/livePlaybackClock";
 
@@ -13,13 +13,13 @@ export function useSafeRaf(): (cb: () => void) => void {
             rafRef.current = null;
         }
     }, []);
-    return useCallback((cb: () => void) => {
+    return (cb: () => void) => {
         if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(() => {
             rafRef.current = null;
             cb();
         });
-    }, []);
+    };
 }
 
 /** Keeps a mutable ref synchronized with the latest render value for stable event callbacks. */

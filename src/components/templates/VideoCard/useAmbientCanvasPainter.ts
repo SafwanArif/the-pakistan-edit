@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, type RefObject } from "react";
+import { useRef, useEffect, useEffectEvent, useLayoutEffect, type RefObject } from "react";
 import { clamp } from "@/types/news";
 import type { AmbientCropRect, AmbientVisibilityState } from "./videoCardGeometry";
 import type { VideoSyncRuntimeCtx } from "./useCompanionAudioLock";
@@ -79,7 +79,7 @@ export const useAmbientCanvasPainter = ({
     const topFar = useRef<HTMLCanvasElement>(null);
     const topMid = useRef<HTMLCanvasElement>(null);
     const topNear = useRef<HTMLCanvasElement>(null);
-    const ambientCanvases = useMemo<AmbientCanvasRefs>(() => ({ far, mid, near, topFar, topMid, topNear }), []);
+    const ambientCanvases: AmbientCanvasRefs = { far, mid, near, topFar, topMid, topNear };
     const mountedCanvasesRef = useRef<Set<HTMLCanvasElement>>(new Set());
 
     const lastAmbientPaintRef = useRef(0);
@@ -127,14 +127,14 @@ export const useAmbientCanvasPainter = ({
         paintedTopRef.current = false;
         paintedBotRef.current = false;
         if (!ambientBlurActive) return;
-        for (const ref of Object.values(ambientCanvases)) {
+        for (const ref of [far, mid, near, topFar, topMid, topNear]) {
             const c = ref.current;
             const ctx = get2dCtx(c);
             if (c && ctx) ctx.clearRect(0, 0, c.width, c.height);
         }
-    }, [videoSrc, ambientBlurActive, ambientCanvases]);
+    }, [videoSrc, ambientBlurActive]);
 
-    const paintAmbientCanvas = useCallback((video: HTMLVideoElement, force = false) => {
+    const paintAmbientCanvas = (video: HTMLVideoElement, force = false) => {
         if (!configRef.current.ambientBlurActive || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
         const { topVisible, botVisible } = ambientVisibilityRef.current;
         if (!topVisible) paintedTopRef.current = false;
@@ -175,12 +175,12 @@ export const useAmbientCanvasPainter = ({
                 paintedTopRef.current = true;
             }
         } catch { /* ignore cross-origin canvas taint */ }
-    }, [isCameraGlidingRef]);
+    };
 
     // Repaint ambient canvases immediately whenever framing, blur toggle, or cached source changes while paused/scrubbing
     const { xFrac, wFrac, yFrac, hFrac } = ambientCrop;
     const { topVisible, botVisible } = ambientVisibility;
-    useEffect(() => {
+    const onPaintPausedAmbient = useEffectEvent(() => {
         const prevActive = prevBlurActiveRef.current;
         prevBlurActiveRef.current = ambientBlurActive;
         if (!ambientBlurActive || (!topVisible && !botVisible)) return;
@@ -194,7 +194,11 @@ export const useAmbientCanvasPainter = ({
         }
         const video = getActiveVideo();
         if (video) paintAmbientCanvas(video, true);
-    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible, ctxRef, getActiveVideo, paintAmbientCanvas]);
+    });
+
+    useEffect(() => {
+        onPaintPausedAmbient();
+    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible]);
 
     return { ambientCropRef, ambientVisibilityRef, ambientCanvases, paintAmbientCanvas };
 };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { clearExportStatusTimer, isAbortError, setExportStatus, type ExportProgressState, type ExportStatusCallback } from "../utils/exportStatus";
 
 interface RunExportOptions {
@@ -19,22 +19,22 @@ export const useExportController = () => {
         clearExportStatusTimer();
     }, []);
 
-    const closeExport = useCallback(() => {
+    const closeExport = () => {
         setExportStatus(setExportStatusState, null);
-    }, []);
+    };
 
-    const cancelExport = useCallback(() => {
+    const cancelExport = () => {
         exportAbortRef.current?.abort();
         exportAbortRef.current = null;
         setIsExporting(false);
         setExportStatus(setExportStatusState, null);
-    }, []);
+    };
 
-    const showStatus = useCallback((msg: string | ExportProgressState | null, autoClearMs?: number) => {
+    const showStatus = (msg: string | ExportProgressState | null, autoClearMs?: number) => {
         setExportStatus(setExportStatusState, msg, autoClearMs);
-    }, []);
+    };
 
-    const runExport = useCallback(async (
+    const runExport = async (
         task: (onStatus: ExportStatusCallback, signal: AbortSignal) => Promise<void>,
         errorTag: string,
         options?: RunExportOptions
@@ -61,7 +61,7 @@ export const useExportController = () => {
                 setIsExporting(false);
             }
         }
-    }, []);
+    };
 
     return { exportStatus, isExporting, closeExport, cancelExport, showStatus, runExport };
 };

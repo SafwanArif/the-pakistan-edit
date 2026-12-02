@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import {
     VideoDraft,
     StarSpinCue,
@@ -14,7 +14,7 @@ import {
 import { generateShortId } from "@/utils/idUtils";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { setTextFast } from "../utils/domUtils";
-import { useLatestRef, useLiveClockEffect } from "../hooks/useTimelinePrimitives";
+import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import { SnapCap, useLiveLetterbox } from "./FramingToolbarPrimitives";
@@ -120,7 +120,7 @@ const MotionCuePills: React.FC<{
  * On-demand Motion & Flag-Star Control Deck allowing exact placement of P. dot -> 5-point star cues,
  * live preview testing, spin style/speed/hold/size tuning, and independent motion channel switches.
  */
-export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
+export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
     draft,
     activeDisplayTime,
     isPlaying = false,
@@ -148,8 +148,8 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     const isLogoOpen = activeAsset === 'logo';
     const isWordmarkOpen = activeAsset === 'wordmark';
     const isProgressOpen = activeAsset === 'progress';
-    const sortedCues = useMemo(() => (isLogoOpen ? rawCues.toSorted((a, b) => a.time - b.time) : rawCues), [isLogoOpen, rawCues]);
-    const sortedSheenCues = useMemo(() => (isWordmarkOpen ? rawSheenCues.toSorted((a, b) => a.time - b.time) : rawSheenCues), [isWordmarkOpen, rawSheenCues]);
+    const sortedCues = isLogoOpen ? rawCues.toSorted((a, b) => a.time - b.time) : rawCues;
+    const sortedSheenCues = isWordmarkOpen ? rawSheenCues.toSorted((a, b) => a.time - b.time) : rawSheenCues;
 
     const parkedCue = isLogoOpen && !isPlaying ? sortedCues.find((c) => Math.abs(c.time - activeDisplayTime) <= 0.08) : undefined;
     const parkedSheenCue = isWordmarkOpen && !isPlaying ? sortedSheenCues.find((c) => Math.abs(c.time - activeDisplayTime) <= 0.08) : undefined;
@@ -158,7 +158,6 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     const hasHookSheen = isWordmarkOpen && sortedSheenCues.some((c) => c.time <= 0.15);
     const hasStorySheen = isWordmarkOpen && storyStart > 0.2 && sortedSheenCues.some((c) => Math.abs(c.time - storyStart) <= 0.15);
 
-    const latestRef = useLatestRef({ draft, onUpdateDraft, activeDisplayTime });
     const trackStar = isLogoOpen && logoOn;
     const trackSheen = isWordmarkOpen;
 
@@ -174,7 +173,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
         },
         () => {
             lastTcRef.current = "";
-            const tc = formatTimecode(latestRef.current.activeDisplayTime);
+            const tc = formatTimecode(activeDisplayTime);
             if (trackStar) setTextFast(addCueBtnRef.current, `+ ★ AT ${tc}`);
             if (trackSheen) setTextFast(addSheenBtnRef.current, `+ ✦ AT ${tc}`);
         }
@@ -194,17 +193,16 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
     const holdMs = Math.round((draft.starHoldDuration ?? 0.5) * 1000);
     const starScale = Math.round(draft.starScale ?? 100);
 
-    const patchField = useCallback(<K extends keyof VideoDraft>(key: K, next: VideoDraft[K], fallback: VideoDraft[K]) => {
-        const { draft: d, onUpdateDraft: update } = latestRef.current;
-        if ((d[key] ?? fallback) !== next) update({ ...d, [key]: next });
-    }, [latestRef]);
+    const patchField = <K extends keyof VideoDraft>(key: K, next: VideoDraft[K], fallback: VideoDraft[K]) => {
+        if ((draft[key] ?? fallback) !== next) onUpdateDraft({ ...draft, [key]: next });
+    };
 
-    const onSelectSequence = useCallback((v: number) => patchField('starSequence', SEQUENCE_MODES[v]?.mode ?? 'star-crescent', 'star-crescent'), [patchField]);
-    const onSelectHoldFeel = useCallback((v: number) => patchField('starHoldFeel', HOLD_FEEL_MODES[v]?.mode ?? 'drift', 'drift'), [patchField]);
-    const onSelectSpinStyle = useCallback((v: number) => patchField('starSpinMode', SPIN_MODES[v]?.mode ?? 'ccw', 'ccw'), [patchField]);
-    const onChangeMorph = useCallback((ms: number) => patchField('starMorphDuration', toCleanStepSeconds(ms), 0.45), [patchField]);
-    const onChangeHold = useCallback((ms: number) => patchField('starHoldDuration', toCleanStepSeconds(ms), 0.5), [patchField]);
-    const onChangeScale = useCallback((pct: number) => patchField('starScale', pct, 100), [patchField]);
+    const onSelectSequence = (v: number) => patchField('starSequence', SEQUENCE_MODES[v]?.mode ?? 'star-crescent', 'star-crescent');
+    const onSelectHoldFeel = (v: number) => patchField('starHoldFeel', HOLD_FEEL_MODES[v]?.mode ?? 'drift', 'drift');
+    const onSelectSpinStyle = (v: number) => patchField('starSpinMode', SPIN_MODES[v]?.mode ?? 'ccw', 'ccw');
+    const onChangeMorph = (ms: number) => patchField('starMorphDuration', toCleanStepSeconds(ms), 0.45);
+    const onChangeHold = (ms: number) => patchField('starHoldDuration', toCleanStepSeconds(ms), 0.5);
+    const onChangeScale = (pct: number) => patchField('starScale', pct, 100);
 
     const addCue = (kind: 'star' | 'sheen', targetTime: number) => {
         if (!Number.isFinite(targetTime)) return;
@@ -417,6 +415,4 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = React.memo(({
             )}
         </div>
     );
-});
-
-MotionControlDeck.displayName = "MotionControlDeck";
+};

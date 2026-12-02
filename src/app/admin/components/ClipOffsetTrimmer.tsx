@@ -11,12 +11,11 @@ const NEG_NUDGES: readonly NudgeSpec[] = [['-1s', -1], ['-.1', -0.1]];
 const POS_NUDGES: readonly NudgeSpec[] = [['+.1', 0.1], ['+1s', 1]];
 
 /** Shared Hook / Re-Hook glyph using the native Segoe UI Emoji PNG for desktop/mobile parity. */
-export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = React.memo(({ role, className }) => (
+export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = ({ role, className }) => (
     <span className={className ? `tpe-hook-glyph ${className}` : "tpe-hook-glyph"} data-role={role}>
         <Image src="/assets/icons/hook-emoji.png" alt="" aria-hidden="true" width={16} height={16} unoptimized draggable={false} className="tpe-hook-glyph-img" />
     </span>
-));
-HookGlyph.displayName = "HookGlyph";
+);
 
 const MODE_LABELS = {
     hook: { title: <><HookGlyph role="hook" /> HOOK IN-POINT</>, cta: 'SET AS HOOK' },
@@ -37,7 +36,7 @@ interface ClipOffsetTrimmerProps {
 }
 
 /** Precision clip start-point trimmer for Hook, Re-Hook, Story, and custom-offset Angles. */
-export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
+export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     sceneIdx, mode, clipStartOffset, sceneDuration, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset,
 }) => {
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
@@ -128,5 +127,4 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
             )}
         </div>
     );
-});
-ClipOffsetTrimmer.displayName = "ClipOffsetTrimmer";
+};

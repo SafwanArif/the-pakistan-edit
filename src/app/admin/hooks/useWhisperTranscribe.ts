@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SubtitleSegment, VideoDraft } from "@/types/news";
 import { consumeNdjsonStream } from "../utils/ndjsonStream";
 import { useLatestRef } from "./useTimelinePrimitives";
@@ -41,13 +41,13 @@ export function useWhisperTranscribe(
         setErrorMsg(null);
     }
 
-    const resetRunState = useCallback(() => {
+    const resetRunState = () => {
         abortRef.current?.abort();
         abortRef.current = null;
         setIsTranscribing(false);
         setProgress(null);
         setElapsedSec(0);
-    }, []);
+    };
 
     useEffect(() => () => {
         abortRef.current?.abort();
@@ -63,7 +63,7 @@ export function useWhisperTranscribe(
         return () => clearInterval(timer);
     }, [isTranscribing]);
 
-    const startTranscribe = useCallback(() => {
+    const startTranscribe = () => {
         const { draft: curDraft, isTranscribing: busy } = latestRef.current;
         const requestedVideoUrl = curDraft.videoUrl;
         if (!requestedVideoUrl || busy || abortRef.current) return;
@@ -119,10 +119,7 @@ export function useWhisperTranscribe(
                 if (abortRef.current === controller) resetRunState();
             }
         })();
-    }, [latestRef, resetRunState]);
+    };
 
-    return useMemo(
-        () => ({ isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, cancelTranscribe: resetRunState }),
-        [isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, resetRunState]
-    );
+    return { isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, cancelTranscribe: resetRunState };
 }

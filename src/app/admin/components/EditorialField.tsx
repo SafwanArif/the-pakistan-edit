@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useLayoutEffect, useRef } from "react";
+import React from "react";
 import { Draft } from "@/types/news";
 import { DraftResolver } from "../utils/dataAccessors";
 import { EmojiToolbar } from "./EditorialTools";
@@ -16,20 +16,13 @@ interface EditorialFieldProps {
 }
 
 /** Atomic editorial input/textarea primitive with inline emoji insertion and stable `DraftResolver` updates. */
-export const EditorialField: React.FC<EditorialFieldProps> = React.memo(({
+export const EditorialField: React.FC<EditorialFieldProps> = ({
     fieldId, draft, onChange, placeholder, isMain, isCategory, onFocusField,
 }) => {
     const rawVal = DraftResolver.get(fieldId, draft);
     const val = typeof rawVal === "string" ? rawVal : "";
-    const latestRef = useRef({ fieldId, draft, onChange });
-    useLayoutEffect(() => { latestRef.current = { fieldId, draft, onChange }; }, [fieldId, draft, onChange]);
-
-    const handleChange = useCallback((newVal: string) => {
-        const { fieldId: id, draft: curr, onChange: update } = latestRef.current;
-        update(DraftResolver.set(id, newVal, curr));
-    }, []);
-
-    const handleFocus = useCallback(() => { onFocusField?.(fieldId); }, [fieldId, onFocusField]);
+    const handleChange = (newVal: string) => onChange(DraftResolver.set(fieldId, newVal, draft));
+    const handleFocus = () => onFocusField?.(fieldId);
 
     const sharedProps = {
         id: `input-${fieldId}`,
@@ -69,5 +62,4 @@ export const EditorialField: React.FC<EditorialFieldProps> = React.memo(({
             )}
         </div>
     );
-});
-EditorialField.displayName = "EditorialField";
+};

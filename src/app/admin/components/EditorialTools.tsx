@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useId, useRef, useState, type ComponentProps } from "react";
+import React, { useId, useRef, useState, type ComponentProps } from "react";
 import dynamic from "next/dynamic";
 import { SOCIAL_ICONS } from "@/config/editorial";
 import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
@@ -27,16 +27,16 @@ export function useNativePopover(onOpenChange?: (open: boolean) => void) {
     const anchorName = `--tpe-anc-${uid}`;
     const [open, setOpen] = useState(false);
 
-    const hide = useCallback(() => {
+    const hide = () => {
         const el = document.getElementById(popoverId);
         if (el?.matches(":popover-open")) el.hidePopover();
-    }, [popoverId]);
+    };
 
-    const onToggle = useCallback((e: React.ToggleEvent<HTMLDivElement>) => {
+    const onToggle = (e: React.ToggleEvent<HTMLDivElement>) => {
         const next = e.newState === "open";
         setOpen(next);
         onOpenChange?.(next);
-    }, [onOpenChange]);
+    };
 
     return {
         popoverId,
@@ -60,7 +60,7 @@ interface FormatButtonProps {
 }
 
 /** Wraps the active selection in `fieldId` with editorial formatting syntax. */
-export const FormatButton: React.FC<FormatButtonProps> = React.memo(({
+export const FormatButton: React.FC<FormatButtonProps> = ({
     label, syntaxOpen, syntaxClose, fieldId, value, onUpdate, color, effectStyle,
 }) => {
     const apply = () => wrapSelectionWithSyntax(fieldId, value ?? "", syntaxOpen, syntaxClose, onUpdate);
@@ -76,12 +76,12 @@ export const FormatButton: React.FC<FormatButtonProps> = React.memo(({
             {label}
         </button>
     );
-});
-FormatButton.displayName = "FormatButton";
+};
 
 /** Lazy-loaded emoji picker popover that inserts into `fieldId` at the caret position. */
-export const EmojiToolbar = React.memo<{ fieldId: string; value: string; onUpdate: (val: string) => void; popDirection?: "up" | "down" }>(
-    ({ fieldId, value, onUpdate, popDirection = "up" }) => {
+export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: (val: string) => void; popDirection?: "up" | "down" }> = ({
+    fieldId, value, onUpdate, popDirection = "up",
+}) => {
         const pop = useNativePopover();
         const isMobile = useMediaQuery("(max-width: 768px)");
 
@@ -127,42 +127,39 @@ export const EmojiToolbar = React.memo<{ fieldId: string; value: string; onUpdat
                 </div>
             </div>
         );
-    }
-);
-EmojiToolbar.displayName = "EmojiToolbar";
+};
 
 /** Compact always-visible social icon insert strip (keeps mobile keyboard open on pointerDown). */
-export const SocialIconBar = React.memo<{ fieldId: string; value: string; onUpdate: (val: string) => void }>(
-    ({ fieldId, value, onUpdate }) => (
-        <div className="tpe-social-grid" role="group" aria-label="Insert social platform icon">
-            {SOCIAL_ICONS.map((soc) => {
-                const insert = () => insertTextAtCursor(fieldId, value, soc.icon, onUpdate);
-                return (
-                    <button
-                        key={soc.label}
-                        type="button"
-                        aria-label={`Insert ${soc.label} icon`}
-                        title={`Insert ${soc.label} icon`}
-                        className="tpe-social-btn"
-                        style={{ "--soc-bg": soc.color } as React.CSSProperties}
-                        onPointerDown={(e) => { if (isPrimaryPointer(e)) { e.preventDefault(); insert(); } }}
-                        onKeyDown={(e) => { if (isActivationKey(e.key)) { e.preventDefault(); insert(); } }}
-                    >
-                        {soc.logo}
-                    </button>
-                );
-            })}
-        </div>
-    )
+export const SocialIconBar: React.FC<{ fieldId: string; value: string; onUpdate: (val: string) => void }> = ({
+    fieldId, value, onUpdate,
+}) => (
+    <div className="tpe-social-grid" role="group" aria-label="Insert social platform icon">
+        {SOCIAL_ICONS.map((soc) => {
+            const insert = () => insertTextAtCursor(fieldId, value, soc.icon, onUpdate);
+            return (
+                <button
+                    key={soc.label}
+                    type="button"
+                    aria-label={`Insert ${soc.label} icon`}
+                    title={`Insert ${soc.label} icon`}
+                    className="tpe-social-btn"
+                    style={{ "--soc-bg": soc.color } as React.CSSProperties}
+                    onPointerDown={(e) => { if (isPrimaryPointer(e)) { e.preventDefault(); insert(); } }}
+                    onKeyDown={(e) => { if (isActivationKey(e.key)) { e.preventDefault(); insert(); } }}
+                >
+                    {soc.logo}
+                </button>
+            );
+        })}
+    </div>
 );
-SocialIconBar.displayName = "SocialIconBar";
 
 interface PrefixToolbarPublicProps {
     prefix: string;
     onPrefixChange: (p: string) => void;
 }
 
-const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly string[] }>(({
+const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly string[] }> = ({
     prefix, onPrefixChange, options,
 }) => {
     const pop = useNativePopover();
@@ -231,17 +228,11 @@ const PrefixToolbar = React.memo<PrefixToolbarPublicProps & { options: readonly 
             </div>
         </div>
     );
-});
-PrefixToolbar.displayName = "PrefixToolbar";
+};
 
-export const SourcePrefixToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={SOURCE_PREFIX_OPTIONS} />);
-SourcePrefixToolbar.displayName = "SourcePrefixToolbar";
-
-export const ImageCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={IMAGE_CREDIT_OPTIONS} />);
-ImageCreditToolbar.displayName = "ImageCreditToolbar";
-
-export const VideoCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={VIDEO_CREDIT_OPTIONS} />);
-VideoCreditToolbar.displayName = "VideoCreditToolbar";
+export const SourcePrefixToolbar: React.FC<PrefixToolbarPublicProps> = (props) => <PrefixToolbar {...props} options={SOURCE_PREFIX_OPTIONS} />;
+export const ImageCreditToolbar: React.FC<PrefixToolbarPublicProps> = (props) => <PrefixToolbar {...props} options={IMAGE_CREDIT_OPTIONS} />;
+export const VideoCreditToolbar: React.FC<PrefixToolbarPublicProps> = (props) => <PrefixToolbar {...props} options={VIDEO_CREDIT_OPTIONS} />;
 
 interface AssetPopoverTrayProps {
     triggerLabel: string;
@@ -264,7 +255,7 @@ interface AssetPopoverTrayProps {
 }
 
 /** Shared native `popover="auto"` asset upload, URL link, clear, and metadata tray for Carousel & Video ribbons. */
-export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = React.memo(({
+export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
     triggerLabel, triggerTitle, dialogLabel, triggerActive, iconAccent, hasClear,
     uploadAccept, uploadLabel, uploadTitle, linkLabel, linkPlaceholder, clearLabel,
     wrapperClassName, onUploadFile, onSubmitLink, onClear, renderBody,
@@ -355,5 +346,4 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = React.memo(({
             </div>
         </div>
     );
-});
-AssetPopoverTray.displayName = "AssetPopoverTray";
+};

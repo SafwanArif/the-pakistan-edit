@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
     clamp,
     findSubtitleAtMediaTime,
@@ -89,18 +89,18 @@ export function useVideoPlaybackClock({
         }
     });
 
-    const lockLoopSceneAt = useCallback((t: number) => {
+    const lockLoopSceneAt = (t: number) => {
         const active = sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
         lockedLoopSceneIdRef.current = active?.id ?? null;
-    }, []);
+    };
 
-    const resolveLockedLoopBound = useCallback((t: number) => {
+    const resolveLockedLoopBound = (t: number) => {
         const lockedId = lockedLoopSceneIdRef.current;
         const active = (lockedId ? sceneBoundsRef.current.find((b) => b.id === lockedId) : undefined)
             ?? sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
         if (active && lockedId === null) lockedLoopSceneIdRef.current = active.id;
         return active;
-    }, []);
+    };
 
     useLayoutEffect(() => {
         currentTimeRef.current = currentTime;
@@ -111,7 +111,7 @@ export function useVideoPlaybackClock({
         }
     }, [currentTime, seekNonce, liveClock]);
 
-    const resetPlaybackState = useCallback(() => {
+    const resetPlaybackState = () => {
         isPlayingRef.current = false;
         currentTimeRef.current = 0;
         rVfcAnchorRef.current = null;
@@ -121,12 +121,14 @@ export function useVideoPlaybackClock({
         setIsPlaying(false);
         setCurrentTime(0);
         setSeekNonce((n) => n + 1);
-    }, [liveClock]);
+    };
 
-    const setPlaybackMode = useCallback((next: VideoPlaybackMode | ((prev: VideoPlaybackMode) => VideoPlaybackMode)) => {
+    const setPlaybackMode = (next: VideoPlaybackMode | ((prev: VideoPlaybackMode) => VideoPlaybackMode)) => {
         lockedLoopSceneIdRef.current = null;
         setPlaybackModeState(next);
-    }, []);
+    };
+
+    const onResolveLockedLoopBound = useEffectEvent(resolveLockedLoopBound);
 
     // Synthetic 120Hz clock ONLY when no native <video> is driving playback (no video, Photo scene, or Outro).
     // During native video playback, `useSmoothFramingLoop` is the single 120Hz rAF PLL emitting directly to `liveClock`.
@@ -154,7 +156,7 @@ export function useVideoPlaybackClock({
             let wrapped = false;
 
             if (playbackModeRef.current === "loop-angle") {
-                const active = resolveLockedLoopBound(prev);
+                const active = onResolveLockedLoopBound(prev);
                 if (active && next >= active.end) {
                     resolved = active.start;
                     wrapped = true;
@@ -190,9 +192,9 @@ export function useVideoPlaybackClock({
 
         animId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(animId);
-    }, [isPlaying, videoDraft.videoUrl, isOutroActive, activeSceneIsImage, liveClock, resolveLockedLoopBound, videoDraftRef]);
+    }, [isPlaying, videoDraft.videoUrl, isOutroActive, activeSceneIsImage, liveClock, videoDraftRef]);
 
-    const togglePlay = useCallback(() => {
+    const togglePlay = () => {
         const wasPlaying = isPlayingRef.current;
         if (wasPlaying) {
             const rawPaused = liveClock.getTime();
@@ -205,9 +207,9 @@ export function useVideoPlaybackClock({
         }
         isPlayingRef.current = !wasPlaying;
         setIsPlaying(!wasPlaying);
-    }, [liveClock, lockLoopSceneAt]);
+    };
 
-    const seekTo = useCallback((time: number) => {
+    const seekTo = (time: number) => {
         const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
         rVfcAnchorRef.current = { time: safeTime, perfNow: performance.now() };
         currentTimeRef.current = safeTime;
@@ -216,9 +218,9 @@ export function useVideoPlaybackClock({
         liveClock.emit(safeTime);
         setCurrentTime(safeTime);
         setSeekNonce((n) => n + 1);
-    }, [liveClock, lockLoopSceneAt]);
+    };
 
-    const syncTimeFromVideo = useCallback((mediaTime: number, mediaDuration?: number) => {
+    const syncTimeFromVideo = (mediaTime: number, mediaDuration?: number) => {
         if (!Number.isFinite(mediaTime)) return;
         const safeTime = Math.max(0, mediaTime);
         const curTotal = totalDurationRef.current;
@@ -263,7 +265,7 @@ export function useVideoPlaybackClock({
                 onPersistDuration(mediaDuration);
             }
         }
-    }, [onPersistDuration, resolveLockedLoopBound, seekTo, videoDraftRef]);
+    };
 
     return {
         isPlaying,

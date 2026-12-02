@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 const getServerSnapshot = () => false;
 
@@ -32,7 +32,7 @@ const getOrCreateEntry = (query: string): MediaQueryEntry | null => {
  * `MediaQueryList` registry (at most 1 native `matchMedia` listener per distinct query app-wide).
  */
 export const useMediaQuery = (query: string): boolean => {
-    const subscribe = useCallback((onChange: () => void) => {
+    const subscribe = (onChange: () => void) => {
         const entry = getOrCreateEntry(query);
         if (!entry) return () => {};
         if (entry.listeners.size === 0) {
@@ -46,12 +46,9 @@ export const useMediaQuery = (query: string): boolean => {
                 mediaQueryStore.delete(query);
             }
         };
-    }, [query]);
+    };
 
-    const getSnapshot = useCallback(
-        () => mediaQueryStore.get(query)?.mql.matches ?? (typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(query).matches : false),
-        [query]
-    );
+    const getSnapshot = () => mediaQueryStore.get(query)?.mql.matches ?? (typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(query).matches : false);
 
     return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 };

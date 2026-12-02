@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef, type CSSProperties } from "react";
+import { useState, useEffect, useRef, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import { get, set } from "idb-keyval";
 import type { PostMode } from "@/types/news";
@@ -32,12 +32,12 @@ export default function AdminDashboard() {
         return () => { cancelled = true; };
     }, []);
 
-    const handleSetPostMode = useCallback((mode: PostMode) => {
+    const handleSetPostMode = (mode: PostMode) => {
         if (postModeRef.current === mode) return;
         postModeRef.current = mode;
         setPostMode(mode);
         void set(STORAGE_KEYS.POST_MODE, mode).catch(() => {});
-    }, []);
+    };
 
     if (!postMode) return null;
 

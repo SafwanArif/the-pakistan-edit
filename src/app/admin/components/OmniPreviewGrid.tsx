@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useDeferredValue } from "react";
+import React, { useDeferredValue } from "react";
 import { Draft } from "@/types/news";
 import { NewsCard } from "@/components/templates/NewsCard/index";
 import { OMNI_CONFIG, Platform } from "@/config/omnichannel";
@@ -24,7 +24,7 @@ interface PreviewItemProps {
     currentStep: number;
 }
 
-const PreviewItem = React.memo<PreviewItemProps>(({ p, displayDraft, currentStep }) => {
+const PreviewItem: React.FC<PreviewItemProps> = ({ p, displayDraft, currentStep }) => {
     const { ref, scale } = useContainerScale(p.w);
 
     return (
@@ -43,28 +43,24 @@ const PreviewItem = React.memo<PreviewItemProps>(({ p, displayDraft, currentStep
             </div>
         </div>
     );
-});
-PreviewItem.displayName = "PreviewItem";
+};
 
 /**
  * 2027 Institutional Standard: OmniPreviewGrid
  * Optimized for high-speed narrative ingestion with sub-pixel precision scaling.
  */
-export const OmniPreviewGrid: React.FC<{ draft: Draft; currentStep: number }> = React.memo(({ draft, currentStep }) => {
+export const OmniPreviewGrid: React.FC<{ draft: Draft; currentStep: number }> = ({ draft, currentStep }) => {
     const deferredDraft = useDeferredValue(draft);
 
-    const displayDraft = useMemo(() => {
-        if (deferredDraft.headline && deferredDraft.category && deferredDraft.summary && deferredDraft.image) {
-            return deferredDraft;
-        }
-        return {
+    const displayDraft = deferredDraft.headline && deferredDraft.category && deferredDraft.summary && deferredDraft.image
+        ? deferredDraft
+        : {
             ...deferredDraft,
             headline: deferredDraft.headline || DEFAULT_HEADLINE,
             category: deferredDraft.category || DEFAULT_CATEGORY,
             summary: deferredDraft.summary || DEFAULT_SUMMARY,
             image: deferredDraft.image || DEFAULT_IMAGE,
         };
-    }, [deferredDraft]);
 
     return (
         <div className="tpe-flex-col tpe-omni-shell">
@@ -75,5 +71,4 @@ export const OmniPreviewGrid: React.FC<{ draft: Draft; currentStep: number }> = 
             </div>
         </div>
     );
-});
-OmniPreviewGrid.displayName = "OmniPreviewGrid";
+};

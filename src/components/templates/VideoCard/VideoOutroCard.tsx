@@ -14,7 +14,7 @@ interface VideoOutroCardProps {
 }
 
 /** Branded 5-second outro end-card rendered at the end of a video timeline. */
-export const VideoOutroCard: React.FC<VideoOutroCardProps> = React.memo(({ outroCta, is916, enableMotion = true, motionConfig, exportMask }) => (
+export const VideoOutroCard: React.FC<VideoOutroCardProps> = ({ outroCta, is916, enableMotion = true, motionConfig, exportMask }) => (
     <div className={`tpe-full-absolute tpe-flex-col tpe-video-outro${enableMotion ? ' tpe-kinetic-in' : ''}`} data-size={is916 ? '916' : 'std'}>
         <div translate="no" className="tpe-video-outro-logo">
             <TPEVectorLogo scale={2.5} showWordmark={true} animateWordmark={enableMotion} motionConfig={motionConfig} exportMask={exportMask} />
@@ -25,6 +25,4 @@ export const VideoOutroCard: React.FC<VideoOutroCardProps> = React.memo(({ outro
         </div>
         <div translate="no" className="tpe-video-outro-handle">@THEPAKISTANEDIT</div>
     </div>
-));
-
-VideoOutroCard.displayName = "VideoOutroCard";
+);

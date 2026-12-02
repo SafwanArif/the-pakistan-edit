@@ -29,7 +29,7 @@ interface VideoDraftFormProps {
 }
 
 /** Command ribbon interface for Video Post metadata, active scene copy, media upload, and exports. */
-export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
+export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false,
 }) => {
     const exportMenuId = useId();
@@ -262,5 +262,4 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
             </div>
         </div>
     );
-});
-VideoDraftForm.displayName = "VideoDraftForm";
+};

@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useEffectEvent, useMemo } from "react";
+import React, { useEffect, useEffectEvent } from "react";
 import { Draft, clamp } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
-import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { FocalSlider } from "./FocalSlider";
 import { useNativePopover } from "./EditorialTools";
 
@@ -28,74 +27,66 @@ interface FocalToolkitProps {
 /**
  * Floating HUD for per-slide focal pan/zoom, snap mode, slide steps, and undo/redo.
  */
-export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
+export const FocalToolkit: React.FC<FocalToolkitProps> = ({
     activeDraft, updateDraft, currentStep, setStep, undo, redo, canUndo, canRedo,
 }) => {
     const hudPop = useNativePopover();
     const { hide: hideHud } = hudPop;
     const onAutoHideHud = useEffectEvent(hideHud);
-    const asset = useMemo(() => getEffectiveSlideAsset(currentStep, activeDraft), [currentStep, activeDraft]);
+    const asset = getEffectiveSlideAsset(currentStep, activeDraft);
     const hasImage = Boolean(asset.image);
     useEffect(() => {
         if (!hasImage) onAutoHideHud();
     }, [hasImage]);
 
-    const stateRef = useLatestRef({ activeDraft, currentStep, updateDraft, setStep, snapMode: asset.snapMode });
-
-    const handleSliderChange = useCallback((field: string, value: number, min: number, max: number) => {
-        const s = stateRef.current;
+    const handleSliderChange = (field: string, value: number, min: number, max: number) => {
         const val = clamp(value, min, max);
-        s.updateDraft(DraftResolver.set(`slide-${s.currentStep}-${field}`, val, s.activeDraft));
-    }, [stateRef]);
+        updateDraft(DraftResolver.set(`slide-${currentStep}-${field}`, val, activeDraft));
+    };
 
-    const handleAddAngle = useCallback((e: React.MouseEvent) => {
+    const handleAddAngle = (e: React.MouseEvent) => {
         e.preventDefault();
-        const s = stateRef.current;
-        const newSlides = [...(s.activeDraft.extraSlides || [])];
+        const newSlides = [...(activeDraft.extraSlides || [])];
         newSlides.push({ heading: '', content: '', sourceName: '', sourcePrefix: 'SOURCE:' });
-        const nextDraft = { ...s.activeDraft, extraSlides: newSlides };
+        const nextDraft = { ...activeDraft, extraSlides: newSlides };
         const nextStep = 2 + newSlides.length;
-        stateRef.current = { ...s, activeDraft: nextDraft, currentStep: nextStep };
-        s.updateDraft(nextDraft);
-        void Promise.resolve(s.setStep(nextStep)).catch((err) => console.error("FOCAL_STEP_ERROR:", err));
-    }, [stateRef]);
+        updateDraft(nextDraft);
+        void Promise.resolve(setStep(nextStep)).catch((err) => console.error("FOCAL_STEP_ERROR:", err));
+    };
 
-    const handleRemoveAngle = useCallback((e: React.MouseEvent) => {
+    const handleRemoveAngle = (e: React.MouseEvent) => {
         e.preventDefault();
-        const s = stateRef.current;
-        const index = s.currentStep - 3;
-        if (s.currentStep <= 3 || index < 0 || !s.activeDraft.extraSlides) return;
-        const slides = [...s.activeDraft.extraSlides];
+        const index = currentStep - 3;
+        if (currentStep <= 3 || index < 0 || !activeDraft.extraSlides) return;
+        const slides = [...activeDraft.extraSlides];
         slides.splice(index, 1);
-        let nextSlideAssets = s.activeDraft.slideAssets;
-        if (s.activeDraft.slideAssets) {
+        let nextSlideAssets = activeDraft.slideAssets;
+        if (activeDraft.slideAssets) {
             const rebuilt: NonNullable<Draft["slideAssets"]> = {};
-            for (const [key, val] of Object.entries(s.activeDraft.slideAssets)) {
+            for (const [key, val] of Object.entries(activeDraft.slideAssets)) {
                 const num = Number(key);
-                if (num === s.currentStep) continue;
-                rebuilt[num > s.currentStep ? num - 1 : num] = val;
+                if (num === currentStep) continue;
+                rebuilt[num > currentStep ? num - 1 : num] = val;
             }
             nextSlideAssets = rebuilt;
         }
-        const nextDraft = { ...s.activeDraft, extraSlides: slides, slideAssets: nextSlideAssets };
-        const nextStep = s.currentStep - 1;
-        stateRef.current = { ...s, activeDraft: nextDraft, currentStep: nextStep };
-        s.updateDraft(nextDraft);
-        void Promise.resolve(s.setStep(nextStep)).catch((err) => console.error("FOCAL_STEP_ERROR:", err));
-    }, [stateRef]);
+        const nextDraft = { ...activeDraft, extraSlides: slides, slideAssets: nextSlideAssets };
+        const nextStep = currentStep - 1;
+        updateDraft(nextDraft);
+        void Promise.resolve(setStep(nextStep)).catch((err) => console.error("FOCAL_STEP_ERROR:", err));
+    };
 
-    const handleCycleSnap = useCallback(() => {
-        const s = stateRef.current;
-        const currentMode = s.snapMode || 'height';
+    const handleCycleSnap = () => {
+        const currentMode = asset.snapMode || 'height';
         const next = SNAP_MODES[(SNAP_MODES.indexOf(currentMode) + 1) % SNAP_MODES.length]!;
-        s.updateDraft(DraftResolver.patchSlide(s.currentStep, {
+        updateDraft(DraftResolver.patchSlide(currentStep, {
             snapMode: next,
             imageZoom: 100,
             imagePosX: 50,
             imagePosY: 50,
             imagePosY_Square: 50,
-        }, s.activeDraft));
-    }, [stateRef]);
+        }, activeDraft));
+    };
 
     if (currentStep < 1) return null;
 
@@ -199,5 +190,4 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
             </div>
         </div>
     );
-});
-FocalToolkit.displayName = "FocalToolkit";
+};

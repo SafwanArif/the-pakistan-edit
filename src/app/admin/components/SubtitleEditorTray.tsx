@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
+import React, { useEffect, useReducer, useRef } from "react";
 import { SubtitleSegment, SubtitleFontId, SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, VideoDraft, clamp, downloadSrtFile, resolveSubtitleFontSize, getMediaSubtitleTimelineTime, joinConsecutiveCues, splitCueToDualSpeaker, createAdjacentSubtitle, mergeDualSpeakerCues, scanSubtitleFillers, round2, type FillerSuggestion } from "@/types/news";
 import { SearchIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
@@ -249,7 +249,7 @@ interface SubtitleEditorTrayProps {
 }
 
 /** Inline speech-to-text subtitle generator and live per-line editor. */
-export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(({
+export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     draft, onChange, seekTo, transcribe,
 }) => {
     const nextSessionKey = `${draft.videoUrl}::${transcribe.generation}`;
@@ -270,15 +270,12 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
     const searchInputRef = useRef<HTMLInputElement | null>(null);
     const subtitles = draft.subtitles ?? EMPTY_SUBTITLES;
     useEffect(() => () => { if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current); }, []);
-    const alteredRowIds = useMemo(() => new Set(Object.keys(rowSplitHistory)), [rowSplitHistory]);
+    const alteredRowIds = new Set(Object.keys(rowSplitHistory));
     const showSubtitles = draft.showSubtitles !== false;
     const speakerColorOn = draft.subtitleSpeakerColor !== false;
 
-    const allFillerSuggestions = useMemo(() => scanSubtitleFillers(subtitles), [subtitles]);
-    const pendingSuggestions = useMemo(
-        () => allFillerSuggestions.filter((s) => !skippedIds.includes(s.segmentId)),
-        [allFillerSuggestions, skippedIds]
-    );
+    const allFillerSuggestions = scanSubtitleFillers(subtitles);
+    const pendingSuggestions = allFillerSuggestions.filter((s) => !skippedIds.includes(s.segmentId));
     const effectiveSubPanel: SubtitleSubPanel = activeSubPanel === 'cleanup' && pendingSuggestions.length === 0 ? null : activeSubPanel;
     const isReviewingFillers = effectiveSubPanel === 'cleanup';
     const clampedReviewIdx = pendingSuggestions.length > 0 ? Math.min(reviewIdx, pendingSuggestions.length - 1) : 0;
@@ -287,36 +284,27 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         : undefined;
 
     const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase();
-    const searchMatches = useMemo(() => {
-        if (!normalizedSearchQuery) return [];
-        return subtitles.filter((seg) => seg.text.toLocaleLowerCase().includes(normalizedSearchQuery));
-    }, [subtitles, normalizedSearchQuery]);
-    const searchMatchIds = useMemo(() => new Set(searchMatches.map((m) => m.id)), [searchMatches]);
+    const searchMatches = normalizedSearchQuery
+        ? subtitles.filter((seg) => seg.text.toLocaleLowerCase().includes(normalizedSearchQuery))
+        : [];
+    const searchMatchIds = new Set(searchMatches.map((m) => m.id));
     const clampedSearchIdx = searchMatches.length > 0 ? Math.min(searchMatchIdx, searchMatches.length - 1) : 0;
     const activeSearchMatch = searchOpen && effectiveSubPanel === 'lines' && searchMatches.length > 0
         ? searchMatches[clampedSearchIdx]
         : undefined;
 
-    const latestRef = useRef({ draft, onChange, seekTo, state, clampedReviewIdx, pendingSuggestions });
-    useLayoutEffect(() => {
-        latestRef.current = { draft, onChange, seekTo, state, clampedReviewIdx, pendingSuggestions };
-    });
+    const seekToMediaTime = (mediaStart: number) => {
+        seekTo(getMediaSubtitleTimelineTime(draft, mediaStart));
+    };
 
-    const seekToMediaTime = useCallback((mediaStart: number) => {
-        const { draft: latestDraft, seekTo: seek } = latestRef.current;
-        seek(getMediaSubtitleTimelineTime(latestDraft, mediaStart));
-    }, []);
+    const handleUpdateSubtitleText = (id: string, text: string) => {
+        const allSubs = draft.subtitles || [];
+        onChange({ ...draft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, text } : s)) });
+    };
 
-    const handleUpdateSubtitleText = useCallback((id: string, text: string) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
-        commit({ ...latestDraft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, text } : s)) });
-    }, []);
-
-    const handleUpdateTiming = useCallback((id: string, field: 'start' | 'end', nextSec: number) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
-        const maxDur = latestDraft.videoDuration && latestDraft.videoDuration > 0 ? latestDraft.videoDuration : undefined;
+    const handleUpdateTiming = (id: string, field: 'start' | 'end', nextSec: number) => {
+        const allSubs = draft.subtitles || [];
+        const maxDur = draft.videoDuration && draft.videoDuration > 0 ? draft.videoDuration : undefined;
         let changed = false;
         const updated = allSubs.map((s) => {
             if (s.id !== id) return s;
@@ -336,100 +324,92 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
             return { ...s, end };
         });
         if (!changed) return;
-        commit({ ...latestDraft, subtitles: updated.toSorted((a, b) => a.start - b.start) });
-    }, []);
+        onChange({ ...draft, subtitles: updated.toSorted((a, b) => a.start - b.start) });
+    };
 
-    const handleInsertAdjacent = useCallback((id: string, position: 'above' | 'below') => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
+    const handleInsertAdjacent = (id: string, position: 'above' | 'below') => {
+        const allSubs = draft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
-        const inserted = createAdjacentSubtitle(allSubs, idx, position, latestDraft.videoDuration);
+        const inserted = createAdjacentSubtitle(allSubs, idx, position, draft.videoDuration);
         const insertAt = position === 'above' ? idx : idx + 1;
         dispatch({ type: "SET_FOCUS_ROW", rowId: inserted.id });
         const nextSubs = [...allSubs.slice(0, insertAt), inserted, ...allSubs.slice(insertAt)]
             .toSorted((a, b) => a.start - b.start);
-        commit({ ...latestDraft, subtitles: nextSubs });
-    }, []);
+        onChange({ ...draft, subtitles: nextSubs });
+    };
 
-    const handleSplitDual = useCallback((id: string) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
+    const handleSplitDual = (id: string) => {
+        const allSubs = draft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
         const original = allSubs[idx]!;
         dispatch({ type: "RECORD_ROW_HISTORY", id, entries: [original], focusRowId: id });
         const split = splitCueToDualSpeaker(original);
-        commit({ ...latestDraft, subtitles: [...allSubs.slice(0, idx), split, ...allSubs.slice(idx + 1)] });
-    }, []);
+        onChange({ ...draft, subtitles: [...allSubs.slice(0, idx), split, ...allSubs.slice(idx + 1)] });
+    };
 
-    const handleDidFocusRow = useCallback(() => dispatch({ type: "SET_FOCUS_ROW", rowId: null }), []);
+    const handleDidFocusRow = () => dispatch({ type: "SET_FOCUS_ROW", rowId: null });
 
-    const handleRemoveSubtitle = useCallback((id: string) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
+    const handleRemoveSubtitle = (id: string) => {
+        const allSubs = draft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
         dispatch({ type: "SET_DELETED_NOTICE", notice: { index: idx, segment: allSubs[idx]! } });
-        commit({ ...latestDraft, subtitles: allSubs.filter((s) => s.id !== id) });
-    }, []);
+        onChange({ ...draft, subtitles: allSubs.filter((s) => s.id !== id) });
+    };
 
-    const handleUndoDelete = useCallback(() => {
-        const { draft: latestDraft, onChange: commit, state: cur } = latestRef.current;
-        const notice = cur.deletedNotice;
+    const handleUndoDelete = () => {
+        const notice = state.deletedNotice;
         if (!notice) return;
-        const allSubs = latestDraft.subtitles || [];
+        const allSubs = draft.subtitles || [];
         dispatch({ type: "SET_DELETED_NOTICE", notice: null });
         if (allSubs.some((s) => s.id === notice.segment.id)) return;
         const at = clamp(notice.index, 0, allSubs.length);
         const nextSubs = [...allSubs.slice(0, at), notice.segment, ...allSubs.slice(at)]
             .toSorted((a, b) => a.start - b.start);
-        commit({ ...latestDraft, subtitles: nextSubs });
-    }, []);
+        onChange({ ...draft, subtitles: nextSubs });
+    };
 
-    const handleDismissDelete = useCallback(() => dispatch({ type: "SET_DELETED_NOTICE", notice: null }), []);
+    const handleDismissDelete = () => dispatch({ type: "SET_DELETED_NOTICE", notice: null });
 
-    const handleToggleSpeaker = useCallback((id: string) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
-        commit({ ...latestDraft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, speaker: s.speaker === 2 ? 1 : 2 } : s)) });
-    }, []);
+    const handleToggleSpeaker = (id: string) => {
+        const allSubs = draft.subtitles || [];
+        onChange({ ...draft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, speaker: s.speaker === 2 ? 1 : 2 } : s)) });
+    };
 
-    const combineWithNext = useCallback((id: string, combine: (a: SubtitleSegment, b: SubtitleSegment) => SubtitleSegment) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
+    const combineWithNext = (id: string, combine: (a: SubtitleSegment, b: SubtitleSegment) => SubtitleSegment) => {
+        const allSubs = draft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0 || idx + 1 >= allSubs.length) return;
         const first = allSubs[idx]!;
         const second = allSubs[idx + 1]!;
         dispatch({ type: "RECORD_ROW_HISTORY", id, entries: [first, second] });
-        commit({ ...latestDraft, subtitles: [...allSubs.slice(0, idx), combine(first, second), ...allSubs.slice(idx + 2)] });
-    }, []);
+        onChange({ ...draft, subtitles: [...allSubs.slice(0, idx), combine(first, second), ...allSubs.slice(idx + 2)] });
+    };
 
-    const handleJoinNext = useCallback((id: string) => combineWithNext(id, joinConsecutiveCues), [combineWithNext]);
-    const handleMergeDual = useCallback((id: string) => combineWithNext(id, mergeDualSpeakerCues), [combineWithNext]);
+    const handleJoinNext = (id: string) => combineWithNext(id, joinConsecutiveCues);
+    const handleMergeDual = (id: string) => combineWithNext(id, mergeDualSpeakerCues);
 
-    const handleUndoRow = useCallback((id: string) => {
-        const { draft: latestDraft, onChange: commit, state: cur } = latestRef.current;
-        const stack = cur.rowSplitHistory[id];
+    const handleUndoRow = (id: string) => {
+        const stack = state.rowSplitHistory[id];
         if (!stack?.length) return;
-        const allSubs = latestDraft.subtitles || [];
+        const allSubs = draft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
         const restored = stack[stack.length - 1]!;
         dispatch({ type: "POP_ROW_HISTORY", id });
         const nextSubs = [...allSubs.slice(0, idx), ...restored, ...allSubs.slice(idx + 1)]
             .toSorted((a, b) => a.start - b.start);
-        commit({ ...latestDraft, subtitles: nextSubs });
-    }, []);
+        onChange({ ...draft, subtitles: nextSubs });
+    };
 
-    const handleUndo = useCallback(() => {
-        const { draft: latestDraft, onChange: commit, state: cur } = latestRef.current;
-        const entry = cur.undoStack.at(-1);
+    const handleUndo = () => {
+        const entry = state.undoStack.at(-1);
         if (!entry) return;
         dispatch({ type: "UNDO_CLEANUP" });
-        commit({ ...latestDraft, subtitles: entry.subtitles });
-    }, []);
+        onChange({ ...draft, subtitles: entry.subtitles });
+    };
 
     const openFillerReview = () => {
         if (!allFillerSuggestions.length) return;
@@ -437,7 +417,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         seekToMediaTime(allFillerSuggestions[0]!.start);
     };
 
-    const advanceReview = useCallback((nextList: FillerSuggestion[], nextIndex: number) => {
+    const advanceReview = (nextList: FillerSuggestion[], nextIndex: number) => {
         if (!nextList.length) {
             dispatch({ type: "ADVANCE_REVIEW", nextReviewIdx: 0, hasRemaining: false });
             return;
@@ -445,80 +425,69 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         const clamped = ((nextIndex % nextList.length) + nextList.length) % nextList.length;
         dispatch({ type: "ADVANCE_REVIEW", nextReviewIdx: clamped, hasRemaining: true });
         seekToMediaTime(nextList[clamped]!.start);
-    }, [seekToMediaTime]);
+    };
 
-    const commitCleanupStep = useCallback((segmentId: string, nextSubs: SubtitleSegment[] | null, skipId?: boolean) => {
-        const { draft: latestDraft, onChange: commit, pendingSuggestions: pending, clampedReviewIdx: curIdx } = latestRef.current;
-        const remaining = pending.filter((item) => item.segmentId !== segmentId);
-        const rawIdx = Math.min(curIdx, Math.max(0, remaining.length - 1));
+    const commitCleanupStep = (segmentId: string, nextSubs: SubtitleSegment[] | null, skipId?: boolean) => {
+        const remaining = pendingSuggestions.filter((item) => item.segmentId !== segmentId);
+        const rawIdx = Math.min(clampedReviewIdx, Math.max(0, remaining.length - 1));
         const hasRemaining = remaining.length > 0;
         const nextReviewIdx = hasRemaining ? ((rawIdx % remaining.length) + remaining.length) % remaining.length : 0;
         dispatch({
             type: "COMMIT_CLEANUP_STEP",
             segmentId,
-            prevSubs: latestDraft.subtitles || [],
+            prevSubs: draft.subtitles || [],
             nextSubs,
-            curIdx,
+            curIdx: clampedReviewIdx,
             skipId,
             nextReviewIdx,
             hasRemaining,
         });
-        if (nextSubs) commit({ ...latestDraft, subtitles: nextSubs });
+        if (nextSubs) onChange({ ...draft, subtitles: nextSubs });
         if (hasRemaining) seekToMediaTime(remaining[nextReviewIdx]!.start);
-    }, [seekToMediaTime]);
+    };
 
-    const handlePrevReview = useCallback(() => {
-        advanceReview(latestRef.current.pendingSuggestions, latestRef.current.clampedReviewIdx - 1);
-    }, [advanceReview]);
+    const handlePrevReview = () => advanceReview(pendingSuggestions, clampedReviewIdx - 1);
+    const handleNextReview = () => advanceReview(pendingSuggestions, clampedReviewIdx + 1);
+    const handleDoneReview = () => dispatch({ type: "DONE_REVIEW" });
+    const handleChangeCleanupEdit = (edit: { segmentId: string; text: string } | null) =>
+        dispatch({ type: "SET_CLEANUP_EDIT", edit });
 
-    const handleNextReview = useCallback(() => {
-        advanceReview(latestRef.current.pendingSuggestions, latestRef.current.clampedReviewIdx + 1);
-    }, [advanceReview]);
-
-    const handleDoneReview = useCallback(() => dispatch({ type: "DONE_REVIEW" }), []);
-    const handleChangeCleanupEdit = useCallback(
-        (edit: { segmentId: string; text: string } | null) => dispatch({ type: "SET_CLEANUP_EDIT", edit }),
-        []
-    );
-
-    const handleAcceptSuggestion = useCallback((s: FillerSuggestion) => {
-        const allSubs = latestRef.current.draft.subtitles || [];
+    const handleAcceptSuggestion = (s: FillerSuggestion) => {
+        const allSubs = draft.subtitles || [];
         const nextSubs = s.afterText
             ? allSubs.map((seg) => (seg.id === s.segmentId ? { ...seg, text: s.afterText } : seg))
             : allSubs.filter((seg) => seg.id !== s.segmentId);
         commitCleanupStep(s.segmentId, nextSubs);
-    }, [commitCleanupStep]);
+    };
 
-    const handleKeepSuggestion = useCallback((s: FillerSuggestion) => {
+    const handleKeepSuggestion = (s: FillerSuggestion) => {
         commitCleanupStep(s.segmentId, null, true);
-    }, [commitCleanupStep]);
+    };
 
-    const handleSaveCleanupEdit = useCallback((s: FillerSuggestion) => {
-        const edit = latestRef.current.state.cleanupEdit;
+    const handleSaveCleanupEdit = (s: FillerSuggestion) => {
+        const edit = state.cleanupEdit;
         if (!edit || edit.segmentId !== s.segmentId) return;
         const trimmed = edit.text.trim();
-        const allSubs = latestRef.current.draft.subtitles || [];
+        const allSubs = draft.subtitles || [];
         const nextSubs = trimmed
             ? allSubs.map((seg) => (seg.id === s.segmentId ? { ...seg, text: trimmed } : seg))
             : allSubs.filter((seg) => seg.id !== s.segmentId);
         commitCleanupStep(s.segmentId, nextSubs, true);
-    }, [commitCleanupStep]);
+    };
 
-    const handleRemoveAllFillers = useCallback(() => {
-        const { draft: latestDraft, onChange: commit, pendingSuggestions: pending, clampedReviewIdx: curIdx } = latestRef.current;
-        const allSubs = latestDraft.subtitles || [];
-        const byId = new Map(pending.map((s) => [s.segmentId, s.afterText]));
+    const handleRemoveAllFillers = () => {
+        const allSubs = draft.subtitles || [];
+        const byId = new Map(pendingSuggestions.map((s) => [s.segmentId, s.afterText]));
         const nextSubs = allSubs
             .map((seg) => (byId.has(seg.id) ? { ...seg, text: byId.get(seg.id)! } : seg))
             .filter((seg) => seg.text.trim().length > 0);
-        dispatch({ type: "REMOVE_ALL_FILLERS", prevSubs: allSubs, nextSubs, curIdx });
-        commit({ ...latestDraft, subtitles: nextSubs });
-    }, []);
+        dispatch({ type: "REMOVE_ALL_FILLERS", prevSubs: allSubs, nextSubs, curIdx: clampedReviewIdx });
+        onChange({ ...draft, subtitles: nextSubs });
+    };
 
-    const handleFontSizeChange = useCallback((v: number) => {
-        const { draft: latestDraft, onChange: commit } = latestRef.current;
-        if (v !== resolveSubtitleFontSize(latestDraft)) commit({ ...latestDraft, subtitleFontSize: v });
-    }, []);
+    const handleFontSizeChange = (v: number) => {
+        if (v !== resolveSubtitleFontSize(draft)) onChange({ ...draft, subtitleFontSize: v });
+    };
 
     const closeSearch = () => dispatch({ type: "CLOSE_SEARCH" });
 
@@ -847,6 +816,4 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
             )}
         </div>
     );
-});
-
-SubtitleEditorTray.displayName = "SubtitleEditorTray";
+};

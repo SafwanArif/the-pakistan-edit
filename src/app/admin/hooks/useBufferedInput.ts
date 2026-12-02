@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
 
 interface UseBufferedInputOptions {
     /** Called on blur / Enter with the uncommitted text when edit was not cancelled. */
@@ -36,17 +36,17 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         if (selectRafRef.current !== null) cancelAnimationFrame(selectRafRef.current);
     }, []);
 
-    const startEdit = useCallback((initialValue: string) => {
+    const startEdit = (initialValue: string) => {
         cancelRef.current = false;
         draftTextRef.current = initialValue;
         setDraftText(initialValue);
-    }, []);
+    };
 
-    const clearEdit = useCallback(() => {
+    const clearEdit = () => {
         cancelRef.current = false;
         draftTextRef.current = null;
         setDraftText(null);
-    }, []);
+    };
 
     const handleFocus = (e: FocusEvent<HTMLInputElement>, initialValue?: string) => {
         cancelRef.current = false;

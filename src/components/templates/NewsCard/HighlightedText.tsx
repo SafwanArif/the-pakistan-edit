@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React from "react";
 import Image from "next/image";
 import { SOCIAL_LOGO_PATHS } from "@/config/editorial";
 
@@ -120,9 +120,6 @@ const renderTokens = (text: string, depth = 0): React.ReactNode => {
 };
 
 /** Renders inline-formatted editorial text, flag icons, and social badges. */
-export const HighlightedText = React.memo<{ text?: string }>(({ text }) => {
-    const parsedNodes = useMemo(() => (text ? renderTokens(text, 0) : null), [text]);
-    return <>{parsedNodes}</>;
-});
-
-HighlightedText.displayName = "HighlightedText";
+export const HighlightedText: React.FC<{ text?: string }> = ({ text }) => (
+    <>{text ? renderTokens(text, 0) : null}</>
+);

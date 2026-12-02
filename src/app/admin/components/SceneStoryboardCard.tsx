@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback } from "react";
+import React from "react";
 import {
     clamp,
     formatTimecode,
@@ -22,7 +22,7 @@ import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { useNativePopover } from "./EditorialTools";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 
-const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = React.memo(({ value, sceneId, onCommit }) => {
+const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = ({ value, sceneId, onCommit }) => {
     const buffered = useBufferedInput({
         resetKey: `${sceneId}:${value}`,
         onCommit: (raw) => {
@@ -42,10 +42,9 @@ const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (
             className="tpe-scene-broll-input"
         />
     );
-});
-SceneMediaUrlInput.displayName = "SceneMediaUrlInput";
+};
 
-const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (next: number) => void }> = React.memo(({ value, maxDur, onCommit }) => {
+const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (next: number) => void }> = ({ value, maxDur, onCommit }) => {
     const buffered = useBufferedInput({
         onCommit: (raw) => {
             const parsed = parseFloat(raw.trim());
@@ -65,8 +64,7 @@ const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (n
             title={`Directly enter seconds for this angle (2–${maxDur}s)`}
         />
     );
-});
-SceneDurationInput.displayName = "SceneDurationInput";
+};
 
 interface SceneStoryboardCardProps {
     idx: number;
@@ -176,18 +174,9 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     onSeekSceneSubtitle,
 }) => {
     const checklistPop = useNativePopover();
-    const handleCommitDuration = useCallback(
-        (nextDur: number) => onUpdateScene(idx, { duration: nextDur }),
-        [idx, onUpdateScene]
-    );
-    const handleChecklistUpdate = useCallback(
-        (patch: Partial<TimelineScene>) => onUpdateScene(idx, patch),
-        [idx, onUpdateScene]
-    );
-    const handleSeekSub = useCallback(
-        (ms: number) => onSeekSceneSubtitle(idx, ms),
-        [idx, onSeekSceneSubtitle]
-    );
+    const handleCommitDuration = (nextDur: number) => onUpdateScene(idx, { duration: nextDur });
+    const handleChecklistUpdate = (patch: Partial<TimelineScene>) => onUpdateScene(idx, patch);
+    const handleSeekSub = (ms: number) => onSeekSceneSubtitle(idx, ms);
 
     const cardCcOn = shouldShowSceneSubtitles(scene, globalShowSubtitles);
     const isVideoMode = (scene.mediaType || 'video') === 'video';

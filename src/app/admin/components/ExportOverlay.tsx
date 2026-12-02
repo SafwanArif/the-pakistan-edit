@@ -12,7 +12,7 @@ interface ExportOverlayProps {
 }
 
 /** Full-viewport native top-layer `<dialog>` displaying live export progress bar, cancel, and dismissible error feedback. */
-export const ExportOverlay: React.FC<ExportOverlayProps> = React.memo(({ status, percent, detail, onClose, onCancel }) => {
+export const ExportOverlay: React.FC<ExportOverlayProps> = ({ status, percent, detail, onClose, onCancel }) => {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const isError = /\b(error|failed|fault|timeout)\b/i.test(status);
     const isComplete = !isError && /\b(complete|success|exported)\b/i.test(status);
@@ -85,5 +85,4 @@ export const ExportOverlay: React.FC<ExportOverlayProps> = React.memo(({ status,
             </div>
         </dialog>
     );
-});
-ExportOverlay.displayName = "ExportOverlay";
+};

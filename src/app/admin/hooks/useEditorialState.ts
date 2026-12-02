@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useEffectEvent, useLayoutEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import { Draft, createDefaultDraft } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { get, set } from "idb-keyval";
@@ -92,11 +92,11 @@ export const useEditorialState = () => {
         currentStepRef.current = currentStep;
     });
 
-    const trackBlobsFrom = useCallback((draft: Draft) => {
+    const trackBlobsFrom = (draft: Draft) => {
         for (const url of collectCarouselBlobs([draft])) trackedBlobsRef.current.add(url);
-    }, []);
+    };
 
-    const pruneUnreferencedBlobs = useCallback((liveDrafts: Draft[]) => {
+    const pruneUnreferencedBlobs = (liveDrafts: Draft[]) => {
         const live = collectCarouselBlobs(liveDrafts);
         for (const url of trackedBlobsRef.current) {
             if (!live.has(url)) {
@@ -104,23 +104,23 @@ export const useEditorialState = () => {
                 trackedBlobsRef.current.delete(url);
             }
         }
-    }, []);
+    };
 
-    const syncState = useCallback((draft: Draft, history: { stack: Draft[]; index: number }) => {
+    const syncState = (draft: Draft, history: { stack: Draft[]; index: number }) => {
         activeDraftRef.current = draft;
         historyRef.current = history;
         setActiveDraft(draft);
         setHistoryState(history);
         setHasPendingEdit(false);
-    }, []);
+    };
 
-    const commitToHistory = useCallback((draftToCommit: Draft) => {
+    const commitToHistory = (draftToCommit: Draft) => {
         setHasPendingEdit(false);
         const next = pushHistoryEntry(historyRef.current, draftToCommit);
         historyRef.current = next;
         setHistoryState(next);
         pruneUnreferencedBlobs([...next.stack, activeDraftRef.current]);
-    }, [pruneUnreferencedBlobs]);
+    };
 
     const applyHydratedState = useEffectEvent((draft: Draft, step: number) => {
         if (!hasUserMutatedRef.current) {
@@ -162,7 +162,7 @@ export const useEditorialState = () => {
         trackedBlobsRef.current.clear();
     }, []);
 
-    const updateDraft = useCallback((newDraft: Draft) => {
+    const updateDraft = (newDraft: Draft) => {
         hasUserMutatedRef.current = true;
         trackBlobsFrom(newDraft);
         activeDraftRef.current = newDraft;
@@ -175,9 +175,9 @@ export const useEditorialState = () => {
             historyTimeout.current = null;
             commitToHistory(newDraft);
         }, 1000);
-    }, [commitToHistory, scheduleDraftSave, trackBlobsFrom]);
+    };
 
-    const stepHistory = useCallback(async (delta: -1 | 1) => {
+    const stepHistory = async (delta: -1 | 1) => {
         let cur = historyRef.current;
         if (historyTimeout.current) {
             if (delta === 1) return;
@@ -198,12 +198,12 @@ export const useEditorialState = () => {
         syncState(targetDraft, { stack: cur.stack, index: nextIndex });
         pruneUnreferencedBlobs([...cur.stack, targetDraft]);
         await saveDraftNow(targetDraft);
-    }, [pruneUnreferencedBlobs, saveDraftNow, syncState]);
+    };
 
-    const undo = useCallback(() => stepHistory(-1), [stepHistory]);
-    const redo = useCallback(() => stepHistory(1), [stepHistory]);
+    const undo = () => stepHistory(-1);
+    const redo = () => stepHistory(1);
 
-    const updateStep = useCallback(async (step: number) => {
+    const updateStep = async (step: number) => {
         const safeStep = Number.isFinite(step) ? Math.max(1, Math.trunc(step)) : 1;
         hasStepMutatedRef.current = true;
         if (safeStep === currentStepRef.current) return;
@@ -211,9 +211,9 @@ export const useEditorialState = () => {
         setCurrentStep(safeStep);
         try { await set(STORAGE_KEYS.CURRENT_STEP, safeStep); }
         catch (err) { console.warn("IDB_STEP_SAVE_FAILED:", err); }
-    }, []);
+    };
 
-    const resetState = useCallback(async () => {
+    const resetState = async () => {
         hasUserMutatedRef.current = true;
         hasStepMutatedRef.current = true;
         if (historyTimeout.current) { clearTimeout(historyTimeout.current); historyTimeout.current = null; }
@@ -224,7 +224,7 @@ export const useEditorialState = () => {
         syncState(defaultDraft, { stack: [defaultDraft], index: 0 });
         await saveDraftNow(defaultDraft);
         await updateStep(1);
-    }, [saveDraftNow, syncState, updateStep]);
+    };
 
     return {
         isMounted, currentStep, setCurrentStep: updateStep, activeDraft, updateDraft, resetState, undo, redo,

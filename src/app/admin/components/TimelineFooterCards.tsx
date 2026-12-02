@@ -26,7 +26,7 @@ interface TimelineOutroCardProps {
 }
 
 /** Compact actions for adding an angle or navigating to the optional Outro. */
-export const TimelineFooterCards: React.FC<TimelineFooterCardsProps> = React.memo(({
+export const TimelineFooterCards: React.FC<TimelineFooterCardsProps> = ({
     enableOutro,
     onAddAngle,
     onAddOutro,
@@ -48,11 +48,10 @@ export const TimelineFooterCards: React.FC<TimelineFooterCardsProps> = React.mem
             <span className="tpe-footer-label">{enableOutro ? "OUTRO ADDED" : "ADD OUTRO"}</span>
         </button>
     </>
-));
-TimelineFooterCards.displayName = "TimelineFooterCards";
+);
 
 /** Branded Outro card rendered as the final slide in the storyboard rack. */
-export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
+export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     sceneCount,
     outroDuration = 5,
     outroCta,
@@ -135,5 +134,4 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
             </div>
         )}
     </div>
-));
-TimelineOutroCard.displayName = "TimelineOutroCard";
+);

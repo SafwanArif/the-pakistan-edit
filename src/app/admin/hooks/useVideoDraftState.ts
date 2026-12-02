@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect } from "react";
 import {
     VideoDraft,
     VideoAspectRatio,
@@ -73,42 +73,42 @@ export const useVideoDraftState = () => {
         videoDraftRef.current = videoDraft;
     });
 
-    const replaceCompanionAudioUrl = useCallback((next?: string) => {
+    const replaceCompanionAudioUrl = (next?: string) => {
         if (companionAudioUrlRef.current && companionAudioUrlRef.current !== next) {
             revokeBlobUrl(companionAudioUrlRef.current);
         }
         companionAudioUrlRef.current = next;
         setCompanionAudioUrl(next);
-    }, []);
+    };
 
-    const createCompanionAudioUrlForBlob = useCallback(async (blob: Blob, preLocatedMoov?: LocatedIsoBmffMoov | null): Promise<string> => {
+    const createCompanionAudioUrlForBlob = async (blob: Blob, preLocatedMoov?: LocatedIsoBmffMoov | null): Promise<string> => {
         const m4aBlob = await extractAudioM4aBlob(blob, preLocatedMoov).catch(() => null);
         return URL.createObjectURL(m4aBlob ?? blob);
-    }, []);
+    };
 
-    const abortInFlightIngest = useCallback(() => {
+    const abortInFlightIngest = () => {
         if (!ingestAbortRef.current) return;
         ingestAbortRef.current.abort();
         ingestAbortRef.current = null;
         setIsOptimisingVideo(false);
         setIngestStatus(null);
-    }, []);
+    };
 
-    const commitDraft = useCallback((nextDraft: VideoDraft, immediate = false) => {
+    const commitDraft = (nextDraft: VideoDraft, immediate = false) => {
         hasUserMutatedRef.current = true;
         videoDraftRef.current = nextDraft;
         setVideoDraft(nextDraft);
         return immediate ? saveDraftNow(nextDraft) : Promise.resolve(scheduleDraftSave(nextDraft));
-    }, [saveDraftNow, scheduleDraftSave]);
+    };
 
-    const handlePersistDuration = useCallback((mediaDuration: number) => {
+    const handlePersistDuration = (mediaDuration: number) => {
         const prev = videoDraftRef.current;
         if (prev.videoDuration && Math.abs(prev.videoDuration - mediaDuration) <= 1.5) return;
         const updated: VideoDraft = { ...prev, videoDuration: mediaDuration };
         videoDraftRef.current = updated;
         setVideoDraft(updated);
         scheduleDraftSave(updated);
-    }, [scheduleDraftSave]);
+    };
 
     const playback = useVideoPlaybackClock({
         videoDraft,
@@ -124,16 +124,16 @@ export const useVideoDraftState = () => {
         revokeDraftBlobUrls(videoDraftRef.current);
     }, []);
 
-    const updateVideoDraft = useCallback((newDraft: VideoDraft) => {
+    const updateVideoDraft = (newDraft: VideoDraft) => {
         if (newDraft.videoUrl !== videoDraftRef.current.videoUrl) {
             abortInFlightIngest();
             if (!newDraft.videoUrl?.startsWith("blob:")) replaceCompanionAudioUrl(undefined);
         }
         void commitDraft(newDraft);
-    }, [abortInFlightIngest, commitDraft, replaceCompanionAudioUrl]);
+    };
 
     /** Uploads a video blob to `/api/video/ingest` for HTTP 206 byte-range streaming (or loads directly as `blob:` on serverless). */
-    const ingestVideoBlob = useCallback(async (
+    const ingestVideoBlob = async (
         blob: Blob,
         name?: string,
         options?: { preserveScenes?: boolean }
@@ -272,7 +272,7 @@ export const useVideoDraftState = () => {
                 setIngestStatus(null);
             }
         }
-    }, [commitDraft, createCompanionAudioUrlForBlob, replaceCompanionAudioUrl, resetPlaybackState]);
+    };
 
     const runCreateCompanionAudio = useEffectEvent(createCompanionAudioUrlForBlob);
     const runReplaceCompanionAudio = useEffectEvent(replaceCompanionAudioUrl);
@@ -374,7 +374,7 @@ export const useVideoDraftState = () => {
         return () => { cancelled = true; ac.abort(); };
     }, []);
 
-    const releaseDraftMedia = useCallback((includeScenes: boolean) => {
+    const releaseDraftMedia = (includeScenes: boolean) => {
         abortInFlightIngest();
         cancelDraftSave();
         resetPlaybackState();
@@ -388,9 +388,9 @@ export const useVideoDraftState = () => {
         }
         replaceCompanionAudioUrl(undefined);
         return current;
-    }, [abortInFlightIngest, cancelDraftSave, replaceCompanionAudioUrl, resetPlaybackState]);
+    };
 
-    const clearVideo = useCallback(async () => {
+    const clearVideo = async () => {
         const current = releaseDraftMedia(false);
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
         await commitDraft({
@@ -401,13 +401,13 @@ export const useVideoDraftState = () => {
             sourceName: "",
             creditName: "",
         }, true);
-    }, [commitDraft, releaseDraftMedia]);
+    };
 
-    const resetVideoDraft = useCallback(async () => {
+    const resetVideoDraft = async () => {
         releaseDraftMedia(true);
         await commitDraft(createDefaultVideoDraft(), true);
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
-    }, [commitDraft, releaseDraftMedia]);
+    };
 
     const { resetPlaybackState: _omitReset, ...playbackApi } = playback;
     void _omitReset;

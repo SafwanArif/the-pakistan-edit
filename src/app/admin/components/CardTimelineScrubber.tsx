@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef } from "react";
+import React, { useRef } from "react";
 import { VideoKeyframe, formatTimecode, clamp, round1, round2 } from "@/types/news";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { resolveSliderKeyValue, setTextFast, stopEventPropagation } from "../utils/domUtils";
@@ -26,7 +26,7 @@ interface CardTimelineScrubberProps {
 }
 
 /** Full-width per-card timeline scrubber with playhead, fade cues, keyframe diamonds, and 120Hz active timecode. */
-export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.memo(({
+export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = ({
     sceneLabel, start, end, duration, localTime, liveClock, isSceneActive,
     isPlaying = false, keyframes = [], fadeInDur = 0, fadeOutDur = 0, onSeek, onScrubStart, onScrubMove, onScrubEnd,
 }) => {
@@ -93,7 +93,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
 
     const fadeInPct = safeDuration > 0 && fadeInDur > 0 ? clamp((fadeInDur / safeDuration) * 100, 3, 18) : 0;
     const fadeOutPct = safeDuration > 0 && fadeOutDur > 0 ? clamp((fadeOutDur / safeDuration) * 100, 3, 18) : 0;
-    const handleJumpKeyframe = useCallback((t: number) => onSeek(clamp(t, safeStart, resolvedEnd)), [onSeek, safeStart, resolvedEnd]);
+    const handleJumpKeyframe = (t: number) => onSeek(clamp(t, safeStart, resolvedEnd));
 
     return (
         <div onClick={stopEventPropagation} className="tpe-card-scrubber" dir="ltr">
@@ -143,6 +143,4 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
             </div>
         </div>
     );
-});
-
-CardTimelineScrubber.displayName = "CardTimelineScrubber";
+};

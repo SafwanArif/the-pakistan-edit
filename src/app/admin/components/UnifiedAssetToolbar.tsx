@@ -16,7 +16,7 @@ interface UnifiedAssetToolbarProps {
 }
 
 /** Compact asset & metadata tray resolved per Carousel step via DraftResolver. */
-export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
+export const UnifiedAssetToolbar: React.FC<UnifiedAssetToolbarProps> = ({
     step, draft, onChange, onUpload, onLink, onClear,
 }) => {
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("source");
@@ -119,5 +119,4 @@ export const UnifiedAssetToolbar = React.memo<UnifiedAssetToolbarProps>(({
             }}
         />
     );
-});
-UnifiedAssetToolbar.displayName = "UnifiedAssetToolbar";
+};

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect } from "react";
+import React, { useEffect } from "react";
 import { clamp, type Draft, type PostMode } from "@/types/news";
 import { useEditorialState } from "../hooks/useEditorialState";
 import { useExportController } from "../hooks/useExportController";
@@ -10,29 +10,28 @@ import { FocalToolkit } from "./FocalToolkit";
 import { ExportOverlay } from "./ExportOverlay";
 import { SelectionPopover } from "./SelectionPopover";
 
-const CarouselProgressBar = React.memo<{ totalSteps: number; safeStep: number; inert?: boolean; onSelectStep: (step: number) => void }>(
-    ({ totalSteps, safeStep, inert, onSelectStep }) => (
-        <div className="tpe-progress-container" inert={inert}>
-            {Array.from({ length: totalSteps }, (_, i) => {
-                const stepNum = i + 1;
-                const isActive = safeStep === stepNum;
-                const tone = safeStep < stepNum ? undefined : stepNum === 1 ? "s1" : stepNum === 2 ? "s2" : "rest";
-                return (
-                    <button
-                        key={stepNum}
-                        type="button"
-                        aria-label={`Go to slide ${stepNum}`}
-                        aria-current={isActive ? "step" : undefined}
-                        onClick={() => { if (!isActive) onSelectStep(stepNum); }}
-                        className="tpe-progress-segment"
-                        data-tone={tone}
-                    />
-                );
-            })}
-        </div>
-    )
+const CarouselProgressBar: React.FC<{ totalSteps: number; safeStep: number; inert?: boolean; onSelectStep: (step: number) => void }> = ({
+    totalSteps, safeStep, inert, onSelectStep,
+}) => (
+    <div className="tpe-progress-container" inert={inert}>
+        {Array.from({ length: totalSteps }, (_, i) => {
+            const stepNum = i + 1;
+            const isActive = safeStep === stepNum;
+            const tone = safeStep < stepNum ? undefined : stepNum === 1 ? "s1" : stepNum === 2 ? "s2" : "rest";
+            return (
+                <button
+                    key={stepNum}
+                    type="button"
+                    aria-label={`Go to slide ${stepNum}`}
+                    aria-current={isActive ? "step" : undefined}
+                    onClick={() => { if (!isActive) onSelectStep(stepNum); }}
+                    className="tpe-progress-segment"
+                    data-tone={tone}
+                />
+            );
+        })}
+    </div>
 );
-CarouselProgressBar.displayName = "CarouselProgressBar";
 
 /** Isolated Carousel Studio root — hydrates Carousel state on demand and lazy-loads `exportEngine` on export. */
 export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode; onModeChange: (mode: PostMode) => void }) {
@@ -48,11 +47,11 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
         }
     }, [isMounted, currentStep, safeStep, setCurrentStep]);
 
-    const handleSelectStep = useCallback((stepNum: number) => {
+    const handleSelectStep = (stepNum: number) => {
         void Promise.resolve(setCurrentStep(stepNum)).catch((err) => console.error("STEP_SELECT_ERROR:", err));
-    }, [setCurrentStep]);
+    };
 
-    const handleExportBatch = useCallback(async (draft: Draft) => {
+    const handleExportBatch = async (draft: Draft) => {
         if (!draft.category.trim() || !draft.headline.trim() || !draft.image) {
             showStatus({ status: "ERROR: Complete Slide 1 (category, headline, and hero photo) before exporting." });
             return;
@@ -61,7 +60,7 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
             const { runExportEngine } = await import("../utils/exportEngine");
             await runExportEngine(draft, onStatus, signal);
         }, "CAROUSEL_EXPORT_ERROR:");
-    }, [runExport, showStatus]);
+    };
 
     if (!isMounted) return null;
     const isModalOpen = Boolean(exportStatus);

@@ -331,14 +331,14 @@ interface MasterChecklistControlProps {
     variant: "mobile" | "desktop";
 }
 
-export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = React.memo(({
+export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = ({
     draft,
     onChange,
     variant,
 }) => {
     const popoverId = useId();
     const [isOpen, setIsOpen] = useState(false);
-    const items = useMemo(() => getMasterChecklistItems(draft), [draft]);
+    const items = getMasterChecklistItems(draft);
     const passed = items.filter((item) => item.passed).length;
 
     return (
@@ -370,5 +370,4 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
             </div>
         </div>
     );
-});
-MasterChecklistControl.displayName = "MasterChecklistControl";
+};

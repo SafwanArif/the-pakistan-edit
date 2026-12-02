@@ -16,12 +16,12 @@ interface SceneMarker {
     color?: string;
 }
 
-const MainTimelineSegments = React.memo<{
+const MainTimelineSegments: React.FC<{
     sceneMarkers: SceneMarker[];
     outroPct: number;
     activeSegIdx: number;
     isOutroActive: boolean;
-}>(({ sceneMarkers, outroPct, activeSegIdx, isOutroActive }) => (
+}> = ({ sceneMarkers, outroPct, activeSegIdx, isOutroActive }) => (
     <>
         {sceneMarkers.map((m, idx) => {
             const sceneEndPct = 100 - outroPct;
@@ -73,8 +73,7 @@ const MainTimelineSegments = React.memo<{
             );
         })()}
     </>
-));
-MainTimelineSegments.displayName = "MainTimelineSegments";
+);
 
 interface MainTimelineScrubberProps {
     duration: number;
@@ -107,7 +106,7 @@ interface MainTimelineScrubberProps {
 }
 
 /** 2027 NLE-style master timeline scrubber with fused draggable Hook/Re-Hook handles, hover timecode, vertical playhead, and clickable keyframes. */
-export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.memo(({
+export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     duration,
     currentTime,
     liveClock,
@@ -485,5 +484,4 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
             ))}
         </div>
     );
-});
-MainTimelineScrubber.displayName = "MainTimelineScrubber";
+};

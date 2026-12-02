@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useState, useLayoutEffect, useRef } from "react";
 import { PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
 import { useExportController } from "../hooks/useExportController";
@@ -60,18 +60,18 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         isCardScrubbingRef.current = isCardScrubbing;
     });
 
-    const handleRegisterAudioUnlock = useCallback((unlock: (() => void) | null) => {
+    const handleRegisterAudioUnlock = (unlock: (() => void) | null) => {
         audioUnlockRef.current = unlock;
-    }, []);
+    };
 
-    const handleTogglePlay = useCallback(() => {
+    const handleTogglePlay = () => {
         const willPlay = !isPlayingRef.current;
         isPlayingRef.current = willPlay;
         if (willPlay) audioUnlockRef.current?.();
         togglePlay();
-    }, [togglePlay]);
+    };
 
-    const handleCardScrubStart = useCallback(() => {
+    const handleCardScrubStart = () => {
         isCardScrubbingRef.current = true;
         setIsCardScrubbing(true);
         wasPlayingBeforeCardScrubRef.current = isPlayingRef.current;
@@ -79,9 +79,9 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
             isPlayingRef.current = false;
             togglePlay();
         }
-    }, [togglePlay]);
+    };
 
-    const handleCardScrubEnd = useCallback((finalTime: number) => {
+    const handleCardScrubEnd = (finalTime: number) => {
         isCardScrubbingRef.current = false;
         setCardScrubTime(null);
         setIsCardScrubbing(false);
@@ -90,9 +90,9 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
             wasPlayingBeforeCardScrubRef.current = false;
             if (!isPlayingRef.current) handleTogglePlay();
         }
-    }, [seekTo, handleTogglePlay]);
+    };
 
-    const runVideoExport = useCallback((kind: 'overlay' | 'mp4') => {
+    const runVideoExport = (kind: 'overlay' | 'mp4') => {
         void runExport(
             async (onStatus, signal) => {
                 const mod = await import("../utils/videoExportEngine");
@@ -102,16 +102,16 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
             kind === 'overlay' ? "VIDEO_OVERLAY_EXPORT_ERROR:" : "VIDEO_MP4_EXPORT_ERROR:",
             { replaceActive: true }
         );
-    }, [runExport]);
+    };
 
-    const handleExportVideoOverlay = useCallback(() => runVideoExport('overlay'), [runVideoExport]);
-    const handleExportVideoMP4 = useCallback(() => runVideoExport('mp4'), [runVideoExport]);
+    const handleExportVideoOverlay = () => runVideoExport('overlay');
+    const handleExportVideoMP4 = () => runVideoExport('mp4');
 
-    const handleTogglePlaybackMode = useCallback(() => {
+    const handleTogglePlaybackMode = () => {
         setPlaybackMode((m) => (m === 'play-all' ? 'loop-angle' : 'play-all'));
-    }, [setPlaybackMode]);
-    const handleToggleMobileScenes = useCallback(() => setIsMobileScenesOpen((open) => !open), []);
-    const handleCloseMobileScenes = useCallback(() => {
+    };
+    const handleToggleMobileScenes = () => setIsMobileScenesOpen((open) => !open);
+    const handleCloseMobileScenes = () => {
         setIsMobileScenesOpen(false);
         if (isCardScrubbingRef.current) {
             isCardScrubbingRef.current = false;
@@ -122,22 +122,19 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                 if (!isPlayingRef.current) handleTogglePlay();
             }
         }
-    }, [handleTogglePlay]);
+    };
 
-    const activeVideoScene = useMemo(
-        () => getActiveSceneAtTime(videoDraft, currentTime),
-        [videoDraft, currentTime]
-    );
-    const activeSceneTime = useMemo(() => {
+    const activeVideoScene = getActiveSceneAtTime(videoDraft, currentTime);
+    const activeSceneTime = (() => {
         const scenes = videoDraft.scenes || [];
         let t = 0;
         for (let i = 0; i < activeVideoScene.sceneIndex && i < scenes.length; i++) {
             t += scenes[i]?.duration || 0;
         }
         return t + (activeVideoScene.isOutro ? 0.1 : 0);
-    }, [videoDraft.scenes, activeVideoScene.sceneIndex, activeVideoScene.isOutro]);
+    })();
 
-    const totalVideoDuration = useMemo(() => getTotalVideoDuration(videoDraft), [videoDraft]);
+    const totalVideoDuration = getTotalVideoDuration(videoDraft);
     const activeCompanionAudioUrl = videoDraft.videoUrl?.startsWith("blob:") ? companionAudioUrl : undefined;
     const isOverlayOpen = Boolean(exportStatus);
 

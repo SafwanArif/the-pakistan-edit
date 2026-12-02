@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Image from "next/image";
 import { VideoDraft, VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
@@ -13,7 +13,7 @@ import { PlayIcon, PauseIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useFitScale } from "../hooks/useContainerScale";
-import { useLatestRef, useLiveClockEffect } from "../hooks/useTimelinePrimitives";
+import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { useStudioShortcuts } from "../hooks/useStudioShortcuts";
 import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";
 import { StudioFramingControls } from "./StudioFramingControls";
@@ -67,7 +67,7 @@ interface StudioVideoMonitorProps {
 }
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
-export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(({
+export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     draft, companionAudioUrl, updateDraft, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
@@ -85,9 +85,9 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
         setPrevMediaKey(draft.videoUrl);
         setLiveMediaAspect(null);
     }
-    const handleMediaAspectChange = useCallback((aspect: number) => {
+    const handleMediaAspectChange = (aspect: number) => {
         if (Number.isFinite(aspect) && aspect > 0) setLiveMediaAspect(aspect);
-    }, []);
+    };
     const transcribe = useWhisperTranscribe(draft, updateDraft);
     const wasPlayingBeforeScrubRef = useRef(false);
     const optimisticPlayingRef = useRef(isPlaying);
@@ -104,23 +104,19 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     const activeDisplayTime = isScrubbing && scrubTime !== null
         ? scrubTime
         : (externalIsScrubbing && externalScrubTime !== null ? externalScrubTime : currentTime);
-    const defaultFraming = useMemo(
-        () => getDefaultVideoFraming(
-            { aspectRatio: draft.aspectRatio, defaultFramingByRatio: draft.defaultFramingByRatio, zoom: draft.zoom, posX: draft.posX, posY: draft.posY },
-            draft.aspectRatio
-        ),
-        [draft.aspectRatio, draft.defaultFramingByRatio, draft.zoom, draft.posX, draft.posY]
+    const defaultFraming = getDefaultVideoFraming(
+        { aspectRatio: draft.aspectRatio, defaultFramingByRatio: draft.defaultFramingByRatio, zoom: draft.zoom, posX: draft.posX, posY: draft.posY },
+        draft.aspectRatio
     );
-    const parkedKf = useMemo(
-        () => (!isPlaying || effectiveIsScrubbing ? findParkedKeyframe(draft.keyframes, activeDisplayTime) : { index: -1, inferredSide: null }),
-        [isPlaying, effectiveIsScrubbing, draft.keyframes, activeDisplayTime]
-    );
+    const parkedKf = !isPlaying || effectiveIsScrubbing
+        ? findParkedKeyframe(draft.keyframes, activeDisplayTime)
+        : { index: -1, inferredSide: null };
     const existingKeyframeIndex = parkedKf.index;
     const activeKf = existingKeyframeIndex >= 0 ? draft.keyframes?.[existingKeyframeIndex] : undefined;
     const isCutKeyframe = activeKf?.easing === 'snap';
     const effectiveEditSide: 'post' | 'pre' = isCutKeyframe ? (parkedKf.inferredSide ?? kfEditSide) : 'post';
 
-    const activeFraming = useMemo(() => {
+    const activeFraming = (() => {
         const fb = defaultFraming;
         if (activeKf && effectiveEditSide === 'pre') {
             if (activeKf.easing === 'snap' && activeKf.pre) {
@@ -129,7 +125,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
             return interpolateKeyframe(draft.keyframes, Math.max(0, activeKf.time - 0.001), fb);
         }
         return interpolateKeyframe(draft.keyframes, activeDisplayTime, fb);
-    }, [draft.keyframes, activeDisplayTime, defaultFraming, activeKf, effectiveEditSide]);
+    })();
 
     const isTopBox45 = draft.aspectRatio === '4:5';
     const isLetterboxActive = is45LetterboxZoom(draft.aspectRatio, activeFraming.zoom);
@@ -142,126 +138,93 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     const zoomMax = 200;
 
     const isCurrentlyMuted = draft.isMuted ?? isMuted;
-    const timelineStruct = useMemo(() => getTimelineStructure(draft.scenes), [draft.scenes]);
-    const sceneBounds = useMemo(() => getSceneBoundaries(draft.scenes), [draft.scenes]);
-    const bodyMediaSlices = useMemo(
-        () => getBodyMediaSlices(draft.scenes, draft.videoDuration),
-        [draft.scenes, draft.videoDuration]
-    );
+    const timelineStruct = getTimelineStructure(draft.scenes);
+    const sceneBounds = getSceneBoundaries(draft.scenes);
+    const bodyMediaSlices = getBodyMediaSlices(draft.scenes, draft.videoDuration);
     const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
-    const activeSubtitleTimes = useMemo(() => {
-        if (!draft.subtitles?.length) return [];
-        return getActiveSubtitleTimelineTimes({
+    const activeSubtitleTimes = draft.subtitles?.length
+        ? getActiveSubtitleTimelineTimes({
             scenes: draft.scenes,
             subtitles: draft.subtitles,
             videoDuration: draft.videoDuration,
             showSubtitles: draft.showSubtitles,
-        } as VideoDraft);
-    }, [draft.subtitles, draft.scenes, draft.videoDuration, draft.showSubtitles]);
+        } as VideoDraft)
+        : [];
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
-    const sceneStarts = useMemo(() => sceneBounds.map((b) => b.start), [sceneBounds]);
+    const sceneStarts = sceneBounds.map((b) => b.start);
     const updateSceneOffset = (i: number, nextOffset: number) => {
         const next = setSceneClipStartOffset(draft, i, nextOffset);
         if (next !== draft) updateDraft(next);
     };
 
-    const monitorRef = useLatestRef({
-        draft,
-        updateDraft,
-        duration,
-        defaultFraming,
-        activeFraming,
-        isTopBox45,
-        isLetterboxActive,
-        existingKeyframeIndex,
-        activeKf,
-        effectiveEditSide,
-        activeSubtitleTimes,
-        sortedKeyframes,
-        activeDisplayTime,
-        liveClock,
-        isPlaying,
-        togglePlay,
-        seekTo,
-        updateSceneOffset,
-        hookDur: timelineStruct.hookDur,
-        preStoryDur: timelineStruct.preStoryDur,
-    });
-
     const timeBuffered = useBufferedInput({
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed === null) return;
-            const s = monitorRef.current;
-            const target = clamp(parsed, 0, s.duration);
-            const cur = s.isPlaying && s.liveClock ? s.liveClock.getTime() : s.activeDisplayTime;
-            if (Math.abs(target - cur) > 0.01) s.seekTo(target);
+            const target = clamp(parsed, 0, duration);
+            const cur = isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime;
+            if (Math.abs(target - cur) > 0.01) seekTo(target);
         },
     });
 
-    const handleTogglePlay = useCallback(() => {
+    const handleTogglePlay = () => {
         optimisticPlayingRef.current = !optimisticPlayingRef.current;
-        monitorRef.current.togglePlay();
-    }, [monitorRef]);
-    const handleToggleToolTab = useCallback((tab: 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume') => {
+        togglePlay();
+    };
+    const handleToggleToolTab = (tab: 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume') => {
         setActiveToolTab((p) => (p === tab ? null : tab));
-    }, []);
-    const handleKeyframesToggle = useCallback(() => handleToggleToolTab('keyframes'), [handleToggleToolTab]);
+    };
+    const handleKeyframesToggle = () => handleToggleToolTab('keyframes');
 
-    const handleAddOrUpdateKeyframe = useCallback((kind: 'smooth' | 'snap' = 'snap') => {
-        const s = monitorRef.current;
-        const useLiveClock = s.isPlaying && Boolean(s.liveClock);
-        const liveTime = useLiveClock ? s.liveClock!.getTime() : s.activeDisplayTime;
+    const handleAddOrUpdateKeyframe = (kind: 'smooth' | 'snap' = 'snap') => {
+        const useLiveClock = isPlaying && Boolean(liveClock);
+        const liveTime = useLiveClock ? liveClock!.getTime() : activeDisplayTime;
         const liveFraming = useLiveClock
-            ? interpolateKeyframe(s.draft.keyframes, liveTime, s.defaultFraming)
-            : s.activeFraming;
-        const liveParked = useLiveClock ? findParkedKeyframe(s.draft.keyframes, liveTime) : null;
-        const { keyframes, nextEditSide } = upsertKeyframe(s.draft, {
+            ? interpolateKeyframe(draft.keyframes, liveTime, defaultFraming)
+            : activeFraming;
+        const liveParked = useLiveClock ? findParkedKeyframe(draft.keyframes, liveTime) : null;
+        const { keyframes, nextEditSide } = upsertKeyframe(draft, {
             activeDisplayTime: liveTime,
-            existingIndex: liveParked ? liveParked.index : s.existingKeyframeIndex,
-            effectiveEditSide: liveParked ? (liveParked.inferredSide ?? 'post') : s.effectiveEditSide,
+            existingIndex: liveParked ? liveParked.index : existingKeyframeIndex,
+            effectiveEditSide: liveParked ? (liveParked.inferredSide ?? 'post') : effectiveEditSide,
             activeFraming: liveFraming,
-            isLetterboxActive: is45LetterboxZoom(s.draft.aspectRatio, liveFraming.zoom),
+            isLetterboxActive: is45LetterboxZoom(draft.aspectRatio, liveFraming.zoom),
             kind,
         });
         if (nextEditSide) setKfEditSide(nextEditSide);
-        s.updateDraft({ ...s.draft, keyframes });
-    }, [monitorRef]);
+        updateDraft({ ...draft, keyframes });
+    };
 
-    const handleClearAllKeyframes = useCallback(() => {
-        const s = monitorRef.current;
-        if (!s.draft.keyframes?.length) return;
-        s.updateDraft({ ...s.draft, keyframes: [] });
-    }, [monitorRef]);
+    const handleClearAllKeyframes = () => {
+        if (!draft.keyframes?.length) return;
+        updateDraft({ ...draft, keyframes: [] });
+    };
 
-    const handleRemoveKeyframe = useCallback(() => {
-        const s = monitorRef.current;
-        if (s.existingKeyframeIndex >= 0 && s.draft.keyframes) {
-            s.updateDraft({ ...s.draft, keyframes: s.draft.keyframes.filter((_, i) => i !== s.existingKeyframeIndex) });
+    const handleRemoveKeyframe = () => {
+        if (existingKeyframeIndex >= 0 && draft.keyframes) {
+            updateDraft({ ...draft, keyframes: draft.keyframes.filter((_, i) => i !== existingKeyframeIndex) });
         }
-    }, [monitorRef]);
+    };
 
-    const handleUpdateKeyframeTime = useCallback((nextRawTime: number, side?: 'pre' | 'post', quantizeToFrame = false) => {
-        const s = monitorRef.current;
-        const result = updateKeyframeTime(s.draft, {
-            existingIndex: s.existingKeyframeIndex,
+    const handleUpdateKeyframeTime = (nextRawTime: number, side?: 'pre' | 'post', quantizeToFrame = false) => {
+        const result = updateKeyframeTime(draft, {
+            existingIndex: existingKeyframeIndex,
             nextRawTime,
-            side: side ?? s.effectiveEditSide,
+            side: side ?? effectiveEditSide,
             quantizeToFrame,
-            duration: s.duration,
-            defaultFraming: s.defaultFraming,
+            duration,
+            defaultFraming,
         });
         if (!result) return;
-        s.updateDraft({ ...s.draft, keyframes: result.keyframes });
-        s.seekTo(result.seekTime);
-    }, [monitorRef]);
+        updateDraft({ ...draft, keyframes: result.keyframes });
+        seekTo(result.seekTime);
+    };
 
-    const toggleActiveKeyframeEasing = useCallback(() => {
-        const s = monitorRef.current;
-        const next = toggleKeyframeEasing(s.draft, s.existingKeyframeIndex);
-        if (next) s.updateDraft({ ...s.draft, keyframes: next });
-    }, [monitorRef]);
+    const toggleActiveKeyframeEasing = () => {
+        const next = toggleKeyframeEasing(draft, existingKeyframeIndex);
+        if (next) updateDraft({ ...draft, keyframes: next });
+    };
 
     const paintClockDom = (t: number, zoom: number | undefined, posX: number | undefined, posY: number | undefined, letterbox: boolean | undefined, force = false) => {
         const last = lastClockRef.current;
@@ -292,140 +255,128 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
         (frame) => paintClockDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox),
         () => {
             lastClockRef.current = { tenths: -1, z: -1, x: -1, y: -1, lb: -1 };
-            const s = monitorRef.current;
-            paintClockDom(s.activeDisplayTime, s.activeFraming.zoom, s.activeFraming.posX, s.activeFraming.posY, s.isLetterboxActive, true);
+            paintClockDom(activeDisplayTime, activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive, true);
         }
     );
 
-    const handleJumpKeyframe = useCallback((direction: 'prev' | 'next') => {
-        const { sortedKeyframes: kfs, activeDisplayTime: t, isPlaying: playing, togglePlay: toggle, seekTo: seek, liveClock: clock } = monitorRef.current;
-        const curT = playing && clock ? clock.getTime() : t;
-        const target = resolveKeyframeJumpStop(kfs, curT, direction, playing ? 0.2 : 0.06, true);
+    const handleJumpKeyframe = (direction: 'prev' | 'next') => {
+        const curT = isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime;
+        const target = resolveKeyframeJumpStop(sortedKeyframes, curT, direction, isPlaying ? 0.2 : 0.06, true);
         if (!target) return;
-        if (playing) toggle();
+        if (isPlaying) togglePlay();
         setKfEditSide(target.side);
-        seek(target.time);
-    }, [monitorRef]);
+        seekTo(target.time);
+    };
 
-    const handleCloseToolTab = useCallback(() => setActiveToolTab(null), []);
+    const handleCloseToolTab = () => setActiveToolTab(null);
 
-    const handleJumpToTime = useCallback((t: number, side?: 'pre' | 'post') => {
+    const handleJumpToTime = (t: number, side?: 'pre' | 'post') => {
         if (side) setKfEditSide(side);
         seekTo(t);
-    }, [seekTo]);
+    };
 
-    const jumpAdjacent = useCallback((sortedTimes: number[], direction: 'prev' | 'next') => {
-        const { activeDisplayTime: t, isPlaying: playing, seekTo: seek, liveClock: clock } = monitorRef.current;
-        const curT = playing && clock ? clock.getTime() : t;
+    const jumpAdjacent = (sortedTimes: number[], direction: 'prev' | 'next') => {
+        const curT = isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime;
         const target = findAdjacentTime(sortedTimes, curT, direction);
-        if (target !== undefined && Math.abs(target - curT) > 0.01) seek(target);
-    }, [monitorRef]);
+        if (target !== undefined && Math.abs(target - curT) > 0.01) seekTo(target);
+    };
 
-    const handleJumpSubtitle = useCallback((direction: 'prev' | 'next') => {
-        jumpAdjacent(monitorRef.current.activeSubtitleTimes, direction);
-    }, [jumpAdjacent, monitorRef]);
+    const handleJumpSubtitle = (direction: 'prev' | 'next') => {
+        jumpAdjacent(activeSubtitleTimes, direction);
+    };
 
-    const handleJumpStarCue = useCallback((direction: 'prev' | 'next') => {
-        const cues = monitorRef.current.draft.starCues ?? DEFAULT_STAR_CUES;
+    const handleJumpStarCue = (direction: 'prev' | 'next') => {
+        const cues = draft.starCues ?? DEFAULT_STAR_CUES;
         if (cues.length) jumpAdjacent(cues.map((c) => c.time).toSorted((a, b) => a - b), direction);
-    }, [jumpAdjacent, monitorRef]);
+    };
 
-    const handlePreviewStar = useCallback(() => setStarPreviewNonce((n) => n + 1), []);
-    const handlePreviewSheen = useCallback(() => setSheenPreviewNonce((n) => n + 1), []);
+    const handlePreviewStar = () => setStarPreviewNonce((n) => n + 1);
+    const handlePreviewSheen = () => setSheenPreviewNonce((n) => n + 1);
 
-    const handleFramingSliderChange = useCallback((field: 'zoom' | 'posX' | 'posY', val: number) => {
-        const s = monitorRef.current;
-        const next = updateKeyframeFraming(s.draft, {
-            existingIndex: s.existingKeyframeIndex,
-            effectiveEditSide: s.effectiveEditSide,
+    const handleFramingSliderChange = (field: 'zoom' | 'posX' | 'posY', val: number) => {
+        const next = updateKeyframeFraming(draft, {
+            existingIndex: existingKeyframeIndex,
+            effectiveEditSide,
             field,
             val,
-            activeFraming: s.activeFraming,
-            defaultFraming: s.defaultFraming,
-            isTopBox45: s.isTopBox45,
-            isLetterboxActive: s.isLetterboxActive,
+            activeFraming,
+            defaultFraming,
+            isTopBox45,
+            isLetterboxActive,
         });
-        if (next) s.updateDraft({ ...s.draft, keyframes: next });
-    }, [monitorRef]);
+        if (next) updateDraft({ ...draft, keyframes: next });
+    };
 
-    const handleDefaultFramingChange = useCallback((field: 'zoom' | 'posX' | 'posY', val: number) => {
-        const s = monitorRef.current;
-        if (field === 'posY' && !is45LetterboxZoom(s.draft.aspectRatio, s.defaultFraming.zoom)) return;
-        if (s.defaultFraming[field] === val) return;
-        const nextFraming = { ...s.defaultFraming, [field]: val };
-        const { zoom: _z, posX: _x, posY: _y, ...cleanDraft } = s.draft;
+    const handleDefaultFramingChange = (field: 'zoom' | 'posX' | 'posY', val: number) => {
+        if (field === 'posY' && !is45LetterboxZoom(draft.aspectRatio, defaultFraming.zoom)) return;
+        if (defaultFraming[field] === val) return;
+        const nextFraming = { ...defaultFraming, [field]: val };
+        const { zoom: _z, posX: _x, posY: _y, ...cleanDraft } = draft;
         void _z; void _x; void _y;
-        s.updateDraft({
+        updateDraft({
             ...cleanDraft,
             defaultFramingByRatio: {
-                ...s.draft.defaultFramingByRatio,
-                [s.draft.aspectRatio]: nextFraming,
+                ...draft.defaultFramingByRatio,
+                [draft.aspectRatio]: nextFraming,
             },
         });
-    }, [monitorRef]);
+    };
 
-    const handleSetKfEditSide = useCallback((side: 'post' | 'pre') => {
+    const handleSetKfEditSide = (side: 'post' | 'pre') => {
         setKfEditSide(side);
-        const { activeKf: kf, seekTo: seek } = monitorRef.current;
-        if (kf) seek(side === 'pre' && kf.easing === 'snap' ? (kf.pre?.time ?? kf.time) : kf.time);
-    }, [monitorRef]);
+        if (activeKf) seekTo(side === 'pre' && activeKf.easing === 'snap' ? (activeKf.pre?.time ?? activeKf.time) : activeKf.time);
+    };
 
     const handleSelectAspectRatio = (ratio: VideoAspectRatio) => {
         if (draft.aspectRatio === ratio) return;
         updateDraft(switchVideoAspectRatio(draft, ratio));
     };
 
-    const beginScrub = useCallback((initialTime?: number) => {
+    const beginScrub = (initialTime?: number) => {
         setIsScrubbing(true);
         const playing = optimisticPlayingRef.current;
         wasPlayingBeforeScrubRef.current = playing;
         if (playing) {
             optimisticPlayingRef.current = false;
-            monitorRef.current.togglePlay();
+            togglePlay();
         }
         if (initialTime !== undefined) setScrubTime(initialTime);
-    }, [monitorRef]);
-    const endScrub = useCallback((finalTime: number) => {
+    };
+    const endScrub = (finalTime: number) => {
         setScrubTime(null);
         setIsScrubbing(false);
-        monitorRef.current.seekTo(finalTime);
+        seekTo(finalTime);
         if (wasPlayingBeforeScrubRef.current) {
             wasPlayingBeforeScrubRef.current = false;
             if (!optimisticPlayingRef.current) {
                 optimisticPlayingRef.current = true;
-                monitorRef.current.togglePlay();
+                togglePlay();
             }
         }
-    }, [monitorRef]);
-    const handleScrubberPointerDown = useCallback(() => beginScrub(), [beginScrub]);
-    const sceneMarkers = useMemo(
-        () => sceneBounds.map((b, idx) => {
-            const isReHook = timelineStruct.hasReHook && idx === 1;
-            const isSetup = idx === timelineStruct.storyIdx;
-            return {
-                id: b.id,
-                percent: duration > 0 ? (b.start / duration) * 100 : 0,
-                label: getSceneRoleLabel(draft.scenes, idx),
-                shortLabel: String(idx + 1).padStart(2, '0'),
-                color: getSceneRoleColor(idx, isReHook, isSetup),
-            };
-        }),
-        [sceneBounds, draft.scenes, duration, timelineStruct.hasReHook, timelineStruct.storyIdx]
-    );
+    };
+    const handleScrubberPointerDown = () => beginScrub();
+    const sceneMarkers = sceneBounds.map((b, idx) => {
+        const isReHook = timelineStruct.hasReHook && idx === 1;
+        const isSetup = idx === timelineStruct.storyIdx;
+        return {
+            id: b.id,
+            percent: duration > 0 ? (b.start / duration) * 100 : 0,
+            label: getSceneRoleLabel(draft.scenes, idx),
+            shortLabel: String(idx + 1).padStart(2, '0'),
+            color: getSceneRoleColor(idx, isReHook, isSetup),
+        };
+    });
 
-    const getLiveShortcutTime = useCallback(
-        () => (monitorRef.current.isPlaying && monitorRef.current.liveClock ? monitorRef.current.liveClock.getTime() : monitorRef.current.activeDisplayTime),
-        [monitorRef]
-    );
+    const getLiveShortcutTime = () => (isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime);
 
     useStudioShortcuts({ togglePlay: handleTogglePlay, seekTo, onToggleToolTab: handleToggleToolTab, sceneStarts, outroStart, enableOutro: Boolean(draft.enableOutro), activeDisplayTime, getLiveTime: getLiveShortcutTime, duration });
 
-    const handleChangeHookOffset = useCallback((v: number) => monitorRef.current.updateSceneOffset(0, v), [monitorRef]);
-    const handlePreviewHook = useCallback(() => monitorRef.current.seekTo(0), [monitorRef]);
-    const handleChangeRehookOffset = useCallback((v: number) => monitorRef.current.updateSceneOffset(1, v), [monitorRef]);
-    const handlePreviewRehook = useCallback(() => monitorRef.current.seekTo(monitorRef.current.hookDur), [monitorRef]);
-    const handleHookDragStart = useCallback((target: "hook" | "rehook") => beginScrub(target === "hook" ? 0 : monitorRef.current.hookDur), [beginScrub, monitorRef]);
-    const handleHookDragEnd = useCallback((target: "hook" | "rehook") => endScrub(target === "hook" ? 0 : monitorRef.current.hookDur), [endScrub, monitorRef]);
+    const handleChangeHookOffset = (v: number) => updateSceneOffset(0, v);
+    const handlePreviewHook = () => seekTo(0);
+    const handleChangeRehookOffset = (v: number) => updateSceneOffset(1, v);
+    const handlePreviewRehook = () => seekTo(timelineStruct.hookDur);
+    const handleHookDragStart = (target: "hook" | "rehook") => beginScrub(target === "hook" ? 0 : timelineStruct.hookDur);
+    const handleHookDragEnd = (target: "hook" | "rehook") => endScrub(target === "hook" ? 0 : timelineStruct.hookDur);
 
     useEffect(() => {
         if (!showAvDiag) return;
@@ -645,5 +596,4 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
             </div>
         </section>
     );
-});
-StudioVideoMonitor.displayName = "StudioVideoMonitor";
+};

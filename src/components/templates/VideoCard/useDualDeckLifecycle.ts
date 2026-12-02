@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 
 export const clearTimerRef = (ref: RefObject<ReturnType<typeof setTimeout> | null>): void => {
     if (ref.current !== null) {
@@ -29,33 +29,33 @@ export const useDualDeckLifecycle = (ctxRef: RefObject<{ isPlaying: boolean }>) 
     const lastPrimaryElRef = useRef<HTMLVideoElement | null>(null);
     const lastStandbyElRef = useRef<HTMLVideoElement | null>(null);
 
-    const releaseDetachedDeck = useCallback((el: HTMLMediaElement | null) => {
+    const releaseDetachedDeck = (el: HTMLMediaElement | null) => {
         if (!el || el.isConnected) return;
         try {
             el.pause();
             el.removeAttribute("src");
             el.load();
         } catch { /* ignore detached media element teardown errors */ }
-    }, []);
+    };
 
-    const getActiveVideo = useCallback(() => activeVideoRef.current ?? videoRef.current, []);
-    const getStandbyVideo = useCallback(() => (activeDeckRef.current === 0 ? standbyVideoRef.current : videoRef.current), []);
+    const getActiveVideo = () => activeVideoRef.current ?? videoRef.current;
+    const getStandbyVideo = () => (activeDeckRef.current === 0 ? standbyVideoRef.current : videoRef.current);
 
-    const cancelRvfc = useCallback(() => {
+    const cancelRvfc = () => {
         const handle = rVfcHandleRef.current;
         if (handle && typeof handle.el.cancelVideoFrameCallback === 'function') {
             try { handle.el.cancelVideoFrameCallback(handle.id); } catch { /* ignore detached cancel */ }
         }
         rVfcHandleRef.current = null;
-    }, []);
+    };
 
-    const scheduleRvfc = useCallback((el: HTMLVideoElement | null) => {
+    const scheduleRvfc = (el: HTMLVideoElement | null) => {
         cancelRvfc();
         if (!el || !rVfcCallbackRef.current || typeof el.requestVideoFrameCallback !== 'function' || !ctxRef.current.isPlaying) return;
         rVfcHandleRef.current = { el, id: el.requestVideoFrameCallback(rVfcCallbackRef.current) };
-    }, [cancelRvfc, ctxRef]);
+    };
 
-    const syncMountedDecks = useCallback((useStandbyDeck: boolean): boolean => {
+    const syncMountedDecks = (useStandbyDeck: boolean): boolean => {
         const prevPrimary = lastPrimaryElRef.current;
         const prevStandby = lastStandbyElRef.current;
         lastPrimaryElRef.current = videoRef.current;
@@ -75,20 +75,20 @@ export const useDualDeckLifecycle = (ctxRef: RefObject<{ isPlaying: boolean }>) 
             return forcedFallback;
         }
         return false;
-    }, [releaseDetachedDeck]);
+    };
 
-    const resetDecksToPrimary = useCallback(() => {
+    const resetDecksToPrimary = () => {
         activeDeckRef.current = 0;
         activeVideoRef.current = videoRef.current;
         setDeckVisibility(videoRef.current, true);
         setDeckVisibility(standbyVideoRef.current, false);
-    }, []);
+    };
 
-    const releaseAllVideoDecks = useCallback(() => {
+    const releaseAllVideoDecks = () => {
         cancelRvfc();
         releaseDetachedDeck(lastPrimaryElRef.current);
         releaseDetachedDeck(lastStandbyElRef.current);
-    }, [cancelRvfc, releaseDetachedDeck]);
+    };
 
     return {
         videoRef, standbyVideoRef, activeVideoRef, activeDeckRef, rVfcHandleRef, rVfcCallbackRef,

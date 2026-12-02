@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Activity, useCallback, useRef, useState } from "react";
+import React, { Activity, useRef, useState } from "react";
 import { getVideoHeadingPreset, is45LetterboxZoom, type SourceFrameIndex, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
@@ -81,7 +81,7 @@ interface StudioFramingControlsProps {
 }
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
-export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React.memo(({
+export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     draft, sourceFps, sourceFrameIndex, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
@@ -100,9 +100,9 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     };
     const toolbarRef = useClickOutside(closeIfOpen, '[data-keep-tool-tab]', activeToolTab !== null);
 
-    const onDefaultZoom = useCallback((v: number) => onDefaultFramingChange('zoom', v), [onDefaultFramingChange]);
-    const onDefaultPosX = useCallback((v: number) => onDefaultFramingChange('posX', v), [onDefaultFramingChange]);
-    const onDefaultPosY = useCallback((v: number) => onDefaultFramingChange('posY', v), [onDefaultFramingChange]);
+    const onDefaultZoom = (v: number) => onDefaultFramingChange('zoom', v);
+    const onDefaultPosX = (v: number) => onDefaultFramingChange('posX', v);
+    const onDefaultPosY = (v: number) => onDefaultFramingChange('posY', v);
 
     const isExpanded = activeToolTab === 'keyframes';
     const isLayoutOpen = activeToolTab === 'layout';
@@ -400,66 +400,4 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
             )}
         </div>
     );
-}, (prev, next) => {
-    if (prev.activeToolTab !== next.activeToolTab) return false;
-    if (next.activeToolTab === null) {
-        return prev.aspectRatio === next.aspectRatio
-            && (prev.draft.keyframes?.length ?? 0) === (next.draft.keyframes?.length ?? 0)
-            && (prev.draft.subtitles?.length ?? 0) === (next.draft.subtitles?.length ?? 0)
-            && prev.activeSubtitleCount === next.activeSubtitleCount;
-    }
-    if (next.activeToolTab === 'layout') {
-        return prev.draft === next.draft
-            && prev.aspectRatio === next.aspectRatio
-            && prev.defaultFraming === next.defaultFraming
-            && prev.canPanDefault === next.canPanDefault
-            && prev.isPlaying === next.isPlaying
-            && prev.isLetterboxActive === next.isLetterboxActive
-            && prev.liveClock === next.liveClock
-            && prev.zoomMin === next.zoomMin
-            && prev.zoomMax === next.zoomMax;
-    }
-    if (next.activeToolTab === 'subtitles') {
-        return prev.draft === next.draft
-            && prev.activeSubtitleCount === next.activeSubtitleCount
-            && prev.transcribe.isTranscribing === next.transcribe.isTranscribing
-            && prev.transcribe.progress === next.transcribe.progress
-            && prev.transcribe.errorMsg === next.transcribe.errorMsg
-            && prev.transcribe.generation === next.transcribe.generation;
-    }
-    if (next.activeToolTab === 'motion') {
-        return prev.draft === next.draft
-            && prev.storyStart === next.storyStart
-            && prev.isPlaying === next.isPlaying
-            && prev.isLetterboxActive === next.isLetterboxActive
-            && prev.liveClock === next.liveClock
-            && Math.round(prev.activeDisplayTime * 100) === Math.round(next.activeDisplayTime * 100);
-    }
-    if (next.activeToolTab === 'volume') {
-        return prev.draft === next.draft
-            && prev.isCurrentlyMuted === next.isCurrentlyMuted;
-    }
-    return prev.draft === next.draft
-        && prev.sourceFps === next.sourceFps
-        && prev.sourceFrameIndex === next.sourceFrameIndex
-        && prev.duration === next.duration
-        && prev.zoomMin === next.zoomMin
-        && prev.zoomMax === next.zoomMax
-        && prev.isPlaying === next.isPlaying
-        && prev.aspectRatio === next.aspectRatio
-        && prev.isTopBox45 === next.isTopBox45
-        && prev.isLetterboxActive === next.isLetterboxActive
-        && prev.canPanActive === next.canPanActive
-        && prev.existingKeyframeIndex === next.existingKeyframeIndex
-        && prev.activePreTime === next.activePreTime
-        && prev.activePostTime === next.activePostTime
-        && prev.activeKeyframeEasing === next.activeKeyframeEasing
-        && prev.kfEditSide === next.kfEditSide
-        && prev.activeSubtitleCount === next.activeSubtitleCount
-        && (Boolean(next.isPlaying) || (
-            Math.round(prev.activeFraming.zoom) === Math.round(next.activeFraming.zoom)
-            && Math.round(prev.activeFraming.posX) === Math.round(next.activeFraming.posX)
-            && Math.round(prev.activeFraming.posY) === Math.round(next.activeFraming.posY)
-        ));
-});
-StudioFramingControls.displayName = "StudioFramingControls";
+};

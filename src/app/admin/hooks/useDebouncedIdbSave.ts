@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import { set } from "idb-keyval";
 
 /**
@@ -23,7 +23,7 @@ export const useDebouncedIdbSave = <T,>(
         transformRef.current = transform;
     }, [transform]);
 
-    const persist = useCallback((value: T): Promise<void> => {
+    const persist = (value: T): Promise<void> => {
         const run = async () => {
             try {
                 const payload = transformRef.current ? transformRef.current(value) : value;
@@ -35,35 +35,35 @@ export const useDebouncedIdbSave = <T,>(
         const next = writeQueueRef.current.then(run, run);
         writeQueueRef.current = next;
         return next;
-    }, [key]);
+    };
 
-    const cancel = useCallback(() => {
+    const cancel = () => {
         if (timerRef.current) {
             clearTimeout(timerRef.current);
             timerRef.current = null;
         }
         hasPendingRef.current = false;
         pendingRef.current = null;
-    }, []);
+    };
 
-    const flush = useCallback(() => {
+    const flush = () => {
         if (!hasPendingRef.current) return;
         const latest = pendingRef.current as T;
         cancel();
         void persist(latest);
-    }, [cancel, persist]);
+    };
 
-    const scheduleSave = useCallback((value: T) => {
+    const scheduleSave = (value: T) => {
         pendingRef.current = value;
         hasPendingRef.current = true;
         if (timerRef.current) clearTimeout(timerRef.current);
         timerRef.current = setTimeout(flush, safeDelay);
-    }, [flush, safeDelay]);
+    };
 
-    const saveNow = useCallback(async (value: T) => {
+    const saveNow = async (value: T) => {
         cancel();
         await persist(value);
-    }, [cancel, persist]);
+    };
 
     const onFlush = useEffectEvent(flush);
 

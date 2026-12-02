@@ -46,10 +46,9 @@ const POS_Y_SNAP_OPTIONS = [
     { label: 'TOP', val: 100, title: 'Snap to Top edge (100%)' },
 ];
 
-export const KeyDiamondGlyph: React.FC<{ kind: 'snap' | 'glide' }> = React.memo(({ kind }) => (
+export const KeyDiamondGlyph: React.FC<{ kind: 'snap' | 'glide' }> = ({ kind }) => (
     <span aria-hidden="true" className="tpe-key-diamond" data-kind={kind} />
-));
-KeyDiamondGlyph.displayName = "KeyDiamondGlyph";
+);
 
 export const SnapCap: React.FC<{
     ariaLabel: string;
@@ -58,7 +57,7 @@ export const SnapCap: React.FC<{
     disabled?: boolean;
     disabledTitle?: string;
     onSelect: (val: number) => void;
-}> = React.memo(({ ariaLabel, value, options, disabled = false, disabledTitle, onSelect }) => (
+}> = ({ ariaLabel, value, options, disabled = false, disabledTitle, onSelect }) => (
     <div
         className="tpe-mode-cluster tpe-snap-cap"
         role="group"
@@ -84,8 +83,7 @@ export const SnapCap: React.FC<{
             );
         })}
     </div>
-));
-SnapCap.displayName = "SnapCap";
+);
 
 interface FramingControlTrioProps {
     isTopBox45: boolean;
@@ -111,7 +109,7 @@ interface FramingControlTrioProps {
 const PAN_LOCKED_HINT = "Zoom in to unlock horizontal pan";
 
 /** Shared ZOOM / PAN X / POS Y framing slider trio with SnapCaps, pan-slack lock awareness, and Alt+Click default reset. */
-export const FramingControlTrio: React.FC<FramingControlTrioProps> = React.memo(({
+export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
     isTopBox45,
     isLetterboxActive,
     canPanX,
@@ -192,8 +190,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = React.memo(
             </div>
         )}
     </>
-));
-FramingControlTrio.displayName = "FramingControlTrio";
+);
 
 export const KeyframeTimeChip: React.FC<{
     prefix: string;
@@ -205,7 +202,7 @@ export const KeyframeTimeChip: React.FC<{
     onSelect?: () => void;
     onCommitTime?: (nextTime: number) => void;
     onNudgeTime?: (deltaFrames: number) => void;
-}> = React.memo(({ prefix, time, active, accentColor, title, canNudgeNext = true, onSelect, onCommitTime, onNudgeTime }) => {
+}> = ({ prefix, time, active, accentColor, title, canNudgeNext = true, onSelect, onCommitTime, onNudgeTime }) => {
     const timeBtnRef = useRef<HTMLButtonElement>(null);
     const scheduleFocus = useSafeRaf();
     const buffered = useBufferedInput({
@@ -290,5 +287,4 @@ export const KeyframeTimeChip: React.FC<{
             )}
         </div>
     );
-});
-KeyframeTimeChip.displayName = "KeyframeTimeChip";
+};

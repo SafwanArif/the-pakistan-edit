@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useEffect } from "react";
 import type { Draft } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { DraftResolver } from "../utils/dataAccessors";
@@ -67,19 +67,19 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
         };
     }, []);
 
-    const bumpSlideGen = useCallback((slideNum: number): number => {
+    const bumpSlideGen = (slideNum: number): number => {
         const next = (slideGenRef.current.get(slideNum) ?? 0) + 1;
         slideGenRef.current.set(slideNum, next);
         return next;
-    }, []);
+    };
 
-    const applySlidePatch = useCallback((slideNum: number, image: string, imageWidth: number, imageHeight: number) => {
+    const applySlidePatch = (slideNum: number, image: string, imageWidth: number, imageHeight: number) => {
         const cur = latestRef.current;
         cur.onChange(DraftResolver.patchSlide(slideNum, { image, imageWidth, imageHeight, ...DEFAULT_IMAGE_FRAMING }, cur.draft));
-    }, [latestRef]);
+    };
 
     /** Proxies a remote image URL and records its natural dimensions. */
-    const resolve = useCallback((url: string, slideNum: number) => {
+    const resolve = (url: string, slideNum: number) => {
         if (!url || url.startsWith("/api/proxy") || !isSafeMediaUrl(url, false)) return;
 
         const cached = ASSET_CACHE.get(url);
@@ -108,10 +108,10 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
                 applySlidePatch(slideNum, proxied, dims.w, dims.h);
             }
         });
-    }, [applySlidePatch, bumpSlideGen]);
+    };
 
     /** Reads a local image upload losslessly via Object URL and records natural dimensions. */
-    const ingestFile = useCallback((file: File, slideNum: number) => {
+    const ingestFile = (file: File, slideNum: number) => {
         if (!file || file.size === 0) return;
         const mountSignal = mountAcRef.current?.signal;
         if (!mountSignal || mountSignal.aborted) return;
@@ -139,13 +139,13 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
             return;
         }
         void loadImageDimensions(objectUrl, mountSignal).then(applyOrRevoke);
-    }, [applySlidePatch, bumpSlideGen]);
+    };
 
     /** Resets image and focal framing fields on a slide to defaults. */
-    const clearAsset = useCallback((slideNum: number) => {
+    const clearAsset = (slideNum: number) => {
         bumpSlideGen(slideNum);
         applySlidePatch(slideNum, "", 0, 0);
-    }, [applySlidePatch, bumpSlideGen]);
+    };
 
     return { resolving, resolve, ingestFile, clearAsset };
 };

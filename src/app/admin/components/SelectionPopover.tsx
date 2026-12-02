@@ -34,7 +34,7 @@ interface SelectionPopoverProps {
  * 2027 Institutional Standard: SelectionPopover
  * Detached UI element isolated from 120Hz playback ticks via React.memo + discrete activeSceneTime.
  */
-export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
+export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     postMode,
     carouselDraft,
     onCarouselChange,
@@ -112,5 +112,4 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
             ))}
         </div>
     );
-});
-SelectionPopover.displayName = "SelectionPopover";
+};

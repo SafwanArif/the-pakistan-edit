@@ -60,7 +60,7 @@ const DIRECTION_STYLES = {
  * 3-tier mirrored ambient colour spill (far 72px, mid 24px, near 3px soft feather) at zIndex 1 behind `<video>`.
  * Each canvas is 384×180 (69,120 px > Chromium's 65,792 px GPU-acceleration threshold) so drawImage stays 100% in VRAM.
  */
-export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = React.memo(({
+export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = ({
     direction,
     translateY,
     visible = true,
@@ -92,6 +92,4 @@ export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = React.memo(({
             <div style={dirStyles.scrim} />
         </div>
     );
-});
-
-AmbientBlurStack.displayName = "AmbientBlurStack";
+};

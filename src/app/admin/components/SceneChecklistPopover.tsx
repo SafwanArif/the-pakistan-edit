@@ -29,7 +29,7 @@ const FADE_PRESETS: { id: FadePresetMode; label: string; title: string }[] = [
 
 const IMAGE_URL_RE = /^data:image\/|\.(?:png|jpe?g|webp|avif|gif)(?:[?#]|$)/i;
 
-export const FadePresetControl: React.FC<FadePresetControlProps> = React.memo(({
+export const FadePresetControl: React.FC<FadePresetControlProps> = ({
     sceneIdx, fadeInEnabled, fadeInPreset, fadeInDuration, fadeOutEnabled, fadeOutPreset, fadeOutDuration, defaultSide = 'out', inHint, outHint, isCardActive = false, onUpdate,
 }) => {
     const [side, setSide] = useState<'in' | 'out'>(defaultSide);
@@ -112,8 +112,7 @@ export const FadePresetControl: React.FC<FadePresetControlProps> = React.memo(({
             </div>
         </div>
     );
-});
-FadePresetControl.displayName = "FadePresetControl";
+};
 
 interface SceneChecklistPopoverProps {
     sceneMode: 'hook' | 'rehook' | 'setup';
@@ -219,7 +218,7 @@ export function getSceneCheckItems(
 }
 
 /** Card-specific social retention checklist popover for 01. The Hook, 02. Re-Hook, and 03. The Story. */
-export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = React.memo(({
+export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = ({
     sceneMode, scene, draft, sceneBounds, onUpdateScene,
 }) => {
     const [faceScan, setFaceScan] = useState<{ key: string; detected: boolean } | null>(null);
@@ -274,5 +273,4 @@ export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = React
             ))}
         </>
     );
-});
-SceneChecklistPopover.displayName = "SceneChecklistPopover";
+};

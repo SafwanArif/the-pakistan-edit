@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { wrapMediaTime, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { clampMediaTarget } from "./dualDeckHelpers";
@@ -77,27 +77,25 @@ export const useCompanionAudioLock = ({
     const lastAudioSnapAtRef = useRef(0);
     const consecutiveSnapFramesRef = useRef(0);
 
-    const resetDriftTrackers = useCallback(() => {
+    const resetDriftTrackers = () => {
         audioMasterStartedAtRef.current = 0;
         consecutiveSnapFramesRef.current = 0;
-    }, []);
+    };
 
-    const isDecoupledActive = useCallback(
-        () => ctxRef.current.playbackProfile === 'decoupled-audio-lock' && !companionAudioFailedRef.current,
-        [ctxRef]
-    );
-    const isAudioUnlocking = useCallback(() => unlockPromiseRef.current !== null, []);
+    const isDecoupledActive = () =>
+        ctxRef.current.playbackProfile === 'decoupled-audio-lock' && !companionAudioFailedRef.current;
+    const isAudioUnlocking = () => unlockPromiseRef.current !== null;
 
-    const pauseCompanionAudio = useCallback(() => {
+    const pauseCompanionAudio = () => {
         const audio = companionAudioRef.current;
         if (audio) {
             if (unlockPromiseRef.current) audio.muted = true;
             else if (!audio.paused) audio.pause();
         }
         resetDriftTrackers();
-    }, [resetDriftTrackers]);
+    };
 
-    const resetForNewSource = useCallback(() => {
+    const resetForNewSource = () => {
         companionAudioFailedRef.current = false;
         setFailedVideoSrc(null);
         unlockPromiseRef.current = null;
@@ -108,19 +106,19 @@ export const useCompanionAudioLock = ({
         avDiagRef.current.videoBufferingPauses = 0;
         avDiagRef.current.audioSnaps = 0;
         avDiagRef.current.lastError = null;
-    }, [avDiagRef, resetDriftTrackers]);
+    };
 
-    const syncDetachedAudioRef = useCallback(() => {
+    const syncDetachedAudioRef = () => {
         const prev = lastCompanionAudioElRef.current;
         lastCompanionAudioElRef.current = companionAudioRef.current;
         if (prev && prev !== companionAudioRef.current) releaseDetachedDeck(prev);
-    }, [releaseDetachedDeck]);
+    };
 
-    const releaseCompanionAudio = useCallback(() => {
+    const releaseCompanionAudio = () => {
         releaseDetachedDeck(lastCompanionAudioElRef.current);
-    }, [releaseDetachedDeck]);
+    };
 
-    const fallbackToNativeVideoAudio = useCallback((permanent = true) => {
+    const fallbackToNativeVideoAudio = (permanent = true) => {
         if (permanent) {
             companionAudioFailedRef.current = true;
             setFailedVideoSrc(ctxRef.current.videoSrc);
@@ -143,23 +141,23 @@ export const useCompanionAudioLock = ({
         }
         avDiagRef.current.companionAudioActive = false;
         avDiagRef.current.companionAudioFallback = permanent;
-    }, [audioOutputRef, avDiagRef, ctxRef, currentTimeRef, engineStateRef, getActiveVideo, resetDriftTrackers]);
+    };
 
-    const fallbackOnAudioPlayError = useCallback((err: unknown) => {
+    const fallbackOnAudioPlayError = (err: unknown) => {
         avDiagRef.current.lastError = formatMediaError(err);
         fallbackToNativeVideoAudio(!(err instanceof DOMException && err.name === 'NotAllowedError'));
-    }, [avDiagRef, fallbackToNativeVideoAudio]);
+    };
 
-    const handleCompanionAudioError = useCallback(() => {
+    const handleCompanionAudioError = () => {
         avDiagRef.current.lastError = 'CompanionAudioMediaError';
         fallbackToNativeVideoAudio(true);
-    }, [avDiagRef, fallbackToNativeVideoAudio]);
+    };
 
     /** Gracefully handles shorter audio tracks reaching EOF slightly before `<video>` (`A15`). */
     const handleCompanionAudioEnded = resetDriftTrackers;
 
     /** Synchronously primes `<audio>` (strictly muted) inside Play/Scrub-release gestures. */
-    const unlockCompanionAudio = useCallback(() => {
+    const unlockCompanionAudio = () => {
         if (!isDecoupledActive()) return;
         const audio = companionAudioRef.current;
         if (!audio || unlockedAudioElsRef.current.has(audio) || unlockPromiseRef.current) return;
@@ -171,9 +169,9 @@ export const useCompanionAudioLock = ({
             if (unlockPromiseRef.current === p) unlockPromiseRef.current = null;
         });
         unlockPromiseRef.current = p;
-    }, [isDecoupledActive]);
+    };
 
-    const syncCompanionAudioToTime = useCallback((targetMediaTime: number, shouldPause: boolean) => {
+    const syncCompanionAudioToTime = (targetMediaTime: number, shouldPause: boolean) => {
         const audio = companionAudioRef.current;
         if (!audio || !isDecoupledActive()) return;
         if (shouldPause) {
@@ -186,16 +184,16 @@ export const useCompanionAudioLock = ({
             const clamped = clampMediaTarget(targetMediaTime, getSafeDuration(audio, getActiveVideo()));
             if (Math.abs(audio.currentTime - clamped) > 0.045) safeSetMediaTime(audio, clamped);
         }
-    }, [getActiveVideo, isDecoupledActive, resetDriftTrackers]);
+    };
 
-    const handleCompanionAudioLoadedMetadata = useCallback(() => {
+    const handleCompanionAudioLoadedMetadata = () => {
         const audio = companionAudioRef.current;
         if (!audio || !isDecoupledActive() || engineStateRef.current === 'playing' || engineStateRef.current === 'priming') return;
         syncCompanionAudioToTime(wrapMediaTime(ctxRef.current.draft, currentTimeRef.current, getSafeDuration(getActiveVideo(), audio)), true);
-    }, [ctxRef, currentTimeRef, engineStateRef, getActiveVideo, isDecoupledActive, syncCompanionAudioToTime]);
+    };
 
     /** Signal-scoped buffering & drift monitor: auto-cleans on `signal.abort` (`A2`, `A4`). */
-    const attachMonitor = useCallback((video: HTMLVideoElement, audio: HTMLAudioElement, signal: AbortSignal) => {
+    const attachMonitor = (video: HTMLVideoElement, audio: HTMLAudioElement, signal: AbortSignal) => {
         if (signal.aborted) return;
         const timer = setInterval(() => {
             const ctx = ctxRef.current;
@@ -237,10 +235,10 @@ export const useCompanionAudioLock = ({
             }
         }, 250);
         signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-    }, [avDiagRef, ctxRef, engineStateRef, fallbackOnAudioPlayError, isDecoupledActive]);
+    };
 
     /** Linear, `AbortSignal`-scoped Video-First Painted-Frame Launch (`A1`, `A2`, `A3`, `A11`). */
-    const launchDecoupledAudioMaster = useCallback(async (video: HTMLVideoElement, signal: AbortSignal): Promise<boolean> => {
+    const launchDecoupledAudioMaster = async (video: HTMLVideoElement, signal: AbortSignal): Promise<boolean> => {
         const audio = companionAudioRef.current;
         if (!isDecoupledActive() || !audio) return false;
 
@@ -333,10 +331,10 @@ export const useCompanionAudioLock = ({
         engineStateRef.current = 'playing';
         attachMonitor(video, audio, signal);
         return true;
-    }, [attachMonitor, audioOutputRef, avDiagRef, ctxRef, currentTimeRef, engineStateRef, fallbackOnAudioPlayError, isDecoupledActive, resetDriftTrackers]);
+    };
 
     /** Video-Follower Lock tick inside `rVFC`: pulls muted video rate under 500ms drift, fast-relocks `.m4a` above 500ms. */
-    const applyVideoFollowerTick = useCallback((video: HTMLVideoElement, frameMediaTime: number): number => {
+    const applyVideoFollowerTick = (video: HTMLVideoElement, frameMediaTime: number): number => {
         const safeFrameTime = Number.isFinite(frameMediaTime) ? frameMediaTime : video.currentTime;
         const audio = companionAudioRef.current;
         const decoupled = isDecoupledActive();
@@ -366,13 +364,13 @@ export const useCompanionAudioLock = ({
             }
         }
         return audioRolling && audio ? audio.currentTime : safeFrameTime;
-    }, [avDiagRef, engineStateRef, isDecoupledActive]);
+    };
 
-    const getRollingCompanionAudioTime = useCallback((): number | null => {
+    const getRollingCompanionAudioTime = (): number | null => {
         const audio = companionAudioRef.current;
         return isDecoupledActive() && engineStateRef.current === 'playing' && audio && audio.readyState >= 1 && !audio.paused && !audio.seeking
             ? audio.currentTime : null;
-    }, [engineStateRef, isDecoupledActive]);
+    };
 
     return {
         companionAudioRef, isCompanionFallback, isDecoupledActive, isAudioUnlocking,

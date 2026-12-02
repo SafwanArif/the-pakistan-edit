@@ -66,7 +66,7 @@ const InlineTimeInput: React.FC<{
 };
 
 /** Compact scrollable list of editable subtitle rows with inline timing, join/insert, dual-speaker, and undo controls. */
-export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
+export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
     segments, onUpdateText, onUpdateTiming, onRemoveSeg, onSeekMedia, onToggleSpeaker, onJoinNext, onInsertAdjacent, onSplitDual, onMergeDual, alteredIds, onUndoRow, deletedNotice, onUndoDelete, onDismissDelete, focusRowId, onDidFocusRow, searchMatchIds, activeSearchRowId, searchScrollNonce,
 }) => {
     const [rowPrompt, setRowPrompt] = useState<{ id: string; mode: RowPromptMode } | null>(null);
@@ -264,5 +264,4 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
             {deletedNotice && deletedNotice.index >= segments.length && renderDeletedRow()}
         </div>
     );
-});
-SubtitleRowList.displayName = "SubtitleRowList";
+};

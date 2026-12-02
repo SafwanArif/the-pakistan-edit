@@ -34,7 +34,7 @@ interface SubtitleCleanupCardProps {
 }
 
 /** Interactive filler & stutter cleanup card with diff preview, inline edit, and undo. */
-export const SubtitleCleanupCard: React.FC<SubtitleCleanupCardProps> = React.memo(({
+export const SubtitleCleanupCard: React.FC<SubtitleCleanupCardProps> = ({
     suggestion, reviewIdx, pendingCount, cleanupEdit, canUndo,
     onSeek, onPrev, onNext, onDone, onChangeEdit, onSaveEdit, onAccept, onKeep, onUndo, onRemoveAll,
 }) => {
@@ -99,5 +99,4 @@ export const SubtitleCleanupCard: React.FC<SubtitleCleanupCardProps> = React.mem
             </div>
         </div>
     );
-});
-SubtitleCleanupCard.displayName = "SubtitleCleanupCard";
+};

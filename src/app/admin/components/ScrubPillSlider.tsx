@@ -34,7 +34,7 @@ export function parseScrubPillInput(raw: string, min: number, max: number, step 
 }
 
 /** 2026/2027 Fused Scrub-Bar: layers label, GPU-composited proportional fill track, and tabular readout in one compact pill. */
-export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
+export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
     label,
     value,
     min,
@@ -192,6 +192,4 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
             </div>
         </div>
     );
-});
-
-ScrubPillSlider.displayName = "ScrubPillSlider";
+};

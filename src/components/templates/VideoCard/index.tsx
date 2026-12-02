@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import {
     VideoDraft,
@@ -117,6 +117,52 @@ interface OverlayLayersProps {
     hideSubtitles?: boolean;
 }
 
+interface VideoSubtitleOverlayProps {
+    draft: VideoDraft;
+    activeScene: TimelineScene | null | undefined;
+    isOutro: boolean;
+    currentTime: number;
+    hideSubtitles: boolean;
+}
+
+const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
+    draft, activeScene, isOutro, currentTime, hideSubtitles,
+}) => {
+    const captionsOn = !hideSubtitles && !isOutro && shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false);
+    const activeSubtitle = captionsOn && draft.subtitles?.length
+        ? findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, currentTime, draft.videoDuration || 0))
+        : undefined;
+    if (!activeSubtitle) return null;
+
+    const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio);
+    const ccVertical = getSubtitleVerticalLayout(draft.aspectRatio, draft.subtitlePosition);
+    const ccFontSize = resolveSubtitleFontSize(draft);
+    const ccFontFamily = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || 'plus-jakarta']?.cssFamily || 'var(--font-plus-jakarta), sans-serif';
+    const ccBackdrop = draft.subtitleBackdrop || 'pill';
+    const speakerColorOn = draft.subtitleSpeakerColor !== false;
+    const dualLines = getDualSpeakerLines(activeSubtitle.text);
+
+    return (
+        <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
+            <span
+                dir="auto"
+                className="tpe-video-caption"
+                data-backdrop={ccBackdrop}
+                style={{
+                    color: speakerColorOn && !dualLines && activeSubtitle.speaker === 2 ? SPEAKER_2_HEX : '#fff',
+                    fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`,
+                }}
+            >
+                {dualLines
+                    ? dualLines.map((line, idx) => (
+                        <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff' }}>{line}</span>
+                    ))
+                    : activeSubtitle.text.trim()}
+            </span>
+        </div>
+    );
+};
+
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
 const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     draft, activeScene, isOutro, is45, is916, currentTime, headlineText, subtitleText,
@@ -127,17 +173,6 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const sourceText = activeScene?.sourceName || draft.sourceName;
     const preset = getVideoHeadingPreset(draft, draft.aspectRatio);
     const presetLayout = resolvePresetLayout(is45, is916, preset);
-
-    const captionsOn = !hideSubtitles && !isOutro && shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false);
-    const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio);
-    const ccVertical = getSubtitleVerticalLayout(draft.aspectRatio, draft.subtitlePosition);
-    const activeSubtitle = captionsOn && draft.subtitles?.length
-        ? findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, currentTime, draft.videoDuration || 0))
-        : undefined;
-
-    const ccFontSize = resolveSubtitleFontSize(draft);
-    const ccFontFamily = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || 'plus-jakarta']?.cssFamily || 'var(--font-plus-jakarta), sans-serif';
-    const ccBackdrop = draft.subtitleBackdrop || 'pill';
 
     const narrativeBlocks = (
         <>
@@ -187,29 +222,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
             )}
 
             {/* Live Voice-Detected Caption Overlay */}
-            {activeSubtitle && (() => {
-                const speakerColorOn = draft.subtitleSpeakerColor !== false;
-                const dualLines = getDualSpeakerLines(activeSubtitle.text);
-                return (
-                    <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
-                        <span
-                            dir="auto"
-                            className="tpe-video-caption"
-                            data-backdrop={ccBackdrop}
-                            style={{
-                                color: speakerColorOn && !dualLines && activeSubtitle.speaker === 2 ? SPEAKER_2_HEX : '#fff',
-                                fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`,
-                            }}
-                        >
-                            {dualLines
-                                ? dualLines.map((line, idx) => (
-                                    <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff' }}>{line}</span>
-                                ))
-                                : activeSubtitle.text.trim()}
-                        </span>
-                    </div>
-                );
-            })()}
+            <VideoSubtitleOverlay draft={draft} activeScene={activeScene} isOutro={isOutro} currentTime={currentTime} hideSubtitles={hideSubtitles} />
 
             {/* Footer: Footage & Source */}
             {(creditText || sourceText) && (
@@ -295,11 +308,11 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const is916 = draft.aspectRatio === '9:16';
     const is45 = draft.aspectRatio === '4:5';
     const [mediaNaturalAspect, setMediaNaturalAspect] = useState<number>(() => getInitialMediaAspect(draft));
-    const handleAspectDetected = useCallback((aspect: number) => {
+    const handleAspectDetected = (aspect: number) => {
         if (!Number.isFinite(aspect) || aspect <= 0) return;
         setMediaNaturalAspect(aspect);
         onMediaAspectChange?.(aspect);
-    }, [onMediaAspectChange]);
+    };
     const safeAspect = sanitizeAspect(mediaNaturalAspect);
 
     const { scene: activeScene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, currentTime);
@@ -364,10 +377,9 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const isServerIngest = videoSrc.startsWith('/api/video/ingest');
     const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : (isMasterMedia && companionAudioUrl ? companionAudioUrl : videoSrc);
     const standbyVideoSrc = isServerIngest ? appendIngestQuery(videoSrc, 'deck=standby') : videoSrc;
-    const keyframeTimes = useMemo(
-        () => (isMasterMedia ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex)) : undefined),
-        [isMasterMedia, draft.sourceKeyframeTimes, draft.sourceFrameIndex]
-    );
+    const keyframeTimes = isMasterMedia
+        ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
+        : undefined;
     const useStandbyDeck = hasVideoElement && shouldUseStandbyDeck(draft, isCompactOrTouch);
 
     const {
@@ -394,18 +406,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, logoWordmarkDriveRef, liveClock,
     });
 
-    const {
-        enableMotion, enableLogo, motionWordmark, starCues, sheenCues, sheenDirection, outroSheen, outroSheenDirection, starMorphDuration, starHoldDuration,
-        starScale, starSpinMode, starSequence, starHoldFeel,
-    } = draft;
-    const { logoMotionConfig, outroMotionConfig } = useMemo(
-        () => buildLogoMotionConfigs(
-            { enableMotion, enableLogo, motionWordmark, starCues, sheenCues, sheenDirection, outroSheen, outroSheenDirection, starMorphDuration, starHoldDuration, starScale, starSpinMode, starSequence, starHoldFeel },
-            starPreviewNonce,
-            sheenPreviewNonce
-        ),
-        [enableMotion, enableLogo, motionWordmark, starCues, sheenCues, sheenDirection, outroSheen, outroSheenDirection, starMorphDuration, starHoldDuration, starScale, starSpinMode, starSequence, starHoldFeel, starPreviewNonce, sheenPreviewNonce]
-    );
+    const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
 
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const progressPercent = clamp((currentTime / (getTotalVideoDuration(draft) || 1)) * 100, 0, 100);
@@ -568,8 +569,5 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 };
 
 /** Unified video renderer supporting 4:5 Contain, 9:16 Full-Bleed, and 16:9 Landscape formats. */
-export const VideoCard: React.FC<VideoCardProps> = React.memo((props) =>
-    props.overlayOnly ? <VideoCardOverlayOnly {...props} /> : <VideoCardInteractive {...props} />
-);
-
-VideoCard.displayName = "VideoCard";
+export const VideoCard: React.FC<VideoCardProps> = (props) =>
+    props.overlayOnly ? <VideoCardOverlayOnly {...props} /> : <VideoCardInteractive {...props} />;

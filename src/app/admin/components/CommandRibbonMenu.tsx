@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import type { PostMode } from "@/types/news";
 import { CarouselIcon, VideoIcon } from "@/components/icons/TPEIcons";
 import { TPEVectorLogo, type LogoMotionConfig } from "@/components/templates/TPEVectorLogo";
@@ -27,7 +27,7 @@ const FX_GLOSSARY_ITEMS: readonly [token: string, label: string, fx: string][] =
 ];
 
 /** Brand logo trigger and native top-layer popover menu for studio mode switching, formatting glossary, and draft reset. */
-export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({ mode, onModeChange, onReset, disabled = false }) => {
+export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onModeChange, onReset, disabled = false }) => {
     const menuId = useId();
     const menuRef = useRef<HTMLDivElement>(null);
     const [isOpen, setIsOpen] = useState(false);
@@ -38,7 +38,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
         if (disabled && menuRef.current?.matches(":popover-open")) menuRef.current.hidePopover();
     }, [disabled]);
 
-    const logoMotionConfig = useMemo<LogoMotionConfig>(() => ({ previewNonce: animationNonce }), [animationNonce]);
+    const logoMotionConfig: LogoMotionConfig = { previewNonce: animationNonce };
 
     const handleReset = () => {
         if (!onReset) return;
@@ -132,5 +132,4 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
             </div>
         </div>
     );
-});
-CommandRibbonMenu.displayName = "CommandRibbonMenu";
+};

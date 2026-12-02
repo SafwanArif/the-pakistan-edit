@@ -118,7 +118,7 @@ const applySheenDom = (refs: SheenDomRefs, progress: number, direction: SheenDir
  * 2027 Professional Quality Vector Logo (Unified SVG Standard)
  * Drives wordmark wipe and on-demand P. dot -> Pakistan Flag star -> dot spin via SVG DOM refs at native VSync.
  */
-export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
+export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
     scale = 1, showWordmark = true, animateWordmark = false, wordmarkStartTime = 0,
     externalDriveRef, motionConfig, decorative = false, exportMask,
 }) => {
@@ -370,6 +370,4 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
             )}
         </svg>
     );
-});
-
-TPEVectorLogo.displayName = "TPEVectorLogo";
+};

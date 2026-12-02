@@ -24,7 +24,7 @@ const renderMeta = (prefix: string, text: string) => (
  * 2027 Institutional Standard: NewsCard (Restored Narrative)
  * Pure visual component with full narrative fidelity and asset resolution.
  */
-export const NewsCard: React.FC<NewsCardProps> = React.memo(({ draft, step = 1, platform = 'instagram' }) => {
+export const NewsCard: React.FC<NewsCardProps> = ({ draft, step = 1, platform = 'instagram' }) => {
     const maxStep = 2 + (Array.isArray(draft.extraSlides) ? draft.extraSlides.length : 0);
     const safeStep = Number.isFinite(step) ? clamp(Math.trunc(step), 1, maxStep) : 1;
     const totalSteps = Math.max(safeStep, getSlideCount(draft));
@@ -141,6 +141,6 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({ draft, step = 1, 
             </div>
         </div>
     );
-});
+};
 
 NewsCard.displayName = "NewsCard";

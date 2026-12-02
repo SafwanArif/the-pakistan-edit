@@ -116,12 +116,10 @@ export const useEditorialState = () => {
 
     const commitToHistory = useCallback((draftToCommit: Draft) => {
         setHasPendingEdit(false);
-        setHistoryState((prev) => {
-            const next = pushHistoryEntry(prev, draftToCommit);
-            historyRef.current = next;
-            pruneUnreferencedBlobs([...next.stack, activeDraftRef.current]);
-            return next;
-        });
+        const next = pushHistoryEntry(historyRef.current, draftToCommit);
+        historyRef.current = next;
+        setHistoryState(next);
+        pruneUnreferencedBlobs([...next.stack, activeDraftRef.current]);
     }, [pruneUnreferencedBlobs]);
 
     useEffect(() => {

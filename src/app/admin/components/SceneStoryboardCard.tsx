@@ -411,11 +411,14 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     <SceneMediaUrlInput
                         value={scene.mediaUrl || ''}
                         sceneId={scene.id}
-                        onCommit={(nextUrl) => onUpdateScene(idx, {
-                            mediaUrl: nextUrl,
-                            mediaName: undefined,
-                            ...(hasVideo && !nextUrl ? { mediaType: 'video' } : {}),
-                        })}
+                        onCommit={(nextUrl) => {
+                            const isImplicitImage = Boolean(nextUrl && (/^data:image\//i.test(nextUrl) || /\.(png|jpe?g|webp|gif|svg|avif)(?:[?#]|$)/i.test(nextUrl)));
+                            onUpdateScene(idx, {
+                                mediaUrl: nextUrl,
+                                mediaName: undefined,
+                                ...(isImplicitImage ? { mediaType: 'image' as const } : hasVideo && !nextUrl ? { mediaType: 'video' as const } : {}),
+                            });
+                        }}
                     />
                     <label className="tpe-upload-label tpe-scene-broll-upload" title="Upload custom video or photo for this angle">
                         UPLOAD

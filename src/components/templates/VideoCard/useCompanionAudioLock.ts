@@ -98,6 +98,7 @@ export const useCompanionAudioLock = ({
 
     const resetForNewSource = useCallback(() => {
         companionAudioFailedRef.current = false;
+        setFailedVideoSrc(null);
         unlockPromiseRef.current = null;
         lastVideoRateAdjustAtRef.current = 0;
         lastAudioSnapAtRef.current = 0;

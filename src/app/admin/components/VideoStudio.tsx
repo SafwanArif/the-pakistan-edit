@@ -4,6 +4,7 @@ import { useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
 import { useExportController } from "../hooks/useExportController";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { VideoDraftForm } from "./VideoDraftForm";
 import { StudioVideoMonitor } from "./StudioVideoMonitor";
 import { TimelineStoryboard } from "./TimelineStoryboard";
@@ -21,6 +22,7 @@ interface VideoStudioProps {
  */
 export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const { exportStatus, isExporting, closeExport, cancelExport, runExport } = useExportController();
+    const isMobileViewport = useMediaQuery("(max-width: 900px)");
     const [isMobileScenesOpen, setIsMobileScenesOpen] = useState(false);
     const [isCardScrubbing, setIsCardScrubbing] = useState(false);
     const [cardScrubTime, setCardScrubTime] = useState<number | null>(null);
@@ -178,7 +180,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                     <TimelineStoryboard
                         draft={videoDraft}
                         onChange={updateVideoDraft}
-                        currentTime={currentTime}
+                        currentTime={isMobileViewport && !isMobileScenesOpen ? 0 : currentTime}
                         liveClock={liveClock}
                         isPlaying={isPlaying}
                         seekTo={seekTo}

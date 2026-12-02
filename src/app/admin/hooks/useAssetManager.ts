@@ -17,12 +17,33 @@ const DEFAULT_IMAGE_FRAMING = {
     imagePosY_Square: 50,
 };
 
+const ASSET_DIM_TIMEOUT_MS = 15_000;
+
 const cacheAsset = (url: string, entry: { image: string; w: number; h: number }) => {
     if (ASSET_CACHE.size >= MAX_CACHE_ENTRIES && !ASSET_CACHE.has(url)) {
         const oldest = ASSET_CACHE.keys().next().value;
         if (oldest !== undefined) ASSET_CACHE.delete(oldest);
     }
     ASSET_CACHE.set(url, entry);
+};
+
+const loadImageDimensions = (src: string, mountSignal: AbortSignal): Promise<{ w: number; h: number } | null> => {
+    if (mountSignal.aborted) return Promise.resolve(null);
+    return new Promise((resolveImg) => {
+        const img = new Image();
+        const combined = AbortSignal.any([mountSignal, AbortSignal.timeout(ASSET_DIM_TIMEOUT_MS)]);
+        let settled = false;
+        const done = (dims: { w: number; h: number } | null) => {
+            if (settled) return;
+            settled = true;
+            if (!dims) img.src = "";
+            resolveImg(dims);
+        };
+        img.addEventListener("load", () => done({ w: img.naturalWidth || img.width || 1080, h: img.naturalHeight || img.height || 1350 }), { once: true, signal: combined });
+        img.addEventListener("error", () => done(null), { once: true, signal: combined });
+        combined.addEventListener("abort", () => done(null), { once: true });
+        img.src = src;
+    });
 };
 
 /**
@@ -32,9 +53,8 @@ const cacheAsset = (url: string, entry: { image: string; w: number; h: number })
 export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     const [resolving, setResolving] = useState(false);
     const activeRequests = useRef(new Set<string>());
-    const inFlightImages = useRef(new Set<{ img: HTMLImageElement; cancel: () => void }>());
     const slideGenRef = useRef(new Map<number, number>());
-    const isMountedRef = useRef(true);
+    const mountAcRef = useRef<AbortController | null>(null);
     const draftRef = useRef(draft);
     const onChangeRef = useRef(onChange);
 
@@ -44,49 +64,23 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     });
 
     useEffect(() => {
-        isMountedRef.current = true;
-        const images = inFlightImages.current;
+        const ac = new AbortController();
+        mountAcRef.current = ac;
         return () => {
-            isMountedRef.current = false;
-            for (const entry of Array.from(images)) {
-                entry.img.src = "";
-                entry.cancel();
-            }
-            images.clear();
+            ac.abort();
+            if (mountAcRef.current === ac) mountAcRef.current = null;
         };
     }, []);
 
-    const bumpSlideGen = (slideNum: number): number => {
+    const bumpSlideGen = useCallback((slideNum: number): number => {
         const next = (slideGenRef.current.get(slideNum) ?? 0) + 1;
         slideGenRef.current.set(slideNum, next);
         return next;
-    };
+    }, []);
 
-    const applySlidePatch = (slideNum: number, image: string, imageWidth: number, imageHeight: number) => {
+    const applySlidePatch = useCallback((slideNum: number, image: string, imageWidth: number, imageHeight: number) => {
         onChangeRef.current(DraftResolver.patchSlide(slideNum, { image, imageWidth, imageHeight, ...DEFAULT_IMAGE_FRAMING }, draftRef.current));
-    };
-
-    const loadImageDimensions = (src: string): Promise<{ w: number; h: number } | null> =>
-        new Promise((resolveImg) => {
-            const img = new Image();
-            let settled = false;
-            const entry = {
-                img,
-                cancel: () => done(null),
-            };
-            const done = (dims: { w: number; h: number } | null) => {
-                if (settled) return;
-                settled = true;
-                img.onload = null;
-                img.onerror = null;
-                inFlightImages.current.delete(entry);
-                resolveImg(dims);
-            };
-            inFlightImages.current.add(entry);
-            img.onload = () => done({ w: img.naturalWidth || img.width || 1080, h: img.naturalHeight || img.height || 1350 });
-            img.onerror = () => done(null);
-            img.src = src;
-        });
+    }, []);
 
     /** Proxies a remote image URL and records its natural dimensions. */
     const resolve = useCallback((url: string, slideNum: number) => {
@@ -99,6 +93,9 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
             return;
         }
 
+        const mountSignal = mountAcRef.current?.signal;
+        if (!mountSignal || mountSignal.aborted) return;
+
         const reqKey = `${slideNum}:${url}`;
         if (activeRequests.current.has(reqKey)) return;
         const gen = bumpSlideGen(slideNum);
@@ -106,25 +103,27 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
         setResolving(true);
 
         const proxied = `/api/proxy/asset?url=${encodeURIComponent(url)}`;
-        void loadImageDimensions(proxied).then((dims) => {
+        void loadImageDimensions(proxied, mountSignal).then((dims) => {
             activeRequests.current.delete(reqKey);
-            if (isMountedRef.current) setResolving(activeRequests.current.size > 0);
+            if (!mountSignal.aborted) setResolving(activeRequests.current.size > 0);
             if (!dims) return;
             cacheAsset(url, { image: proxied, ...dims });
-            if (isMountedRef.current && slideGenRef.current.get(slideNum) === gen) {
+            if (!mountSignal.aborted && slideGenRef.current.get(slideNum) === gen) {
                 applySlidePatch(slideNum, proxied, dims.w, dims.h);
             }
         });
-    }, []);
+    }, [applySlidePatch, bumpSlideGen]);
 
     /** Reads a local image upload losslessly via Object URL and records natural dimensions. */
     const ingestFile = useCallback((file: File, slideNum: number) => {
         if (!file || file.size === 0) return;
+        const mountSignal = mountAcRef.current?.signal;
+        if (!mountSignal || mountSignal.aborted) return;
         const gen = bumpSlideGen(slideNum);
         const objectUrl = URL.createObjectURL(file);
 
         const applyOrRevoke = (dims: { w: number; h: number } | null) => {
-            if (!dims || !isMountedRef.current || slideGenRef.current.get(slideNum) !== gen) {
+            if (!dims || mountSignal.aborted || slideGenRef.current.get(slideNum) !== gen) {
                 revokeBlobUrl(objectUrl);
                 return;
             }
@@ -137,17 +136,20 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
                     try { applyOrRevoke({ w: bitmap.width, h: bitmap.height }); }
                     finally { bitmap.close(); }
                 })
-                .catch(() => loadImageDimensions(objectUrl).then(applyOrRevoke));
+                .catch(() => {
+                    if (mountSignal.aborted) { revokeBlobUrl(objectUrl); return; }
+                    return loadImageDimensions(objectUrl, mountSignal).then(applyOrRevoke);
+                });
             return;
         }
-        void loadImageDimensions(objectUrl).then(applyOrRevoke);
-    }, []);
+        void loadImageDimensions(objectUrl, mountSignal).then(applyOrRevoke);
+    }, [applySlidePatch, bumpSlideGen]);
 
     /** Resets image and focal framing fields on a slide to defaults. */
     const clearAsset = useCallback((slideNum: number) => {
         bumpSlideGen(slideNum);
         applySlidePatch(slideNum, "", 0, 0);
-    }, []);
+    }, [applySlidePatch, bumpSlideGen]);
 
     return { resolving, resolve, ingestFile, clearAsset };
 };

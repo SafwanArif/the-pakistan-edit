@@ -8,7 +8,7 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import {
     assertDiskHeadroom, CACHE_DIR, computeExportVbvCeiling, createFfmpegProgressListener, createFileWebStream,
     createNdjsonResponse, fileExists, getFilterComplexScriptFlag, getWorkerThreadCount, guardLocalMediaRoute,
-    handleRouteError, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE, spawnExec, sweepStaleExportFiles, withExportSlot,
+    handleRouteError, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE, spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { buildAssSubtitles, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
 import { build45ProgressBarYExpr, buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages, OV_SCALE_FLAGS, OVERLAY_OUTPUT_TAIL } from "@/lib/server/ffmpegSceneGraph";
@@ -121,6 +121,8 @@ export async function POST(request: Request) {
             signal: AbortSignal,
             onProgress?: (evt: { stage: string; percent: number; speed?: string; etaSec?: number }) => void
         ): Promise<{ outPath: string; exportId: string; sizeBytes: number }> => {
+            const releasePins: Array<() => void> = [pinCachedMedia([masterPath])];
+            try {
             await fs.promises.mkdir(CACHE_DIR, { recursive: true });
             await assertDiskHeadroom();
             onProgress?.({ stage: "PREPARING TIMELINE & MOTION GRAPHICS...", percent: 20 });
@@ -223,8 +225,9 @@ export async function POST(request: Request) {
 
                 const rawCustomBlob = formData.get(`sceneMedia_${i}`);
                 const customMediaBlob = rawCustomBlob instanceof Blob && rawCustomBlob.size > 0 ? rawCustomBlob : null;
-                const isImage = s.mediaType === "image" && customMediaBlob !== null;
+                const isImage = customMediaBlob !== null && (s.mediaType === "image" || customMediaBlob.type.startsWith("image/"));
                 const cachedSceneVideo = !customMediaBlob && s.mediaType !== "image" ? await resolveCachedVideoPath(s.mediaUrl) : null;
+                if (cachedSceneVideo) releasePins.push(pinCachedMedia([cachedSceneVideo]));
 
                 let srcPath = masterPath;
                 let srcInfo = masterInfo;
@@ -266,25 +269,28 @@ export async function POST(request: Request) {
 
                         if ((rawStart > loopStart + 0.05 && firstPassDur < dur - 0.05) || (loopStart > 0.05 && dur > firstPassDur + 0.05)) {
                             const passes: { start: number; dur: number; input: number }[] = [{ start: rawStart, dur: Math.min(dur, firstPassDur), input: mediaIdx }];
-                            args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(3), "-t", passes[0]!.dur.toFixed(3), "-i", srcPath);
+                            args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", passes[0]!.dur.toFixed(6), "-i", srcPath);
                             let rem = dur - passes[0]!.dur;
-                            while (rem > 0.05 && passes.length < 32) {
+                            while (rem > 0.005 && passes.length < 64) {
                                 const take = Math.min(rem, loopSpanDur);
                                 const idx = inputIdx++;
-                                args.push("-fflags", "+genpts+discardcorrupt", "-ss", loopStart.toFixed(3), "-t", take.toFixed(3), "-i", srcPath);
+                                args.push("-fflags", "+genpts+discardcorrupt", "-ss", loopStart.toFixed(6), "-t", take.toFixed(6), "-i", srcPath);
                                 passes.push({ start: loopStart, dur: take, input: idx });
                                 rem -= take;
                             }
+                            if (rem > 0.05) {
+                                throw new Error(`Scene ${i + 1} loop span is too short for its ${dur.toFixed(1)}s duration.`);
+                            }
                             customLoopVideoSource = `v_loop_src_${i}`;
                             const vPads = passes.map((p, k) => {
-                                filters.push(`[${p.input}:v]setpts=PTS-STARTPTS[vt_${i}_${k}]`);
+                                filters.push(`[${p.input}:V]fps=${targetFps},setpts=PTS-STARTPTS,trim=duration=${p.dur.toFixed(6)}[vt_${i}_${k}]`);
                                 return `[vt_${i}_${k}]`;
                             });
                             filters.push(`${vPads.join("")}concat=n=${passes.length}:v=1:a=0[${customLoopVideoSource}]`);
                             if (srcInfo.hasAudio && exportAudioVol > 0) {
                                 customLoopAudioSource = `a_loop_src_${i}`;
                                 const aPads = passes.map((p, k) => {
-                                    filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(3)},atrim=0:${p.dur.toFixed(3)}[at_${i}_${k}]`);
+                                    filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)}[at_${i}_${k}]`);
                                     return `[at_${i}_${k}]`;
                                 });
                                 filters.push(`${aPads.join("")}concat=n=${passes.length}:v=0:a=1[${customLoopAudioSource}]`);
@@ -428,6 +434,9 @@ export async function POST(request: Request) {
             const stat = await fs.promises.stat(outPath);
             if (signal.aborted) throw new Error("Export aborted");
             return { outPath, exportId, sizeBytes: stat.size };
+            } finally {
+                for (const release of releasePins) release();
+            }
         };
 
         const detachOutputFromCleanup = (pathToKeep: string) => {

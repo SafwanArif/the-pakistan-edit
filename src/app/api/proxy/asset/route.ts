@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
-import dns from "dns/promises";
-import net from "net";
+import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import { Readable } from "node:stream";
 import { createByteLimitTransform } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
@@ -8,9 +11,11 @@ export const dynamic = "force-dynamic";
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_URL_LENGTH = 4096;
+const MAX_REDIRECTS = 3;
 const ALLOWED_PORTS = new Set(["", "80", "443"]);
 const BLOCKED_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "::", "0.0.0.0", "metadata.google.internal"]);
 const VALID_IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const normalizeHost = (raw: string): string =>
     raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0]?.replace(/\.+$/, "") ?? "";
@@ -80,15 +85,30 @@ const isPrivateOrReservedHost = (rawHost: string): boolean => {
     return net.isIPv6(host) || host.includes(":") ? isPrivateIpv6(host) : false;
 };
 
-/** Proxies external image assets with CORS headers for in-browser canvas export. */
-export async function GET(request: Request) {
-    const imageUrl = new URL(request.url).searchParams.get("url");
-    if (!imageUrl || imageUrl.length > MAX_URL_LENGTH) {
+interface PinnedAddress {
+    address: string;
+    family: 4 | 6;
+}
+
+const PROXY_REQUEST_HEADERS: Readonly<Record<string, string>> = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Sec-Fetch-Dest": "image",
+    "Sec-Fetch-Mode": "no-cors",
+    "Sec-Fetch-Site": "cross-site",
+    "Referer": "https://www.google.com/",
+};
+
+const validateAndPinTarget = async (
+    rawUrl: string,
+    signal: AbortSignal
+): Promise<{ parsedUrl: URL; pinned: PinnedAddress } | NextResponse> => {
+    if (!rawUrl || rawUrl.length > MAX_URL_LENGTH) {
         return NextResponse.json({ error: "Missing or invalid URL parameter" }, { status: 400 });
     }
-
     let parsedUrl: URL;
-    try { parsedUrl = new URL(imageUrl); } catch { return NextResponse.json({ error: "Invalid URL" }, { status: 400 }); }
+    try { parsedUrl = new URL(rawUrl); } catch { return NextResponse.json({ error: "Invalid URL" }, { status: 400 }); }
 
     const cleanHost = normalizeHost(parsedUrl.hostname);
     if (
@@ -100,58 +120,137 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
     }
 
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
-
-    if (net.isIP(cleanHost) === 0) {
-        try {
-            const resolved = await new Promise<Array<{ address: string }>>((resolveDns, rejectDns) => {
-                if (signal.aborted) { rejectDns(new Error("DNS lookup aborted")); return; }
-                const onAbort = () => rejectDns(new Error("DNS lookup aborted"));
-                signal.addEventListener("abort", onAbort, { once: true });
-                dns.lookup(cleanHost, { all: true }).then(
-                    (res) => { signal.removeEventListener("abort", onAbort); resolveDns(res); },
-                    (err) => { signal.removeEventListener("abort", onAbort); rejectDns(err); }
-                );
-            });
-            if (resolved.length === 0 || resolved.some((entry) => isPrivateOrReservedHost(entry.address))) {
-                return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
-            }
-        } catch {
-            return NextResponse.json({ error: "Failed to resolve target host" }, { status: 400 });
-        }
+    const ipKind = net.isIP(cleanHost);
+    if (ipKind === 4 || ipKind === 6) {
+        return { parsedUrl, pinned: { address: cleanHost, family: ipKind } };
     }
 
     try {
-        const response = await fetch(parsedUrl.toString(), {
-            signal,
-            redirect: "error",
-            headers: {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Sec-Fetch-Dest": "image",
-                "Sec-Fetch-Mode": "no-cors",
-                "Sec-Fetch-Site": "cross-site",
-                "Referer": "https://www.google.com/",
-            },
+        const resolved = await new Promise<Array<{ address: string; family: number }>>((resolveDns, rejectDns) => {
+            if (signal.aborted) { rejectDns(signal.reason ?? new DOMException("DNS lookup aborted", "AbortError")); return; }
+            const onAbort = () => rejectDns(signal.reason ?? new DOMException("DNS lookup aborted", "AbortError"));
+            signal.addEventListener("abort", onAbort, { once: true });
+            dns.lookup(cleanHost, { all: true }).then(
+                (res) => { signal.removeEventListener("abort", onAbort); resolveDns(res); },
+                (err) => { signal.removeEventListener("abort", onAbort); rejectDns(err); }
+            );
         });
+        if (resolved.length === 0 || resolved.some((entry) => isPrivateOrReservedHost(entry.address))) {
+            return NextResponse.json({ error: "Unsupported URL target" }, { status: 400 });
+        }
+        const first = resolved[0]!;
+        const family: 4 | 6 = first.family === 6 || net.isIPv6(first.address) ? 6 : 4;
+        return { parsedUrl, pinned: { address: first.address, family } };
+    } catch (err) {
+        if (signal.aborted) throw err;
+        return NextResponse.json({ error: "Failed to resolve target host" }, { status: 400 });
+    }
+};
 
-        const cancelBody = () => response.body?.cancel().catch(() => {});
-        if (!response.ok) { await cancelBody(); return NextResponse.json({ error: `Upstream fault: ${response.status}` }, { status: 502 }); }
+/** Opens an HTTP/HTTPS GET pinned to the pre-validated IP (prevents DNS rebinding TOCTOU while keeping TLS SNI). */
+const openPinnedGet = (parsedUrl: URL, pinned: PinnedAddress, signal: AbortSignal): Promise<http.IncomingMessage> =>
+    new Promise((resolveReq, rejectReq) => {
+        if (signal.aborted) { rejectReq(signal.reason ?? new DOMException("Aborted", "AbortError")); return; }
+        const isHttps = parsedUrl.protocol === "https:";
+        const cleanHost = normalizeHost(parsedUrl.hostname);
+        const port = parsedUrl.port ? Number(parsedUrl.port) : (isHttps ? 443 : 80);
+        const pinnedLookup = (
+            _hostname: string,
+            options: unknown,
+            cb: (err: NodeJS.ErrnoException | null, address: string | Array<{ address: string; family: number }>, family?: number) => void
+        ) => {
+            if (options && typeof options === "object" && (options as { all?: boolean }).all) {
+                cb(null, [{ address: pinned.address, family: pinned.family }]);
+            } else {
+                cb(null, pinned.address, pinned.family);
+            }
+        };
 
-        const mime = (response.headers.get("content-type") || "").split(";")[0]?.trim().toLowerCase() ?? "";
+        const req = (isHttps ? https : http).request(
+            {
+                protocol: parsedUrl.protocol,
+                hostname: parsedUrl.hostname,
+                port,
+                path: `${parsedUrl.pathname}${parsedUrl.search}`,
+                method: "GET",
+                headers: { ...PROXY_REQUEST_HEADERS, Host: parsedUrl.host },
+                lookup: pinnedLookup as unknown as http.RequestOptions["lookup"],
+                ...(isHttps ? { servername: net.isIP(cleanHost) === 0 ? cleanHost : undefined } : {}),
+                signal,
+            },
+            (res) => resolveReq(res)
+        );
+        req.on("error", rejectReq);
+        req.end();
+    });
+
+/** Proxies external image assets with DNS-pinned SSRF protection and up to 3 validated redirect hops. */
+export async function GET(request: Request) {
+    if (request.signal.aborted) return new Response(null, { status: 499 });
+    const imageUrl = new URL(request.url).searchParams.get("url");
+    if (!imageUrl || imageUrl.length > MAX_URL_LENGTH) {
+        return NextResponse.json({ error: "Missing or invalid URL parameter" }, { status: 400 });
+    }
+
+    const timeoutSignal = AbortSignal.timeout(10_000);
+    const signal = AbortSignal.any([request.signal, timeoutSignal]);
+
+    try {
+        let currentUrl = imageUrl;
+        let response: http.IncomingMessage | null = null;
+
+        for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            const target = await validateAndPinTarget(currentUrl, signal);
+            if (target instanceof NextResponse) return target;
+
+            const res = await openPinnedGet(target.parsedUrl, target.pinned, signal);
+            const status = res.statusCode ?? 0;
+
+            if (REDIRECT_STATUSES.has(status)) {
+                const location = res.headers.location;
+                res.resume();
+                res.destroy();
+                if (!location || hop === MAX_REDIRECTS) {
+                    return NextResponse.json({ error: "Too many redirects" }, { status: 502 });
+                }
+                try { currentUrl = new URL(location, target.parsedUrl).toString(); } catch {
+                    return NextResponse.json({ error: "Invalid redirect URL" }, { status: 502 });
+                }
+                continue;
+            }
+
+            response = res;
+            break;
+        }
+
+        if (!response) return NextResponse.json({ error: "Upstream fault" }, { status: 502 });
+        const status = response.statusCode ?? 0;
+        const destroyBody = () => { response.resume(); response.destroy(); };
+        if (status < 200 || status >= 300) {
+            destroyBody();
+            return NextResponse.json({ error: `Upstream fault: ${status}` }, { status: 502 });
+        }
+
+        const rawContentType = Array.isArray(response.headers["content-type"])
+            ? response.headers["content-type"][0]
+            : response.headers["content-type"];
+        const mime = (rawContentType || "").split(";")[0]?.trim().toLowerCase() ?? "";
         if (!VALID_IMAGE_MIME_RE.test(mime) || mime.includes("svg")) {
-            await cancelBody();
+            destroyBody();
             return NextResponse.json({ error: "Invalid asset type" }, { status: 415 });
         }
 
-        const contentLength = Number(response.headers.get("content-length") || 0);
+        const rawContentLength = Array.isArray(response.headers["content-length"])
+            ? response.headers["content-length"][0]
+            : response.headers["content-length"];
+        const contentLength = Number(rawContentLength || 0);
         if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
-            await cancelBody();
+            destroyBody();
             return NextResponse.json({ error: "Image exceeds 25MB limit" }, { status: 413 });
         }
 
-        const safeBody = response.body ? response.body.pipeThrough(createByteLimitTransform(MAX_IMAGE_BYTES)) : null;
+        const webStream = Readable.toWeb(response) as ReadableStream<Uint8Array>;
+        const safeBody = webStream.pipeThrough(createByteLimitTransform(MAX_IMAGE_BYTES));
         return new Response(safeBody, {
             headers: {
                 "Content-Type": mime,
@@ -162,8 +261,12 @@ export async function GET(request: Request) {
             },
         });
     } catch (e) {
-        if (e instanceof Error && e.name === "TimeoutError") return NextResponse.json({ error: "Upstream image request timed out" }, { status: 504 });
-        if (request.signal.aborted || (e instanceof Error && e.name === "AbortError")) return new Response(null, { status: 499 });
+        if (timeoutSignal.aborted || (e instanceof Error && e.name === "TimeoutError")) {
+            return NextResponse.json({ error: "Upstream image request timed out" }, { status: 504 });
+        }
+        if (request.signal.aborted || (e instanceof Error && e.name === "AbortError")) {
+            return new Response(null, { status: 499 });
+        }
         const errorMsg = e instanceof Error ? e.message : "Proxy Failure";
         console.error("ASSET_PROXY_FAULT:", errorMsg);
         return NextResponse.json({ error: errorMsg }, { status: 502 });

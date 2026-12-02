@@ -102,13 +102,12 @@ export const useVideoDraftState = () => {
     }, [saveDraftNow, scheduleDraftSave]);
 
     const handlePersistDuration = useCallback((mediaDuration: number) => {
-        setVideoDraft((prev) => {
-            if (prev.videoDuration && Math.abs(prev.videoDuration - mediaDuration) <= 1.5) return prev;
-            const updated: VideoDraft = { ...prev, videoDuration: mediaDuration };
-            videoDraftRef.current = updated;
-            scheduleDraftSave(updated);
-            return updated;
-        });
+        const prev = videoDraftRef.current;
+        if (prev.videoDuration && Math.abs(prev.videoDuration - mediaDuration) <= 1.5) return;
+        const updated: VideoDraft = { ...prev, videoDuration: mediaDuration };
+        videoDraftRef.current = updated;
+        setVideoDraft(updated);
+        scheduleDraftSave(updated);
     }, [scheduleDraftSave]);
 
     const playback = useVideoPlaybackClock({
@@ -351,15 +350,11 @@ export const useVideoDraftState = () => {
             if (draft.videoUrl?.startsWith("/api/video/ingest")) {
                 const cachedUrl = draft.videoUrl;
                 void fetch(cachedUrl, { method: "HEAD", signal: ac.signal }).then((res) => {
-                    if (!cancelled && res.status === 404) {
-                        setVideoDraft((curr) => {
-                            if (curr.videoUrl !== cachedUrl) return curr;
-                            const healed: VideoDraft = { ...curr, videoUrl: "", videoName: "", sourceFrameLogUrl: undefined, sourceFrameIndex: undefined };
-                            videoDraftRef.current = healed;
-                            scheduleDraftSave(healed);
-                            return healed;
-                        });
-                    }
+                    if (cancelled || res.status !== 404 || videoDraftRef.current.videoUrl !== cachedUrl) return;
+                    const healed: VideoDraft = { ...videoDraftRef.current, videoUrl: "", videoName: "", sourceFrameLogUrl: undefined, sourceFrameIndex: undefined };
+                    videoDraftRef.current = healed;
+                    setVideoDraft(healed);
+                    scheduleDraftSave(healed);
                 }).catch(() => {});
             }
 

@@ -266,7 +266,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const durStr = dur.toFixed(3);
     const safeSrcW = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W;
     const safeSrcH = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H;
-    const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps}`;
+    const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p`;
 
     const filters: string[] = [];
     const { hContain, scaleFill } = is45 ? resolve45ContainGeometry(safeSrcW, safeSrcH, W, H) : { hContain: H, scaleFill: 1 };
@@ -278,7 +278,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     );
     const { posXExpr, zoomExpr, staticZoomFactor } = framingPlan;
     const vLabel = `v_base_${i}`;
-    const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:v]`;
+    const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
     const mediaPrep = isImage
         ? `fps=${targetFps},setpts=PTS-STARTPTS`
         : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${srcIsHdr ? HDR_TONEMAP : ""}`;
@@ -317,9 +317,9 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                         `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
                         `[bg_raw_${i}]${preScale},split=2[bg_bot_raw_${i}][bg_top_raw_${i}]`,
                         buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH),
-                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr})-2)'[bg_bot_ready_${i}]`,
+                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr}))'[bg_bot_ready_${i}]`,
                         buildAmbientSpillFilter(W, `bg_top_raw_${i}`, `bg_top_spill_${i}`, spillSrcH, 0, blurW, topSpillH),
-                        `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'(${topYInfo.expr})+2-${topSpillH}'[${vLabel}]`,
+                        `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'(${topYInfo.expr})-${topSpillH}'[${vLabel}]`,
                     );
                 } else {
                     filters.push(
@@ -328,7 +328,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                         `${matte}[canvas_${i}]`,
                         `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
                         buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH, `${preScale},`),
-                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr})-2)'[${vLabel}]`,
+                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr}))'[${vLabel}]`,
                     );
                 }
             }

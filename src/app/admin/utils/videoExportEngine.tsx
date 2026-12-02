@@ -261,12 +261,19 @@ export const runVideoMP4Export = async (
                 }
                 overlayMap.push(uniqueIdx);
 
-                if (s.mediaUrl && (s.mediaUrl.startsWith("data:") || s.mediaUrl.startsWith("blob:"))) {
-                    const mediaRes = await fetch(s.mediaUrl, { signal });
-                    if (!mediaRes.ok) throw new Error(`Failed to read scene ${i + 1} media (${mediaRes.status}).`);
-                    const mediaBlob = await mediaRes.blob();
-                    if (mediaBlob.size === 0) throw new Error(`Scene ${i + 1} media is empty.`);
-                    formData.append(`sceneMedia_${i}`, mediaBlob, `scene_${i}`);
+                if (s.mediaUrl && !s.mediaUrl.startsWith("/api/video/ingest")) {
+                    const fetchUrl = s.mediaUrl.startsWith("data:") || s.mediaUrl.startsWith("blob:") || s.mediaUrl.startsWith("/")
+                        ? s.mediaUrl
+                        : /^https?:\/\//i.test(s.mediaUrl)
+                            ? `/api/proxy/asset?url=${encodeURIComponent(s.mediaUrl)}`
+                            : null;
+                    if (fetchUrl) {
+                        const mediaRes = await fetch(fetchUrl, { signal });
+                        if (!mediaRes.ok) throw new Error(`Failed to read scene ${i + 1} media (${mediaRes.status}).`);
+                        const mediaBlob = await mediaRes.blob();
+                        if (mediaBlob.size === 0) throw new Error(`Scene ${i + 1} media is empty.`);
+                        formData.append(`sceneMedia_${i}`, mediaBlob, `scene_${i}`);
+                    }
                 }
             }
             formData.append("overlayMap", JSON.stringify(overlayMap));

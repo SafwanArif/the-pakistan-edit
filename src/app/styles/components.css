@@ -339,6 +339,7 @@
   opacity: 1;
   scale: 1;
   transition: opacity 0.16s var(--ease-out-expo), scale 0.3s var(--ease-spring), display 0.16s allow-discrete;
+  &[popover] { inset: auto; margin: 0; }
   @starting-style { opacity: 0; scale: 0.96; }
 }
 

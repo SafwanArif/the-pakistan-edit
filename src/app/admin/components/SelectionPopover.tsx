@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { Draft, VideoDraft, PostMode, clamp } from "@/types/news";
 import { useEditorialSelection } from "../hooks/useEditorialSelection";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -44,8 +44,22 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
 }) => {
     const { selection } = useEditorialSelection();
     const isMobile = useMediaQuery("(max-width: 900px)");
+    const popoverRef = useRef<HTMLDivElement>(null);
+    const isVisible = Boolean(selection && selection.fieldId !== "category" && selection.fieldId !== "video-category");
 
-    if (!selection || selection.fieldId === "category" || selection.fieldId === "video-category") return null;
+    useLayoutEffect(() => {
+        const el = popoverRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+        if (!el) return;
+        try {
+            if (isVisible) {
+                if (!el.matches(":popover-open")) el.showPopover?.();
+            } else if (el.matches(":popover-open")) {
+                el.hidePopover?.();
+            }
+        } catch { /* ignore unsupported popover API in tests */ }
+    });
+
+    if (!isVisible || !selection) return null;
 
     const isVideo = postMode === 'video' || selection.fieldId.startsWith('video-');
     const handleUpdate = (newVal: string) => {
@@ -74,6 +88,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
 
     return (
         <div
+            ref={popoverRef}
+            popover="manual"
             role="toolbar"
             aria-label="Text formatting"
             data-editorial-popover="true"

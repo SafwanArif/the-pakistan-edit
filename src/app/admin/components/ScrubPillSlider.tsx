@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { clamp } from "@/types/news";
 import { isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
@@ -63,6 +63,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
 
     const scheduleFocus = useSafeRaf();
     const buffered = useBufferedInput({
+        resetKey: disabled ? 1 : 0,
         onCommit: (raw) => {
             const parsed = parseScrubPillInput(raw, min, max, step);
             if (parsed !== null && parsed !== roundedVal) onChange(parsed);
@@ -73,11 +74,12 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
     const [prevDisabled, setPrevDisabled] = useState(disabled);
     if (disabled !== prevDisabled) {
         setPrevDisabled(disabled);
-        if (disabled) {
-            if (isDragging) setIsDragging(false);
-            if (buffered.isEditing) buffered.clearEdit();
-        }
+        if (disabled && isDragging) setIsDragging(false);
     }
+
+    useEffect(() => {
+        if (disabled) dragRef.current = null;
+    }, [disabled]);
 
     const cancelDrag = (pointerId?: number) => {
         const state = dragRef.current;

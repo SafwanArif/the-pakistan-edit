@@ -15,6 +15,56 @@ const MAX_LINE_BUF_CHARS = 65_536;
 let lastSweepAt = 0;
 let filterScriptFlagPromise: Promise<"-/filter_complex" | "-filter_complex_script"> | null = null;
 
+const pinnedMediaCounts = new Map<string, number>();
+const pendingMediaDeletes = new Map<string, () => Promise<void>>();
+
+const toMediaKey = (raw: string | null | undefined): string | null => {
+    if (!raw) return null;
+    const base = path.basename(raw);
+    return SAFE_MEDIA_ID_RE.test(base) ? base : null;
+};
+
+/** Returns true while any active ingest, export, or transcription holds a pin on `baseName`. */
+export const isMediaPinned = (baseName: string): boolean => (pinnedMediaCounts.get(path.basename(baseName)) ?? 0) > 0;
+
+/** Ref-counts cached `media-*.mp4` files so `pruneCacheDir` / `DELETE` never evict in-use inputs. */
+export const pinCachedMedia = (paths: Iterable<string | null | undefined>): (() => void) => {
+    const keys = new Set<string>();
+    for (const p of paths) {
+        const key = toMediaKey(p);
+        if (key) keys.add(key);
+    }
+    for (const key of keys) pinnedMediaCounts.set(key, (pinnedMediaCounts.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        for (const key of keys) {
+            const next = (pinnedMediaCounts.get(key) ?? 1) - 1;
+            if (next <= 0) {
+                pinnedMediaCounts.delete(key);
+                const deferred = pendingMediaDeletes.get(key);
+                if (deferred) {
+                    pendingMediaDeletes.delete(key);
+                    void deferred().catch(() => {});
+                }
+            } else {
+                pinnedMediaCounts.set(key, next);
+            }
+        }
+    };
+};
+
+/** Deletes cached media immediately if unpinned, or defers deletion until the last active pin releases. */
+export const requestMediaDelete = async (baseName: string, unlinkFn: (name: string) => Promise<void>): Promise<void> => {
+    const key = path.basename(baseName);
+    if (isMediaPinned(key)) {
+        pendingMediaDeletes.set(key, () => unlinkFn(key));
+        return;
+    }
+    await unlinkFn(key);
+};
+
 /**
  * Resolves the active FFmpeg filtergraph-from-file flag (`-/filter_complex` on FFmpeg 7.1+/8.x,
  * `-filter_complex_script` on older FFmpeg builds) so Windows 32KB CreateProcess safety works everywhere.

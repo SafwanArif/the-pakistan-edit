@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 
 export type CloseReason = "outside" | "escape";
 
-const TOP_LAYER_OPEN_SELECTOR = "dialog[open], [popover]:popover-open";
+const TOP_LAYER_OPEN_SELECTOR = "dialog[open], [popover]:not([popover='manual']):popover-open";
 const escapeStack: Array<() => void> = [];
 const handleGlobalEscape = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector(TOP_LAYER_OPEN_SELECTOR)) return;

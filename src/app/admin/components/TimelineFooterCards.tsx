@@ -3,7 +3,7 @@
 import React from "react";
 import { DEFAULT_OUTRO_CTA } from "@/types/news";
 import { CloseIcon } from "@/components/icons/TPEIcons";
-import { isActivationKey, stopEventPropagation } from "../utils/domUtils";
+import { stopEventPropagation } from "../utils/domUtils";
 
 interface TimelineFooterCardsProps {
     enableOutro: boolean;
@@ -66,16 +66,8 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
     onRemoveOutro,
 }) => (
     <div
-        role="button"
-        tabIndex={isOutroActive ? -1 : 0}
-        aria-label={isOutroActive ? "Outro active" : "Jump to Outro"}
-        onClick={() => { if (!isOutroActive) onSeekOutro(outroStart); }}
-        onKeyDown={(e) => {
-            if (!isOutroActive && isActivationKey(e.key)) {
-                e.preventDefault();
-                onSeekOutro(outroStart);
-            }
-        }}
+        role="group"
+        aria-label="Outro card"
         className="tpe-scene-card tpe-outro-card"
         data-active={isOutroActive}
     >
@@ -99,12 +91,20 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = React.memo(({
                 </button>
             </div>
         </div>
-        <div className="tpe-outro-cta-box" data-active={isOutroActive} title="Click to jump to Outro">
+        <button
+            type="button"
+            aria-label={isOutroActive ? "Outro active" : "Jump to Outro"}
+            aria-current={isOutroActive ? "step" : undefined}
+            onClick={() => { if (!isOutroActive) onSeekOutro(outroStart); }}
+            className="tpe-outro-cta-box"
+            data-active={isOutroActive}
+            title="Click to jump to Outro"
+        >
             <div dir="auto" className="tpe-outro-cta-text">
                 {outroCta || DEFAULT_OUTRO_CTA}
             </div>
             {isOutroActive && <div className="tpe-outro-edit-hint">✎ EDITING IN TOP BAR</div>}
-        </div>
+        </button>
         {onToggleOutroSheen && (
             <div className="tpe-row-between tpe-inset-box tpe-outro-sheen-tile" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
                 <span className="tpe-kicker" data-tone="accent">✦ OUTRO SHEEN</span>

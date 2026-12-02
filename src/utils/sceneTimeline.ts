@@ -86,8 +86,11 @@ export const getSceneMediaSpans = (scenes: TimelineScene[] = []): SceneMediaSpan
         elapsed = end;
 
         const hasExplicitOffset = typeof sc.clipStartOffset === "number" && Number.isFinite(sc.clipStartOffset) && sc.clipStartOffset >= 0;
+        const isCustomMedia = Boolean(sc.mediaUrl);
         let mediaStart: number;
-        if (i === 0) {
+        if (isCustomMedia) {
+            mediaStart = safeNonNeg(sc.clipStartOffset);
+        } else if (i === 0) {
             mediaStart = hookOffset;
         } else if (hasReHook && i === 1) {
             mediaStart = rehookOffset;
@@ -112,12 +115,12 @@ export const getSceneMediaSpans = (scenes: TimelineScene[] = []): SceneMediaSpan
             end,
             duration,
             mediaStart,
-            hasExplicitOffset,
+            hasExplicitOffset: isCustomMedia ? true : hasExplicitOffset,
             isPreStory,
-            loopAnchorStart: isPreStory ? mediaStart : activeLoopAnchor,
-            loopAnchorTimelineStart: isPreStory ? start : activeLoopTimelineStart,
+            loopAnchorStart: isCustomMedia || isPreStory ? mediaStart : activeLoopAnchor,
+            loopAnchorTimelineStart: isCustomMedia || isPreStory ? start : activeLoopTimelineStart,
         });
-        prevMediaEnd = mediaStart + duration;
+        prevMediaEnd = (isCustomMedia ? prevMediaEnd : mediaStart) + duration;
     }
     sceneMediaSpansCache.set(scenes, spans);
     return spans;

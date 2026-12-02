@@ -6,8 +6,8 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import {
     assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
-    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError,
-    probeMediaFile, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec,
+    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned,
+    pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec,
 } from "@/lib/server/videoMedia";
 import type { SourceFrameIndex, SourceMediaInfo } from "@/types/news";
 
@@ -15,9 +15,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-const MAX_CACHED_VIDEOS = 8;
+const MAX_CACHED_VIDEOS = 32;
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
-const STALE_TEMP_AGE_MS = 60 * 60 * 1000;
+const STALE_TEMP_AGE_MS = 2 * 60 * 60 * 1000;
 const FRAME_LOG_SUFFIX = ".tpe-frame-index.json";
 const IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable";
 
@@ -179,10 +179,15 @@ const pruneCacheDir = async (keepFilename: string): Promise<void> => {
         }));
 
         mediaFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-        const keptMediaNames = new Set([keepFilename, ...mediaFiles.slice(0, MAX_CACHED_VIDEOS - 1).map((m) => m.name)]);
+        const keptMediaNames = new Set([keepFilename]);
+        const evictable: { name: string; mtimeMs: number }[] = [];
+        for (const m of mediaFiles) {
+            if (isMediaPinned(m.name) || keptMediaNames.size < MAX_CACHED_VIDEOS) keptMediaNames.add(m.name);
+            else evictable.push(m);
+        }
         await Promise.all([
             ...staleTemps.map((p) => fs.promises.unlink(p).catch(() => {})),
-            ...mediaFiles.slice(MAX_CACHED_VIDEOS - 1).map((stale) => unlinkMediaWithSidecars(stale.name)),
+            ...evictable.map((stale) => unlinkMediaWithSidecars(stale.name)),
             ...sidecarFiles
                 .filter((s) => !keptMediaNames.has(s.name.slice(0, -s.suffix.length)))
                 .map((s) => fs.promises.unlink(path.join(CACHE_DIR, s.name)).catch(() => {})),
@@ -228,11 +233,17 @@ const finalizeIngestedMedia = async (
     rawInputPath: string, outPath: string, mediaName: string, fileSize: number,
     stripEditList: boolean, onStage: ((stage: string) => void) | undefined, signal: AbortSignal | undefined
 ) => {
-    const metadata = await runLosslessVideoIngest(rawInputPath, outPath, fileSize, stripEditList, onStage, signal);
-    const mediaUrl = `/api/video/ingest?id=${encodeURIComponent(mediaName)}`;
-    const frameIndexUrl = await persistFrameIndexSidecar(mediaName, mediaUrl, metadata.frameIndex);
-    void pruneCacheDir(mediaName);
-    return { url: mediaUrl, fps: metadata.fps, duration: metadata.duration, frameIndexUrl: frameIndexUrl || "", mediaInfo: metadata.mediaInfo };
+    const unpin = pinCachedMedia([mediaName]);
+    try {
+        const metadata = await runLosslessVideoIngest(rawInputPath, outPath, fileSize, stripEditList, onStage, signal);
+        if (signal?.aborted) throw new Error("Video ingest aborted");
+        const mediaUrl = `/api/video/ingest?id=${encodeURIComponent(mediaName)}`;
+        const frameIndexUrl = await persistFrameIndexSidecar(mediaName, mediaUrl, metadata.frameIndex);
+        if (!signal?.aborted) void pruneCacheDir(mediaName);
+        return { url: mediaUrl, fps: metadata.fps, duration: metadata.duration, frameIndexUrl: frameIndexUrl || "", mediaInfo: metadata.mediaInfo };
+    } finally {
+        unpin();
+    }
 };
 
 /** Stores uploaded video with lossless `-c:v copy` + smart AAC sync for HTTP 206 streaming. */
@@ -340,6 +351,6 @@ export async function DELETE(request: Request) {
     if (process.env.VERCEL === "1") return new Response(null, { status: 204 });
     const id = new URL(request.url).searchParams.get("id") || "";
     if (!SAFE_MEDIA_ID_RE.test(id)) return NextResponse.json({ error: "Invalid video id" }, { status: 400 });
-    await unlinkMediaWithSidecars(id);
+    await requestMediaDelete(id, unlinkMediaWithSidecars);
     return new Response(null, { status: 204 });
 }

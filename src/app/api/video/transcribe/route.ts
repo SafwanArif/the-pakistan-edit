@@ -6,7 +6,7 @@ import type { SubtitleSegment } from "@/types/news";
 import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/utils/subtitleEditorial";
 import {
     assertDiskHeadroom, CACHE_DIR, createFfmpegProgressListener, createNdjsonResponse, fileExists,
-    getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, parseWhisperProgressLine, probeMediaFile,
+    getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, parseWhisperProgressLine, pinCachedMedia, probeMediaFile,
     resolveAudioSidecar, resolveCachedVideoPath, spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 
@@ -62,6 +62,7 @@ const runTranscriptionPipeline = async (
     const wavPath = path.join(CACHE_DIR, `audio-${uid}.wav`);
     const jsonPrefix = path.join(CACHE_DIR, `subs-${uid}`);
 
+    const unpin = pinCachedMedia([videoPath]);
     try {
         // Reuse the pre-extracted `.tpe-audio.m4a` sidecar from ingest when available to avoid demuxing the full MP4
         let audioSourcePath = (await resolveAudioSidecar(videoPath))?.path ?? videoPath;
@@ -108,6 +109,7 @@ const runTranscriptionPipeline = async (
         const items = Array.isArray(parsed.transcription) ? parsed.transcription : [];
         return rechunkWhisperTranscript(items);
     } finally {
+        unpin();
         await Promise.all([
             fs.promises.unlink(wavPath).catch(() => {}),
             fs.promises.unlink(`${jsonPrefix}.json`).catch(() => {}),

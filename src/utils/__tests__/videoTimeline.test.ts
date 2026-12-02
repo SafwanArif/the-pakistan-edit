@@ -878,12 +878,12 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         expect(boxInfo.isConstant).toBe(false);
         expect(boxInfo.minH).toBeCloseTo(hContain, 0);
         expect(boxInfo.maxH).toBeCloseTo(1350, 0);
-        // Glide [0, 4] + dwell [4, 6) both hold posY=50, so topOffsetY reaches exact center (371px) instead of drifting to 0px
+        // Glide [0, 4] + dwell [4, 6) both hold posY=50 without leaking the t=6.0 boundary snap post-state into [0, 6)
         expect(topInfo.isConstant).toBe(false);
         expect(topInfo.minY).toBeCloseTo(0, 0);
         expect(topInfo.maxY).toBeCloseTo((1350 - hContain) / 2, 0);
         expect(topInfo.expr).toContain("if(lt(t,4.0000),");
-        expect(topInfo.expr).toContain("if(lt(t,6.0000),");
+        expect(topInfo.expr).not.toContain("if(lt(t,6.0000),");
     });
 
     it("unifies scene fade enablement, audio boundary modes, and live preview transition gain with FFmpeg", () => {

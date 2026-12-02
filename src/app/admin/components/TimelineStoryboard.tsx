@@ -602,24 +602,5 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
             </aside>
         </>
     );
-}, (prev, next) => {
-    // Skip playback reconciliation completely when the mobile Scenes drawer is hidden off-screen
-    const isHiddenMobileDrawer = !prev.isMobileDrawerOpen
-        && !next.isMobileDrawerOpen
-        && typeof window !== "undefined"
-        && window.innerWidth <= 900;
-    return prev.draft === next.draft
-        && prev.onChange === next.onChange
-        && prev.liveClock === next.liveClock
-        && prev.isPlaying === next.isPlaying
-        && prev.seekTo === next.seekTo
-        && prev.onScrubStart === next.onScrubStart
-        && prev.onScrubMove === next.onScrubMove
-        && prev.onScrubEnd === next.onScrubEnd
-        && prev.playbackMode === next.playbackMode
-        && prev.onTogglePlaybackMode === next.onTogglePlaybackMode
-        && prev.isMobileDrawerOpen === next.isMobileDrawerOpen
-        && prev.onCloseMobileDrawer === next.onCloseMobileDrawer
-        && (isHiddenMobileDrawer || prev.currentTime === next.currentTime);
 });
 TimelineStoryboard.displayName = "TimelineStoryboard";

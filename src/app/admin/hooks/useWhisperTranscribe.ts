@@ -29,12 +29,20 @@ export function useWhisperTranscribe(
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [generation, setGeneration] = useState(0);
 
+    const [prevVideoUrl, setPrevVideoUrl] = useState(draft.videoUrl);
     const abortRef = useRef<AbortController | null>(null);
-    const prevVideoUrlRef = useRef(draft.videoUrl);
     const latestRef = useRef({ draft, onChange, onCompletedForUrl, isTranscribing });
     useLayoutEffect(() => {
         latestRef.current = { draft, onChange, onCompletedForUrl, isTranscribing };
     });
+
+    if (prevVideoUrl !== draft.videoUrl) {
+        setPrevVideoUrl(draft.videoUrl);
+        setIsTranscribing(false);
+        setProgress(null);
+        setElapsedSec(0);
+        setErrorMsg(null);
+    }
 
     const resetRunState = useCallback(() => {
         abortRef.current?.abort();
@@ -47,15 +55,7 @@ export function useWhisperTranscribe(
     useEffect(() => () => {
         abortRef.current?.abort();
         abortRef.current = null;
-    }, []);
-
-    // Abort & cleanly reset all transcription state whenever the active video changes
-    useEffect(() => {
-        if (prevVideoUrlRef.current === draft.videoUrl) return;
-        prevVideoUrlRef.current = draft.videoUrl;
-        resetRunState();
-        setErrorMsg(null);
-    }, [draft.videoUrl, resetRunState]);
+    }, [draft.videoUrl]);
 
     useEffect(() => {
         if (!isTranscribing) return;

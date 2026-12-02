@@ -39,7 +39,7 @@ const collectSceneBoundaries = (sortedKfs: readonly VideoKeyframe[], sceneStart:
     }
     if (deduped[deduped.length - 1]! < safeDur - 0.0005) deduped.push(safeDur);
     else deduped[deduped.length - 1] = safeDur;
-    return deduped;
+    return deduped.length < 2 ? [0, safeDur] : deduped;
 };
 
 interface ChannelExpr { isConstant: boolean; expr: string; minV: number; maxV: number; }
@@ -81,7 +81,9 @@ const sampleSceneSegments = (
             resolved: resolveKeyframeSpan(sortedKfs, sceneStart + (aT + bT) * 0.5, fallback),
         });
     }
-    return { samples, endFrame: interpolateKeyframe(sortedKfs, sceneStart + safeDur, fallback) };
+    const endFrame = samples[samples.length - 1]?.endFrame
+        ?? interpolateKeyframe(sortedKfs, sceneStart + Math.max(0, safeDur - Math.min(0.0005, safeDur * 0.1)), fallback);
+    return { samples, endFrame };
 };
 
 /** Projects a single-pass `SegmentSample[]` into a piecewise FFmpeg `t` expression for `zoom`, `posX`, or `posY`. */
@@ -211,7 +213,7 @@ const deriveTopOffsetYExpr = (
         for (let step = 1; step < 16; step++) sampleAt(aT + ((bT - aT) * step) / 16);
         sampleAt(bT - eps);
     }
-    sampleAt(safeDur);
+    sampleAt(Math.max(0, safeDur - Math.min(0.0005, safeDur * 0.1)));
     if (maxY - minY < 0.5) return { isConstant: true, expr: minY.toFixed(4), minY, maxY };
     return {
         isConstant: false,
@@ -228,7 +230,7 @@ export const buildSceneFramingPlan = (
     dur: number,
     opts?: { is45: true; canvasH: number; hContain: number; scaleFill: number }
 ) => {
-    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0.001;
+    const safeDur = Number.isFinite(dur) && dur > 0 ? Math.max(0.002, dur) : 0.002;
     const sortedKfs = ensureSortedKeyframes(draft.keyframes);
     const boundaries = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
     const fallback = getDefaultVideoFraming(draft, draft.aspectRatio);
@@ -332,7 +334,7 @@ export const buildAudioFadeFilters = (
                 const outStart = Math.max(0, safeDur - d).toFixed(3);
                 filters.push(`volume='0.25+0.75*(1-pow(0.5*(1-cos(PI*max(0,min(1,(t-${outStart})/${dStr})))),2))':eval=frame:enable='gte(t,${outStart})'`);
             }
-        } else if (mode === "declick" && safeDur > 0.05) {
+        } else if (mode !== "none" && safeDur > 0.05) {
             const st = isIn ? "0" : Math.max(0, safeDur - 0.015).toFixed(3);
             filters.push(`afade=t=${dir}:st=${st}:d=0.015:curve=hsin`);
         }

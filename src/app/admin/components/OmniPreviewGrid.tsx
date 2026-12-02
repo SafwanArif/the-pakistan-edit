@@ -7,14 +7,11 @@ import { OMNI_CONFIG, Platform } from "@/config/omnichannel";
 import { TikTokIcon, InstagramIcon, XIcon } from "@/components/icons/TPEIcons";
 import { useContainerScale } from "../hooks/useContainerScale";
 
-const PLATFORM_CONFIGS: { id: Platform; label: string; w: number; h: number }[] = (
-    ["tiktok", "instagram", "square"] as const
-).map((platform) => ({
-    id: platform,
-    label: platform === "tiktok" ? "TikTok" : platform === "square" ? "X / FB" : "Instagram",
-    w: OMNI_CONFIG[platform].width,
-    h: OMNI_CONFIG[platform].height,
-}));
+const PLATFORM_CONFIGS: { id: Platform; label: string; w: number; h: number; icon: React.ReactNode }[] = [
+    { id: "tiktok", label: "TikTok", w: OMNI_CONFIG.tiktok.width, h: OMNI_CONFIG.tiktok.height, icon: <TikTokIcon width={12} height={12} aria-hidden="true" /> },
+    { id: "instagram", label: "Instagram", w: OMNI_CONFIG.instagram.width, h: OMNI_CONFIG.instagram.height, icon: <InstagramIcon width={12} height={12} aria-hidden="true" /> },
+    { id: "square", label: "X / FB", w: OMNI_CONFIG.square.width, h: OMNI_CONFIG.square.height, icon: <XIcon width={12} height={12} aria-hidden="true" /> },
+];
 
 const DEFAULT_HEADLINE = "==THE STATE BANK== ANNOUNCES NEW DIGITAL TRADE POLICY FOR 2027";
 const DEFAULT_CATEGORY = "ECONOMY";
@@ -22,7 +19,7 @@ const DEFAULT_SUMMARY = "In a sweeping move to modernize the economy, officials 
 const DEFAULT_IMAGE = "https://images.unsplash.com/photo-1590409279774-7221bfad3dd9?q=80&w=1200&auto=format&fit=crop";
 
 interface PreviewItemProps {
-    p: { id: Platform; label: string; w: number; h: number };
+    p: (typeof PLATFORM_CONFIGS)[number];
     displayDraft: Draft;
     currentStep: number;
 }
@@ -34,9 +31,7 @@ const PreviewItem = React.memo<PreviewItemProps>(({ p, displayDraft, currentStep
         <div className="tpe-omni-card">
             <div className="tpe-flex-row tpe-omni-header">
                 <div className="tpe-omni-title">
-                    {p.id === "tiktok" && <TikTokIcon width={12} height={12} aria-hidden="true" />}
-                    {p.id === "square" && <XIcon width={12} height={12} aria-hidden="true" />}
-                    {p.id === "instagram" && <InstagramIcon width={12} height={12} aria-hidden="true" />}
+                    {p.icon}
                     <span>{p.label}</span>
                 </div>
                 <div className="tpe-omni-dims tpe-tabular-nums">{p.w} × {p.h}</div>

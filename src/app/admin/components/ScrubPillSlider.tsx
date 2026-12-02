@@ -2,7 +2,7 @@
 
 import React, { useRef, useState } from "react";
 import { clamp } from "@/types/news";
-import { isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
+import { isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
 interface ScrubPillSliderProps {
@@ -21,16 +21,15 @@ interface ScrubPillSliderProps {
     onChange: (next: number) => void;
 }
 
+const snapToStep = (raw: number, min: number, max: number, step: number): number =>
+    step > 1 ? clamp(min + Math.round((raw - min) / step) * step, min, max) : Math.round(raw);
+
 /** Parses typed scrub-pill input, stripping unit suffixes (`ms`, `px`, `%`, `s`), clamping to `[min, max]`, and snapping to `step`. */
 export function parseScrubPillInput(raw: string, min: number, max: number, step = 1): number | null {
     const cleaned = raw.trim().replace(/\s*(?:ms|px|%|s)\s*$/i, "").trim();
     if (!cleaned) return null;
     const parsed = Number(cleaned);
-    if (!Number.isFinite(parsed)) return null;
-    const clamped = clamp(parsed, min, max);
-    return step > 1
-        ? clamp(min + Math.round((clamped - min) / step) * step, min, max)
-        : Math.round(clamped);
+    return Number.isFinite(parsed) ? snapToStep(clamp(parsed, min, max), min, max, step) : null;
 }
 
 /** 2026/2027 Fused Scrub-Bar: layers label, GPU-composited proportional fill track, and tabular readout in one compact pill. */
@@ -88,21 +87,13 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
     if (buffered.isEditing && !disabled) {
         return (
             <input
-                type="text"
-                inputMode="decimal"
-                enterKeyHint="done"
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
+                {...buffered.baseInputProps}
                 autoFocus
                 aria-label={`${label} numeric value`}
                 className="tpe-tabular-nums tpe-scrub-pill-input"
                 style={pillStyle}
                 value={buffered.draftText ?? ""}
                 onFocus={buffered.handleFocus}
-                onChange={(e) => buffered.handleChange(e.target.value)}
-                onBlur={buffered.handleBlur}
-                onKeyDown={buffered.handleKeyDown}
             />
         );
     }
@@ -147,9 +138,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
                 }
                 const speed = e.shiftKey ? 0.25 : 1;
                 const raw = clamp(state.startVal + (dx / 120) * dragSpan * speed, min, max);
-                const next = step > 1
-                    ? clamp(min + Math.round((raw - min) / step) * step, min, max)
-                    : Math.round(raw);
+                const next = snapToStep(raw, min, max, step);
                 if (next !== state.lastEmitted) {
                     state.lastEmitted = next;
                     onChange(next);
@@ -173,18 +162,12 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
             onLostPointerCapture={() => cancelDrag()}
             onKeyDown={(e) => {
                 if (disabled) return;
-                const keyStep = e.shiftKey ? step * 5 : step;
-                let next: number | null = null;
-                if (e.key === "ArrowRight" || e.key === "ArrowUp") next = clamp(roundedVal + keyStep, min, max);
-                else if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = clamp(roundedVal - keyStep, min, max);
-                else if (e.key === "Home") next = min;
-                else if (e.key === "End") next = max;
-                else if ((e.key === "Backspace" || e.key === "Delete") && resetVal !== undefined) next = resetVal;
-                else if (e.key === "Enter") {
+                if (e.key === "Enter") {
                     e.preventDefault();
                     buffered.startEdit(String(roundedVal));
                     return;
                 }
+                const next = resolveSliderKeyValue(e, roundedVal, min, max, step, step * 5, resetVal);
                 if (next === null) return;
                 e.preventDefault();
                 if (next !== roundedVal) onChange(next);

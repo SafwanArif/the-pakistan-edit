@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useId, useState, type ComponentProps } from "react";
+import React, { useCallback, useId, useRef, useState, type ComponentProps } from "react";
 import dynamic from "next/dynamic";
 import { SOCIAL_ICONS } from "@/config/editorial";
+import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
 import { insertTextAtCursor, isActivationKey, isPrimaryPointer, wrapSelectionWithSyntax } from "../utils/domUtils";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 
@@ -241,3 +242,116 @@ ImageCreditToolbar.displayName = "ImageCreditToolbar";
 
 export const VideoCreditToolbar: React.FC<PrefixToolbarPublicProps> = React.memo((props) => <PrefixToolbar {...props} options={VIDEO_CREDIT_OPTIONS} />);
 VideoCreditToolbar.displayName = "VideoCreditToolbar";
+
+interface AssetPopoverTrayProps {
+    triggerLabel: string;
+    triggerTitle?: string;
+    dialogLabel: string;
+    triggerActive: boolean;
+    iconAccent: boolean;
+    hasClear: boolean;
+    uploadAccept: string;
+    uploadLabel: string;
+    uploadTitle?: string;
+    linkLabel: string;
+    linkPlaceholder: string;
+    clearLabel: string;
+    wrapperClassName?: string;
+    onUploadFile: (file: File, close: () => void) => void;
+    onSubmitLink: (url: string, close: () => void) => boolean;
+    onClear: () => void;
+    renderBody: (open: boolean) => React.ReactNode;
+}
+
+/** Shared native `popover="auto"` asset upload, URL link, clear, and metadata tray for Carousel & Video ribbons. */
+export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = React.memo(({
+    triggerLabel, triggerTitle, dialogLabel, triggerActive, iconAccent, hasClear,
+    uploadAccept, uploadLabel, uploadTitle, linkLabel, linkPlaceholder, clearLabel,
+    wrapperClassName, onUploadFile, onSubmitLink, onClear, renderBody,
+}) => {
+    const [showLinkInput, setShowLinkInput] = useState(false);
+    const [urlInput, setUrlInput] = useState("");
+    const linkBtnRef = useRef<HTMLButtonElement>(null);
+    const tray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
+
+    const submitLink = () => {
+        if (onSubmitLink(urlInput, tray.hide)) {
+            setUrlInput("");
+            setShowLinkInput(false);
+        }
+    };
+
+    return (
+        <div className={wrapperClassName ? `tpe-flex-row ${wrapperClassName} tpe-asset-toolbar` : "tpe-flex-row tpe-asset-toolbar"}>
+            <button
+                type="button"
+                popoverTarget={tray.popoverId}
+                aria-label={triggerLabel}
+                aria-expanded={tray.open}
+                aria-haspopup="dialog"
+                className="tpe-asset-btn"
+                data-active={triggerActive}
+                style={tray.triggerStyle}
+                title={triggerTitle}
+            >
+                <UploadIcon stroke={iconAccent ? "var(--ui-accent)" : "currentColor"} />
+            </button>
+
+            <div
+                id={tray.popoverId}
+                popover="auto"
+                role="dialog"
+                aria-label={dialogLabel}
+                className="tpe-popover-surface tpe-flex-col tpe-asset-tray-stack tpe-anchored-tray"
+                style={tray.popoverStyle}
+                onToggle={tray.onToggle}
+            >
+                {tray.open && (
+                    <>
+                        <div className="tpe-flex-row tpe-asset-tray-actions">
+                            <label className="tpe-asset-btn tpe-upload-label" aria-label={uploadLabel} title={uploadTitle ?? uploadLabel}>
+                                <input type="file" className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, tray.hide); e.currentTarget.value = ''; }} />
+                                <UploadIcon />
+                            </label>
+                            <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>
+                            {hasClear && <button type="button" aria-label={clearLabel} title={clearLabel} onClick={onClear} className="tpe-asset-btn tpe-asset-btn-danger"><CloseIcon /></button>}
+                        </div>
+
+                        {showLinkInput && (
+                            <input
+                                type="url"
+                                inputMode="url"
+                                enterKeyHint="done"
+                                spellCheck={false}
+                                autoCorrect="off"
+                                autoCapitalize="off"
+                                autoComplete="off"
+                                autoFocus
+                                aria-label={linkLabel}
+                                className="tpe-popover-input"
+                                placeholder={linkPlaceholder}
+                                value={urlInput}
+                                onChange={(e) => setUrlInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        submitLink();
+                                        e.currentTarget.blur();
+                                    } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.nativeEvent.stopImmediatePropagation();
+                                        setUrlInput("");
+                                        setShowLinkInput(false);
+                                        linkBtnRef.current?.focus();
+                                    }
+                                }}
+                            />
+                        )}
+
+                        {renderBody(tray.open)}
+                    </>
+                )}
+            </div>
+        </div>
+    );
+});
+AssetPopoverTray.displayName = "AssetPopoverTray";

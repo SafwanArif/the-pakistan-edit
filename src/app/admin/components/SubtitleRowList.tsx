@@ -41,7 +41,7 @@ const InlineTimeInput: React.FC<{
     onCommit: (nextSec: number) => void;
 }> = ({ label, value, onCommit }) => {
     const formatted = formatTimecode(value);
-    const { draftText, handleFocus, handleChange, handleBlur, handleKeyDown } = useBufferedInput({
+    const { draftText, handleFocus, baseInputProps } = useBufferedInput({
         resetKey: `${label}-${formatted}`,
         onCommit: (raw) => {
             if (raw.trim() === formatted) return;
@@ -54,16 +54,10 @@ const InlineTimeInput: React.FC<{
             <span className="tpe-kicker">{label}</span>
             <button type="button" onClick={() => onCommit(round2(value - 0.1))} className="tpe-mode-btn tpe-icon-btn tpe-sub-nudge-btn" data-size="xs" aria-label={`Decrease ${label} by 0.1s`} title="-0.1s">−</button>
             <input
-                type="text"
-                inputMode="decimal"
-                enterKeyHint="done"
-                spellCheck={false}
+                {...baseInputProps}
                 aria-label={`Subtitle ${label} timecode`}
                 value={draftText ?? formatted}
                 onFocus={(e) => handleFocus(e, formatted)}
-                onChange={(e) => handleChange(e.target.value)}
-                onKeyDown={handleKeyDown}
-                onBlur={handleBlur}
                 className="tpe-tabular-nums tpe-sub-time-edit"
             />
             <button type="button" onClick={() => onCommit(round2(value + 0.1))} className="tpe-mode-btn tpe-icon-btn tpe-sub-nudge-btn" data-size="xs" aria-label={`Increase ${label} by 0.1s`} title="+0.1s">+</button>
@@ -163,31 +157,18 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                                         S{speaker}
                                     </button>
                                 )}
-                                {isMultiline ? (
-                                    <textarea
-                                        dir="auto"
-                                        rows={2}
-                                        autoCapitalize="sentences"
-                                        spellCheck={true}
-                                        aria-label={`Dual-speaker subtitle at ${formatTimecode(seg.start)}`}
-                                        value={seg.text}
-                                        onChange={(e) => onUpdateText(seg.id, e.target.value)}
-                                        className="tpe-sub-text-input tpe-sub-dual-input"
-                                    />
-                                ) : (
-                                    <input
-                                        type="text"
-                                        dir="auto"
-                                        enterKeyHint="done"
-                                        autoCapitalize="sentences"
-                                        spellCheck={true}
-                                        aria-label={`Subtitle text at ${formatTimecode(seg.start)}`}
-                                        value={seg.text}
-                                        onChange={(e) => onUpdateText(seg.id, e.target.value)}
-                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                        className="tpe-sub-text-input"
-                                    />
-                                )}
+                                <textarea
+                                    dir="auto"
+                                    rows={isMultiline ? 2 : 1}
+                                    enterKeyHint={isMultiline ? "enter" : "done"}
+                                    autoCapitalize="sentences"
+                                    spellCheck={true}
+                                    aria-label={`${isMultiline ? "Dual-speaker subtitle" : "Subtitle text"} at ${formatTimecode(seg.start)}`}
+                                    value={seg.text}
+                                    onChange={(e) => onUpdateText(seg.id, e.target.value)}
+                                    onKeyDown={!isMultiline ? (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.blur(); } } : undefined}
+                                    className="tpe-sub-text-input"
+                                />
                                 {isAltered && onUndoRow && (
                                     <button
                                         type="button"
@@ -236,48 +217,42 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
                                 </button>
                             </div>
 
-                            {activeMode === 'time' && onUpdateTiming && (
-                                <div className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar" role="region" aria-label={`Timing for ${formatTimecode(seg.start)}`}>
-                                    <InlineTimeInput label="IN" value={seg.start} onCommit={(v) => onUpdateTiming(seg.id, 'start', v)} />
-                                    <InlineTimeInput label="OUT" value={seg.end} onCommit={(v) => onUpdateTiming(seg.id, 'end', v)} />
-                                    <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label="Close timing controls">×</button>
-                                </div>
-                            )}
-
-                            {activeMode === 'add' && (
-                                <div className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar" role="region" aria-label="Add or join subtitle options">
-                                    {canJoinNext && onJoinNext && (
-                                        <button type="button" onClick={() => { setRowPrompt(null); onJoinNext(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">
-                                            JOIN NEXT
-                                        </button>
-                                    )}
-                                    {onInsertAdjacent && (
+                            {activeMode && (activeMode !== 'time' || onUpdateTiming) && (
+                                <div
+                                    className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar"
+                                    role="region"
+                                    aria-label={activeMode === 'time' ? `Timing for ${formatTimecode(seg.start)}` : activeMode === 'add' ? "Add or join subtitle options" : "Dual speaker options"}
+                                >
+                                    {activeMode === 'time' && onUpdateTiming && (
                                         <>
-                                            <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'above'); }} className="tpe-mode-btn tpe-sub-util-btn">
-                                                + ABOVE
-                                            </button>
-                                            <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'below'); }} className="tpe-mode-btn tpe-sub-util-btn">
-                                                + BELOW
-                                            </button>
+                                            <InlineTimeInput label="IN" value={seg.start} onCommit={(v) => onUpdateTiming(seg.id, 'start', v)} />
+                                            <InlineTimeInput label="OUT" value={seg.end} onCommit={(v) => onUpdateTiming(seg.id, 'end', v)} />
                                         </>
                                     )}
-                                    <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label="Cancel">×</button>
-                                </div>
-                            )}
-
-                            {activeMode === 'dual' && (
-                                <div className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar" role="region" aria-label="Dual speaker options">
-                                    {onSplitDual && (
-                                        <button type="button" onClick={() => { setRowPrompt(null); onSplitDual(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">
-                                            SPLIT LINE
-                                        </button>
+                                    {activeMode === 'add' && (
+                                        <>
+                                            {canJoinNext && onJoinNext && (
+                                                <button type="button" onClick={() => { setRowPrompt(null); onJoinNext(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">JOIN NEXT</button>
+                                            )}
+                                            {onInsertAdjacent && (
+                                                <>
+                                                    <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'above'); }} className="tpe-mode-btn tpe-sub-util-btn">+ ABOVE</button>
+                                                    <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'below'); }} className="tpe-mode-btn tpe-sub-util-btn">+ BELOW</button>
+                                                </>
+                                            )}
+                                        </>
                                     )}
-                                    {canJoinNext && onMergeDual && (
-                                        <button type="button" onClick={() => { setRowPrompt(null); onMergeDual(seg.id); }} className="tpe-mode-btn tpe-sub-util-btn">
-                                            PAIR NEXT
-                                        </button>
+                                    {activeMode === 'dual' && (
+                                        <>
+                                            {onSplitDual && (
+                                                <button type="button" onClick={() => { setRowPrompt(null); onSplitDual(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">SPLIT LINE</button>
+                                            )}
+                                            {canJoinNext && onMergeDual && (
+                                                <button type="button" onClick={() => { setRowPrompt(null); onMergeDual(seg.id); }} className="tpe-mode-btn tpe-sub-util-btn">PAIR NEXT</button>
+                                            )}
+                                        </>
                                     )}
-                                    <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label="Cancel">×</button>
+                                    <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label={activeMode === 'time' ? "Close timing controls" : "Cancel"}>×</button>
                                 </div>
                             )}
                         </div>

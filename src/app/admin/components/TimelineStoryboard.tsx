@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { VideoDraft, TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneSubtitles, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
+import { VideoDraft, TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round1 } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -12,6 +12,8 @@ import { MasterChecklistControl } from "./MasterChecklistPopover";
 import { TimelineFooterCards, TimelineOutroCard } from "./TimelineFooterCards";
 import { SceneStoryboardCard } from "./SceneStoryboardCard";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
+
+const EMPTY_SCENES: TimelineScene[] = [];
 
 interface TimelineStoryboardProps {
     draft: VideoDraft;
@@ -113,7 +115,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
     const mobileDrawerRef = useClickOutside(handleCloseDrawer, '[data-mobile-scenes-trigger="true"], .tpe-checklist-popover', isMobileDrawerOpen);
     const mobileSceneRackRef = useRef<HTMLDivElement>(null);
     const suppressScrollSeekRef = useRef(false);
-    const scenes = useMemo(() => draft.scenes || [], [draft.scenes]);
+    const scenes = draft.scenes || EMPTY_SCENES;
     const carouselItemCount = scenes.length + (draft.enableOutro ? 1 : 0);
 
     const sceneBoundaries = useMemo(() => getSceneBoundaries(scenes), [scenes]);
@@ -129,7 +131,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
     );
     const outroStart = sceneBoundaries.length > 0 ? sceneBoundaries[sceneBoundaries.length - 1]!.end : 0;
     const isOutroActive = Boolean(draft.enableOutro && currentTime >= outroStart);
-    const currentMediaTime = useMemo(() => Math.round(timelineTimeToMediaTime(draft, currentTime) * 10) / 10, [draft, currentTime]);
+    const currentMediaTime = useMemo(() => round1(timelineTimeToMediaTime(draft, currentTime)), [draft, currentTime]);
 
     const derivedSceneIndex = useMemo(() => {
         if (draft.enableOutro && currentTime >= outroStart) return scenes.length;
@@ -158,8 +160,19 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
 
     const getLiveMediaTime = useCallback(() => {
         const liveT = liveClock ? liveClock.getTime() : currentTimeRef.current;
-        return Math.round(timelineTimeToMediaTime(draftRef.current, liveT) * 10) / 10;
+        return round1(timelineTimeToMediaTime(draftRef.current, liveT));
     }, [liveClock]);
+
+    const seekToCarouselIndex = useCallback((nextIndex: number) => {
+        const curScenes = draftRef.current.scenes || [];
+        if (nextIndex < curScenes.length) {
+            const bounds = sceneBoundariesRef.current[nextIndex];
+            if (bounds) seekTo(bounds.start);
+        } else if (draftRef.current.enableOutro) {
+            const endTime = sceneBoundariesRef.current[sceneBoundariesRef.current.length - 1]?.end ?? 0;
+            seekTo(endTime);
+        }
+    }, [seekTo]);
 
     useEffect(() => {
         const rack = mobileSceneRackRef.current;
@@ -216,14 +229,9 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         if (carouselSeekTimeoutRef.current !== null) clearTimeout(carouselSeekTimeoutRef.current);
         carouselSeekTimeoutRef.current = setTimeout(() => {
             carouselSeekTimeoutRef.current = null;
-            if (nextIndex < scenes.length) {
-                const bounds = sceneBoundaries[nextIndex];
-                if (bounds) seekTo(bounds.start);
-            } else if (draft.enableOutro) {
-                seekTo(outroStart);
-            }
+            seekToCarouselIndex(nextIndex);
         }, 140);
-    }, [carouselItemCount, draft.enableOutro, outroStart, sceneBoundaries, scenes.length, seekTo]);
+    }, [carouselItemCount, seekToCarouselIndex]);
 
     const releaseSceneMedia = (mediaUrl?: string) => {
         revokeBlobUrl(mediaUrl);
@@ -365,32 +373,25 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         ingestAbortsRef.current.get(targetSceneId)?.abort();
         ingestAbortsRef.current.delete(targetSceneId);
         setSceneUploadWarning(null);
+        const assignLocalBlob = (mediaType: 'image' | 'video') => {
+            const url = URL.createObjectURL(file);
+            if (!updateSceneById(targetSceneId, { mediaUrl: url, mediaType, mediaName: file.name })) revokeBlobUrl(url);
+        };
         if (file.type.startsWith('image/')) {
-            const imgUrl = URL.createObjectURL(file);
-            if (!updateSceneById(targetSceneId, { mediaUrl: imgUrl, mediaType: 'image', mediaName: file.name })) {
-                revokeBlobUrl(imgUrl);
-            }
+            assignLocalBlob('image');
             return;
         }
         const controller = new AbortController();
         ingestAbortsRef.current.set(targetSceneId, controller);
         try {
             if (!(await canUseServerIngest())) {
-                if (controller.signal.aborted) return;
-                const localUrl = URL.createObjectURL(file);
-                if (!updateSceneById(targetSceneId, { mediaUrl: localUrl, mediaType: 'video', mediaName: file.name })) {
-                    revokeBlobUrl(localUrl);
-                }
+                if (!controller.signal.aborted) assignLocalBlob('video');
                 return;
             }
             const formData = new FormData();
             formData.append('file', file, file.name);
             const { url } = await uploadWithTelemetry(formData, () => {}, controller.signal);
-            if (controller.signal.aborted) {
-                deleteServerCachedVideo(url);
-                return;
-            }
-            if (!updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name })) {
+            if (controller.signal.aborted || !updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name })) {
                 deleteServerCachedVideo(url);
             }
             return;
@@ -402,11 +403,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                 ingestAbortsRef.current.delete(targetSceneId);
             }
         }
-        if (controller.signal.aborted) return;
-        const localUrl = URL.createObjectURL(file);
-        if (!updateSceneById(targetSceneId, { mediaUrl: localUrl, mediaType: 'video', mediaName: file.name })) {
-            revokeBlobUrl(localUrl);
-        }
+        if (!controller.signal.aborted) assignLocalBlob('video');
     }, [updateSceneById]);
 
     const handleMobileSceneNavigate = useCallback((direction: -1 | 1) => {
@@ -427,15 +424,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         mobileSceneIndexRef.current = nextIndex;
         setDrawerSceneIndex(nextIndex);
         rack.scrollTo({ left: nextIndex * rack.clientWidth, behavior: 'smooth' });
-        const curScenes = draftRef.current.scenes || [];
-        if (nextIndex < curScenes.length) {
-            const bounds = sceneBoundariesRef.current[nextIndex];
-            if (bounds) seekTo(bounds.start);
-        } else if (draftRef.current.enableOutro) {
-            const endTime = sceneBoundariesRef.current[sceneBoundariesRef.current.length - 1]?.end ?? 0;
-            seekTo(endTime);
-        }
-    }, [carouselItemCount, seekTo]);
+        seekToCarouselIndex(nextIndex);
+    }, [carouselItemCount, seekToCarouselIndex]);
 
     const hasVideo = Boolean(draft.videoUrl);
     const hasSubtitles = Boolean(draft.subtitles?.length);
@@ -469,7 +459,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                                 {carouselItemCount > 0 ? `SCENE ${mobileSceneIndex + 1} OF ${carouselItemCount}` : 'NO SCENES'}
                             </span>
                         </div>
-                        {onTogglePlaybackMode && (
+                        {isMobileViewport && onTogglePlaybackMode && (
                             <PlaybackModeControl
                                 playbackMode={playbackMode}
                                 onTogglePlaybackMode={onTogglePlaybackMode}
@@ -492,7 +482,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                 {/* Timeline Control HUD */}
                 <div className="tpe-flex-col tpe-storyboard-hud">
                     <div className="tpe-flex-row tpe-storyboard-hud-row">
-                        {onTogglePlaybackMode && (
+                        {!isMobileViewport && onTogglePlaybackMode && (
                             <PlaybackModeControl
                                 playbackMode={playbackMode}
                                 onTogglePlaybackMode={onTogglePlaybackMode}
@@ -523,9 +513,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                         const isSceneActive = Boolean(bounds && currentTime >= bounds.start && currentTime < bounds.end);
                         const isReHook = idx === 1 && hasReHook;
                         const isSetup = idx === storyIdx;
-                        const sceneLabel = idx === 0
-                            ? "01. THE HOOK"
-                            : (isReHook ? "02. RE-HOOK" : (isSetup ? `${String(idx + 1).padStart(2, '0')}. THE STORY` : `${String(idx + 1).padStart(2, '0')}. ANGLE`));
+                        const sceneLabel = getSceneRoleLabel(scenes, idx);
                         const roleColor = getSceneRoleColor(idx, isReHook, isSetup);
                         const rf = sceneFadesList[idx] ?? resolveSceneFade(scenes, idx);
                         const cardSubs = sceneSubtitlesList[idx] ?? [];

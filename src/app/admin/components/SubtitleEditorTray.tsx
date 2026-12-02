@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SubtitleSegment, SubtitleFontId, SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, VideoDraft, clamp, downloadSrtFile, resolveSubtitleFontSize, getMediaSubtitleTimelineTime, joinConsecutiveCues, splitCueToDualSpeaker, createAdjacentSubtitle, mergeDualSpeakerCues, scanSubtitleFillers, round2, type FillerSuggestion } from "@/types/news";
+import { SearchIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
@@ -49,6 +50,7 @@ export const clearSubtitleTraySessionCache = (videoUrl?: string): void => {
 const POSITION_OPTIONS = [['bottom', 'LOW'], ['middle', 'MID'], ['high', 'HIGH']] as const;
 const SUBTITLE_FONT_ENTRIES = Object.entries(SUBTITLE_FONT_OPTIONS) as [SubtitleFontId, { label: string }][];
 const SUBTITLE_BACKDROP_ENTRIES = Object.entries(SUBTITLE_BACKDROP_OPTIONS) as [SubtitleBackdropId, { label: string }][];
+const EMPTY_SUBTITLES: SubtitleSegment[] = [];
 
 interface SubtitleEditorTrayProps {
     draft: VideoDraft;
@@ -73,8 +75,11 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
     const [searchQuery, setSearchQuery] = useState("");
     const [searchMatchIdx, setSearchMatchIdx] = useState(0);
     const [searchScrollNonce, setSearchScrollNonce] = useState(0);
+    const [copiedTranscript, setCopiedTranscript] = useState(false);
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
-    const subtitles = useMemo(() => draft.subtitles ?? [], [draft.subtitles]);
+    const subtitles = draft.subtitles ?? EMPTY_SUBTITLES;
+    useEffect(() => () => { if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current); }, []);
     const alteredRowIds = useMemo(() => new Set(Object.keys(rowSplitHistory)), [rowSplitHistory]);
     const showSubtitles = draft.showSubtitles !== false;
     const speakerColorOn = draft.subtitleSpeakerColor !== false;
@@ -482,10 +487,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                             data-active={searchOpen && effectiveSubPanel === 'lines'}
                             title="Search subtitles for a word and cycle through every match"
                         >
-                            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <circle cx="7" cy="7" r="4.8" />
-                                <line x1="10.7" y1="10.7" x2="14.5" y2="14.5" />
-                            </svg>
+                            <SearchIcon width={10} height={10} />
                             FIND
                         </button>
                     </div>
@@ -575,13 +577,20 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                             type="button"
                             onClick={() => {
                                 try {
-                                    void navigator.clipboard?.writeText(subtitles.map((s) => s.text).join(' '))?.catch(() => {});
+                                    void navigator.clipboard?.writeText(subtitles.map((s) => s.text).join(' '))
+                                        ?.then(() => {
+                                            setCopiedTranscript(true);
+                                            if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+                                            copyTimerRef.current = setTimeout(() => setCopiedTranscript(false), 1200);
+                                        })
+                                        ?.catch(() => {});
                                 } catch { /* clipboard unavailable on insecure LAN origins */ }
                             }}
                             className="tpe-mode-btn tpe-sub-util-btn"
+                            data-active={copiedTranscript || undefined}
                             title="Copy full transcript text"
                         >
-                            COPY
+                            {copiedTranscript ? "COPIED" : "COPY"}
                         </button>
                         <button type="button" onClick={() => downloadSrtFile(draft)} className="tpe-mode-btn tpe-sub-util-btn" title="Download .SRT file">
                             .SRT
@@ -628,10 +637,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
 
             {effectiveSubPanel === 'lines' && searchOpen && subtitles.length > 0 && (
                 <div className="tpe-deck-surface tpe-flex-row tpe-sub-search-bar" role="search" aria-label="Search subtitles" onClick={stopEventPropagation}>
-                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="tpe-sub-search-icon" aria-hidden="true">
-                        <circle cx="7" cy="7" r="4.8" />
-                        <line x1="10.7" y1="10.7" x2="14.5" y2="14.5" />
-                    </svg>
+                    <SearchIcon className="tpe-sub-search-icon" />
                     <input
                         ref={searchInputRef}
                         type="text"

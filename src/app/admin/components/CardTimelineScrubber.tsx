@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { VideoKeyframe, formatTimecode, clamp } from "@/types/news";
+import React, { useCallback, useRef } from "react";
+import { VideoKeyframe, formatTimecode, clamp, round1, round2 } from "@/types/news";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
-import { isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture, stopEventPropagation } from "../utils/domUtils";
+import { resolveSliderKeyValue, setTextFast, stopEventPropagation } from "../utils/domUtils";
+import { useLiveClockEffect, useTimelineTrackScrub } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 
 interface CardTimelineScrubberProps {
@@ -33,12 +34,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
     const fillRef = useRef<HTMLDivElement>(null);
     const needleRailRef = useRef<HTMLDivElement>(null);
     const timeLabelRef = useRef<HTMLSpanElement>(null);
-    const dragRectRef = useRef<DOMRect | null>(null);
-    const lastSentSeekRef = useRef<number | null>(null);
-    const latestDragTimeRef = useRef<number | null>(null);
-    const activePointerIdRef = useRef<number | null>(null);
-    const isDraggingRef = useRef(false);
-    const [isDragging, setIsDragging] = useState(false);
+    const lastClockRef = useRef({ pct: NaN, tenths: -1 });
 
     const safeStart = Number.isFinite(start) ? Math.max(0, start) : 0;
     const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
@@ -49,105 +45,60 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
     const pct = safeDuration > 0 ? clamp((safeLocalTime / safeDuration) * 100, 0, 100) : 0;
     const durLabel = safeDuration.toFixed(1);
 
-    const paintDom = useCallback((loc: number, lastState?: { pct: number; tenths: number }) => {
+    const paintDom = (loc: number, throttle = false) => {
         const clampedLoc = clamp(loc, 0, safeDuration);
         const nextPct = safeDuration > 0 ? clamp((clampedLoc / safeDuration) * 100, 0, 100) : 0;
-        if (!lastState || Number.isNaN(lastState.pct) || Math.abs(nextPct - lastState.pct) >= 0.02) {
-            if (lastState) lastState.pct = nextPct;
+        const last = lastClockRef.current;
+        if (!throttle || Number.isNaN(last.pct) || Math.abs(nextPct - last.pct) >= 0.02) {
+            if (throttle) last.pct = nextPct;
             if (fillRef.current) fillRef.current.style.transform = `scaleX(${nextPct / 100})`;
             if (needleRailRef.current) needleRailRef.current.style.transform = `translate3d(${nextPct}%, 0, 0)`;
         }
         const tenths = Math.round(clampedLoc * 10);
-        if (!lastState || tenths !== lastState.tenths) {
-            if (lastState) lastState.tenths = tenths;
-            const nextLabel = `${formatTimecode(clampedLoc)} / ${durLabel}s`;
-            const el = timeLabelRef.current;
-            if (el) {
-                if (el.firstChild) el.firstChild.nodeValue = nextLabel;
-                else el.textContent = nextLabel;
-            }
+        if (!throttle || tenths !== last.tenths) {
+            if (throttle) last.tenths = tenths;
+            setTextFast(timeLabelRef.current, `${formatTimecode(clampedLoc)} / ${durLabel}s`);
         }
-    }, [safeDuration, durLabel]);
+    };
 
-    const onUnmountScrubEnd = useEffectEvent(() => {
-        onScrubEnd?.(latestDragTimeRef.current ?? currentTime);
-    });
-    const onPlaybackStop = useEffectEvent(() => {
-        if (!isDraggingRef.current) paintDom(safeLocalTime);
+    const scrub = useTimelineTrackScrub({
+        trackRef,
+        computeSample: (clientX, rect) => {
+            if (safeDuration <= 0) return null;
+            const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+            return { pct: ratio * 100, time: round2(clamp(safeStart + ratio * safeDuration, safeStart, maxT)) };
+        },
+        getFallbackTime: () => currentTime,
+        onStart: onScrubStart,
+        onMove: (sample) => {
+            paintDom(sample.time - safeStart);
+            if (onScrubMove) onScrubMove(sample.time);
+            else onSeek(sample.time);
+        },
+        onEnd: (finalTime) => {
+            if (onScrubEnd) onScrubEnd(finalTime);
+            else onSeek(finalTime);
+        },
     });
 
-    useEffect(() => () => {
-        if (isDraggingRef.current) {
-            isDraggingRef.current = false;
-            activePointerIdRef.current = null;
-            onUnmountScrubEnd();
+    useLiveClockEffect(
+        isSceneActive && isPlaying && !scrub.isDragging && safeDuration > 0,
+        liveClock,
+        (frame) => paintDom(frame.time - safeStart, true),
+        () => {
+            lastClockRef.current = { pct: NaN, tenths: -1 };
+            if (!scrub.isDragging) paintDom(safeLocalTime);
         }
-    }, []);
-
-    // Restore live 120Hz needle, fill, and timestamp synchronously after any React commit during playback
-    useLayoutEffect(() => {
-        if (!isSceneActive || !isPlaying || isDragging || !liveClock || safeDuration <= 0) return;
-        paintDom(liveClock.getTime() - safeStart);
-    });
-
-    // Glide active scene card scrubber needle, fill bar, and timestamp at native 120Hz (0 React renders)
-    useEffect(() => {
-        if (!isSceneActive || !isPlaying || isDragging || !liveClock || safeDuration <= 0) return;
-        const lastState = { pct: NaN, tenths: -1 };
-        paintDom(liveClock.getTime() - safeStart, lastState);
-        const unsubscribe = liveClock.subscribe((frame) => paintDom(frame.time - safeStart, lastState));
-        return () => {
-            unsubscribe();
-            onPlaybackStop();
-        };
-    }, [isSceneActive, isPlaying, isDragging, liveClock, safeStart, safeDuration, paintDom]);
+    );
 
     const fadeInPct = safeDuration > 0 && fadeInDur > 0 ? clamp((fadeInDur / safeDuration) * 100, 3, 18) : 0;
     const fadeOutPct = safeDuration > 0 && fadeOutDur > 0 ? clamp((fadeOutDur / safeDuration) * 100, 3, 18) : 0;
-
-    const computeTimeAtClientX = (clientX: number): number | null => {
-        const rect = dragRectRef.current ?? trackRef.current?.getBoundingClientRect();
-        if (!rect || safeDuration <= 0) return null;
-        const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        return Math.round(clamp(safeStart + ratio * safeDuration, safeStart, maxT) * 100) / 100;
-    };
-
-    const scrubAtClientX = (clientX: number) => {
-        const snapped = computeTimeAtClientX(clientX);
-        if (snapped === null) return;
-        latestDragTimeRef.current = snapped;
-        paintDom(snapped - safeStart);
-        if (snapped !== lastSentSeekRef.current) {
-            lastSentSeekRef.current = snapped;
-            if (onScrubMove) onScrubMove(snapped);
-            else onSeek(snapped);
-        }
-    };
-
-    const finishDrag = (finalTime: number) => {
-        activePointerIdRef.current = null;
-        setIsDragging(false);
-        dragRectRef.current = null;
-        const prevSent = lastSentSeekRef.current;
-        lastSentSeekRef.current = null;
-        latestDragTimeRef.current = null;
-        if (onScrubEnd) onScrubEnd(finalTime);
-        else if (finalTime !== prevSent) onSeek(finalTime);
-    };
-
-    const handleCancelDrag = (e?: React.PointerEvent<HTMLDivElement>) => {
-        if (!isDraggingRef.current) return;
-        if (e && activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-        isDraggingRef.current = false;
-        finishDrag(latestDragTimeRef.current ?? currentTime);
-    };
-
     const handleJumpKeyframe = useCallback((t: number) => onSeek(clamp(t, safeStart, resolvedEnd)), [onSeek, safeStart, resolvedEnd]);
 
     return (
         <div onClick={stopEventPropagation} className="tpe-card-scrubber" dir="ltr">
             <div className="tpe-card-scrubber-time-row">
-                <span ref={timeLabelRef} className="tpe-tabular-nums tpe-card-scrubber-time" data-active={isSceneActive || isDragging}>
+                <span ref={timeLabelRef} className="tpe-tabular-nums tpe-card-scrubber-time" data-active={isSceneActive || scrub.isDragging}>
                     {`${formatTimecode(safeLocalTime)} / ${durLabel}s`}
                 </span>
             </div>
@@ -162,43 +113,17 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
                     draggable={false}
                     aria-valuemin={safeStart}
                     aria-valuemax={resolvedEnd}
-                    aria-valuenow={Math.round(currentTime * 10) / 10}
+                    aria-valuenow={round1(currentTime)}
                     aria-valuetext={`${formatTimecode(safeLocalTime)} of ${durLabel}s`}
                     tabIndex={0}
                     onKeyDown={(e) => {
-                        const step = e.shiftKey ? 2 : 0.5;
                         const live = isSceneActive && isPlaying && liveClock ? clamp(liveClock.getTime(), safeStart, maxT) : currentTime;
-                        const next = e.key === "ArrowRight" || e.key === "ArrowUp" ? clamp(live + step, safeStart, maxT)
-                            : e.key === "ArrowLeft" || e.key === "ArrowDown" ? clamp(live - step, safeStart, maxT)
-                            : e.key === "Home" ? safeStart
-                            : e.key === "End" ? maxT : null;
+                        const next = resolveSliderKeyValue(e, live, safeStart, maxT, 0.5, 2);
                         if (next === null) return;
                         e.preventDefault();
                         if (Math.abs(next - live) > 0.001) onSeek(next);
                     }}
-                    onPointerDown={(e) => {
-                        if (!isPrimaryPointer(e) || isDraggingRef.current) return;
-                        safeSetPointerCapture(e.currentTarget, e.pointerId);
-                        activePointerIdRef.current = e.pointerId;
-                        dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
-                        lastSentSeekRef.current = null;
-                        latestDragTimeRef.current = null;
-                        isDraggingRef.current = true;
-                        setIsDragging(true);
-                        onScrubStart?.();
-                        scrubAtClientX(e.clientX);
-                    }}
-                    onPointerMove={(e) => {
-                        if (isDraggingRef.current && e.pointerId === activePointerIdRef.current) scrubAtClientX(e.clientX);
-                    }}
-                    onPointerUp={(e) => {
-                        if (!isDraggingRef.current || e.pointerId !== activePointerIdRef.current) return;
-                        isDraggingRef.current = false;
-                        safeReleasePointerCapture(e.currentTarget, e.pointerId);
-                        finishDrag(computeTimeAtClientX(e.clientX) ?? latestDragTimeRef.current ?? currentTime);
-                    }}
-                    onPointerCancel={handleCancelDrag}
-                    onLostPointerCapture={() => handleCancelDrag()}
+                    {...scrub.handlers}
                     title={`Scrub inside ${sceneLabel} (${formatTimecode(safeStart)} – ${formatTimecode(resolvedEnd)})`}
                 >
                     <div className="tpe-card-scrubber-rail">
@@ -208,11 +133,11 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = React.m
                             ref={fillRef}
                             className="tpe-card-scrubber-fill"
                             data-active={isSceneActive}
-                            data-live={(isSceneActive && isPlaying) || isDragging}
+                            data-live={(isSceneActive && isPlaying) || scrub.isDragging}
                             style={{ transform: `scaleX(${pct / 100})` }}
                         />
                     </div>
-                    <TimelinePlayheadNeedle railRef={needleRailRef} pct={pct} active={isSceneActive || isDragging} height={isDragging ? 13 : 11} zIndex={3} />
+                    <TimelinePlayheadNeedle railRef={needleRailRef} pct={pct} active={isSceneActive || scrub.isDragging} height={scrub.isDragging ? 13 : 11} zIndex={3} />
                 </div>
                 <TimelineKeyframeTrack keyframes={keyframes} rangeStart={safeStart} rangeDuration={safeDuration} currentTime={currentTime} isPlaying={isPlaying} onJump={handleJumpKeyframe} />
             </div>

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useId, useLayoutEffect, useRef } from "react";
+import React, { useCallback, useId, useRef } from "react";
 import { nudgeTimeToFrame, type SourceFrameIndex } from "@/types/news";
+import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
 const SNAP_MODE_OPTIONS = [
@@ -65,7 +66,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = React
         try { deleteMenuRef.current?.hidePopover(); } catch { /* popover already closed */ }
     }, []);
 
-    const latestRef = useRef({
+    const latestRef = useLatestRef({
         sourceFps,
         sourceFrameIndex,
         activePreTime,
@@ -76,37 +77,24 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = React
         onSetKfEditSide,
         onUpdateKeyframeTime,
     });
-    useLayoutEffect(() => {
-        latestRef.current = {
-            sourceFps,
-            sourceFrameIndex,
-            activePreTime,
-            activePostTime,
-            kfEditSide,
-            onFramingSliderChange,
-            onToggleEasing,
-            onSetKfEditSide,
-            onUpdateKeyframeTime,
-        };
-    });
 
-    const onZoomChange = useCallback((v: number) => latestRef.current.onFramingSliderChange('zoom', v), []);
-    const onPanChange = useCallback((v: number) => latestRef.current.onFramingSliderChange('posX', v), []);
-    const onPosYChange = useCallback((v: number) => latestRef.current.onFramingSliderChange('posY', v), []);
+    const onZoomChange = useCallback((v: number) => latestRef.current.onFramingSliderChange('zoom', v), [latestRef]);
+    const onPanChange = useCallback((v: number) => latestRef.current.onFramingSliderChange('posX', v), [latestRef]);
+    const onPosYChange = useCallback((v: number) => latestRef.current.onFramingSliderChange('posY', v), [latestRef]);
 
     const selectPre = useCallback(() => {
         if (latestRef.current.kfEditSide !== 'pre') latestRef.current.onSetKfEditSide('pre');
-    }, []);
+    }, [latestRef]);
     const selectPost = useCallback(() => {
         if (latestRef.current.kfEditSide !== 'post') latestRef.current.onSetKfEditSide('post');
-    }, []);
-    const commitPre = useCallback((t: number) => latestRef.current.onUpdateKeyframeTime?.(t, 'pre'), []);
-    const commitPost = useCallback((t: number) => latestRef.current.onUpdateKeyframeTime?.(t, 'post'), []);
+    }, [latestRef]);
+    const commitPre = useCallback((t: number) => latestRef.current.onUpdateKeyframeTime?.(t, 'pre'), [latestRef]);
+    const commitPost = useCallback((t: number) => latestRef.current.onUpdateKeyframeTime?.(t, 'post'), [latestRef]);
     const nudgeSide = useCallback((side: 'pre' | 'post', frames: number) => {
         const s = latestRef.current;
         const base = side === 'pre' ? (s.activePreTime ?? s.activePostTime ?? 0) : (s.activePostTime ?? 0);
         s.onUpdateKeyframeTime?.(nudgeTimeToFrame(base, frames, s.sourceFps, s.sourceFrameIndex), side, true);
-    }, []);
+    }, [latestRef]);
     const nudgePre = useCallback((frames: number) => nudgeSide('pre', frames), [nudgeSide]);
     const nudgePost = useCallback((frames: number) => nudgeSide('post', frames), [nudgeSide]);
 
@@ -115,7 +103,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = React
     const targetAccent = isPreMode ? 'var(--ui-pre)' : 'var(--ui-accent)';
     const onSnapModeSelect = useCallback((v: number) => {
         if ((v === 1) !== isSnap) latestRef.current.onToggleEasing();
-    }, [isSnap]);
+    }, [isSnap, latestRef]);
 
     if (!isParked) {
         return (

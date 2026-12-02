@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
 
 export interface UseBufferedInputOptions {
     /** Called on blur / Enter with the uncommitted text when edit was not cancelled. */
@@ -102,5 +102,18 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         }
     };
 
-    return { draftText, isEditing: draftText !== null, startEdit, clearEdit, handleFocus, handleChange, handleBlur, handleKeyDown };
+    const baseInputProps = {
+        type: "text" as const,
+        inputMode: "decimal" as const,
+        enterKeyHint: "done" as const,
+        spellCheck: false,
+        autoCorrect: "off",
+        autoCapitalize: "off",
+        autoComplete: "off",
+        onChange: (e: ChangeEvent<HTMLInputElement>) => handleChange(e.target.value),
+        onBlur: handleBlur,
+        onKeyDown: handleKeyDown,
+    };
+
+    return { draftText, isEditing: draftText !== null, startEdit, clearEdit, handleFocus, handleChange, handleBlur, handleKeyDown, baseInputProps };
 }

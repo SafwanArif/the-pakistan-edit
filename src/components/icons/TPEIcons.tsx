@@ -75,3 +75,10 @@ export const ChevronRightIcon = ({ width = 10, height = 10, stroke }: IconProps)
 export const PowerIcon = ({ width = 10, height = 10, stroke }: IconProps) => (
     <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.3}><path d="M18.36 6.64a9 9 0 1 1-12.73 0" /><line x1="12" y1="2" x2="12" y2="12" /></StrokeSvg>
 );
+
+export const SearchIcon = ({ width = 11, height = 11, stroke, className }: IconProps & { className?: string }) => (
+    <svg aria-hidden="true" focusable="false" width={width} height={height} viewBox="0 0 16 16" fill="none" stroke={stroke ?? "currentColor"} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <circle cx="7" cy="7" r="4.8" />
+        <line x1="10.7" y1="10.7" x2="14.5" y2="14.5" />
+    </svg>
+);

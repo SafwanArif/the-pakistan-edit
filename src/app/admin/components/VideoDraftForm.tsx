@@ -1,16 +1,16 @@
 "use client";
 
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { del } from "idb-keyval";
 import { PostMode, VideoDraft, calculatePsychologyPacedScenes, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
-import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
+import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { probeVideoMetadata, resetClipBoundFields } from "../hooks/useVideoDraftState";
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
-import { VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, useNativePopover } from "./EditorialTools";
+import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar } from "./EditorialTools";
 import { CommandRibbonMenu } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
@@ -35,16 +35,12 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     const exportMenuId = useId();
     const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
-    const [showLinkInput, setShowLinkInput] = useState(false);
-    const [urlInput, setUrlInput] = useState("");
-    const assetTray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
     const [prevIsOutro, setPrevIsOutro] = useState(isOutro);
     if (isOutro !== prevIsOutro) {
         setPrevIsOutro(isOutro);
         if (isOutro && focusedField === 'subtitle') setFocusedField(null);
     }
 
-    const linkBtnRef = useRef<HTMLButtonElement>(null);
     const exportMenuRef = useRef<HTMLDivElement>(null);
     const isMountedRef = useRef(true);
     useEffect(() => () => { isMountedRef.current = false; }, []);
@@ -55,10 +51,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
     const isAnchoredReHook = !isOutro && isSharedReHookScene(draft.scenes, activeSceneIndex);
     const textSceneIndex = isAnchoredReHook ? 0 : activeSceneIndex;
     const textScene = !isOutro ? draft.scenes?.[textSceneIndex] : undefined;
-    const draftRef = useRef(draft);
-    useLayoutEffect(() => {
-        draftRef.current = draft;
-    });
+    const draftRef = useLatestRef(draft);
 
     const hasVideo = !!draft.videoUrl;
     const outroDur = draft.outroDuration || 5;
@@ -76,29 +69,22 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
             .catch(() => { /* best-effort metadata probe */ });
     };
 
-    const handleFileUpload = (file: File) => {
-        assetTray.hide();
-        setShowLinkInput(false);
+    const handleFileUpload = (file: File, close: () => void) => {
+        close();
         void Promise.resolve(onUploadVideo(file, file.name)).catch((err) => console.error("VIDEO_UPLOAD_ERROR:", err));
     };
 
-    const handleLinkSubmit = () => {
-        const clean = urlInput.trim();
-        if (!isSafeMediaUrl(clean, false)) return;
+    const handleSubmitLink = (raw: string, close: () => void): boolean => {
+        const clean = raw.trim();
+        if (!isSafeMediaUrl(clean, true)) return false;
         revokeBlobUrl(draft.videoUrl);
         deleteServerCachedVideo(draft.videoUrl);
         void del(STORAGE_KEYS.VIDEO_BLOB).catch(() => { /* best-effort cleanup */ });
         const videoName = clean.split('/').pop() || "Remote Video";
-        onChange({
-            ...resetClipBoundFields(draft),
-            videoUrl: clean,
-            videoName,
-            videoDuration: undefined,
-        });
+        onChange({ ...resetClipBoundFields(draft), videoUrl: clean, videoName, videoDuration: undefined });
         detectAspectRatioFromMedia(clean, videoName);
-        setShowLinkInput(false);
-        assetTray.hide();
-        setUrlInput("");
+        close();
+        return true;
     };
 
     const handleClearVideo = () => {
@@ -121,19 +107,44 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
 
     const getElasticProps = (field: string, expandedFlex: number, idleFlex: number, disabled = false) => {
         const isFocused = focusedField === field;
-        const hiddenByOther = Boolean(focusedField && !isFocused);
         return {
             className: `tpe-elastic-field-wrapper ${isFocused ? 'tpe-field-expanded' : (focusedField ? 'tpe-field-shrunk' : '')}`,
             style: {
                 flex: isFocused ? expandedFlex : (focusedField ? 0 : idleFlex),
                 ...(disabled ? { pointerEvents: 'none' as const } : {}),
-                ...(hiddenByOther ? { opacity: 0, pointerEvents: 'none' as const } : {}),
             },
         };
     };
 
     const currentHeadlineValue = isOutro ? (draft.outroCta || "") : (textScene ? textScene.title : (draft.headline || ""));
     const currentSubtitleValue = isOutro ? `BRANDED OUTRO STINGER (${outroDur}s)` : (textScene ? (textScene.subtitle ?? "") : (draft.subtitle || ""));
+
+    const ribbonTextFields = [
+        {
+            key: 'headline' as const,
+            fieldId: 'video-headline',
+            ariaLabel: 'Scene headline',
+            idleFlex: 0.9,
+            extraClass: 'tpe-uppercase tpe-video-ribbon-hl',
+            placeholder: isOutro ? "OUTRO CALL TO ACTION..." : `${sceneRoleLabel} HEADLINE...`,
+            value: currentHeadlineValue,
+            disabled: false,
+            showEmoji: true,
+            onUpdate: handleHeadlineChange,
+        },
+        {
+            key: 'subtitle' as const,
+            fieldId: 'video-subtitle',
+            ariaLabel: 'Scene subtitle',
+            idleFlex: 1.15,
+            extraClass: 'tpe-video-ribbon-sub',
+            placeholder: isOutro ? `Outro stinger screen (${outroDur}s)` : (activeSceneIndex === 0 ? "Hook subheading / juicy punchline..." : `${sceneRoleLabel} subheading...`),
+            value: currentSubtitleValue,
+            disabled: isOutro,
+            showEmoji: !isOutro,
+            onUpdate: handleSubtitleChange,
+        },
+    ];
 
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
@@ -148,135 +159,68 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                             </div>
                         </div>
 
-                        {!focusedField && <span className="tpe-separator-pipe tpe-video-ribbon-pipe" aria-hidden="true">|</span>}
-
-                        <div {...getElasticProps('headline', 2.4, 0.9)}>
-                            <div className="tpe-flex-row tpe-field-wrap">
-                                <textarea
-                                    id="input-video-headline"
-                                    aria-label="Scene headline"
-                                    dir="auto"
-                                    enterKeyHint="enter"
-                                    autoCapitalize="sentences"
-                                    spellCheck={true}
-                                    autoComplete="off"
-                                    className="tpe-input-field tpe-textarea tpe-uppercase tpe-video-ribbon-ta tpe-video-ribbon-hl"
-                                    placeholder={isOutro ? "OUTRO CALL TO ACTION..." : `${sceneRoleLabel} HEADLINE...`}
-                                    value={currentHeadlineValue}
-                                    onChange={(e) => handleHeadlineChange(e.target.value)}
-                                    onFocus={() => setFocusedField('headline')}
-                                    rows={1}
-                                />
-                                <div className="tpe-field-tools tpe-video-ribbon-tools">
-                                    <EmojiToolbar fieldId="video-headline" value={currentHeadlineValue} onUpdate={handleHeadlineChange} popDirection="down" />
-                                </div>
-                            </div>
-                        </div>
-
-                        {!focusedField && <span className="tpe-separator-pipe tpe-video-ribbon-pipe" aria-hidden="true">|</span>}
-
-                        <div {...getElasticProps('subtitle', 2.4, 1.15, isOutro)}>
-                            <div className="tpe-flex-row tpe-field-wrap">
-                                <textarea
-                                    id="input-video-subtitle"
-                                    aria-label="Scene subtitle"
-                                    dir="auto"
-                                    enterKeyHint="enter"
-                                    autoCapitalize="sentences"
-                                    spellCheck={true}
-                                    autoComplete="off"
-                                    className="tpe-input-field tpe-textarea tpe-video-ribbon-ta tpe-video-ribbon-sub"
-                                    placeholder={isOutro ? `Outro stinger screen (${outroDur}s)` : (activeSceneIndex === 0 ? "Hook subheading / juicy punchline..." : `${sceneRoleLabel} subheading...`)}
-                                    value={currentSubtitleValue}
-                                    disabled={isOutro}
-                                    onChange={(e) => handleSubtitleChange(e.target.value)}
-                                    onFocus={() => setFocusedField('subtitle')}
-                                    rows={1}
-                                />
-                                {!isOutro && (
-                                    <div className="tpe-field-tools tpe-video-ribbon-tools">
-                                        <EmojiToolbar fieldId="video-subtitle" value={currentSubtitleValue} onUpdate={handleSubtitleChange} popDirection="down" />
+                        {ribbonTextFields.map((f) => (
+                            <React.Fragment key={f.key}>
+                                {!focusedField && <span className="tpe-separator-pipe tpe-video-ribbon-pipe" aria-hidden="true">|</span>}
+                                <div {...getElasticProps(f.key, 2.4, f.idleFlex, f.disabled)}>
+                                    <div className="tpe-flex-row tpe-field-wrap">
+                                        <textarea
+                                            id={`input-${f.fieldId}`}
+                                            aria-label={f.ariaLabel}
+                                            dir="auto"
+                                            enterKeyHint="enter"
+                                            autoCapitalize="sentences"
+                                            spellCheck={true}
+                                            autoComplete="off"
+                                            className={`tpe-input-field tpe-textarea tpe-video-ribbon-ta ${f.extraClass}`}
+                                            placeholder={f.placeholder}
+                                            value={f.value}
+                                            disabled={f.disabled}
+                                            onChange={(e) => f.onUpdate(e.target.value)}
+                                            onFocus={() => setFocusedField(f.key)}
+                                            rows={1}
+                                        />
+                                        {f.showEmoji && (
+                                            <div className="tpe-field-tools tpe-video-ribbon-tools">
+                                                <EmojiToolbar fieldId={f.fieldId} value={f.value} onUpdate={f.onUpdate} popDirection="down" />
+                                            </div>
+                                        )}
                                     </div>
-                                )}
-                            </div>
-                        </div>
+                                </div>
+                            </React.Fragment>
+                        ))}
                     </div>
                 </div>
 
-                {/* Asset Toolbar */}
-                <div className="tpe-flex-row tpe-ribbon-assets tpe-asset-toolbar">
-                    <button
-                        type="button"
-                        popoverTarget={assetTray.popoverId}
-                        aria-label={hasVideo ? `Video loaded: ${draft.videoName || 'Custom Video'}` : "Upload video and source"}
-                        aria-expanded={assetTray.open}
-                        aria-haspopup="dialog"
-                        className="tpe-asset-btn"
-                        data-active={hasVideo || !!draft.sourceName}
-                        style={assetTray.triggerStyle}
-                        title={hasVideo ? `Video loaded: ${draft.videoName || 'Custom Video'}` : "Upload video & source"}
-                    >
-                        <UploadIcon stroke={hasVideo ? "var(--ui-accent)" : "currentColor"} />
-                    </button>
-
-                    <div
-                        id={assetTray.popoverId}
-                        popover="auto"
-                        role="dialog"
-                        aria-label="Video upload and source credits"
-                        className="tpe-popover-surface tpe-flex-col tpe-asset-tray-stack tpe-anchored-tray"
-                        style={assetTray.popoverStyle}
-                        onToggle={assetTray.onToggle}
-                    >
-                        {assetTray.open && (
-                            <>
-                                <div className="tpe-flex-row tpe-asset-tray-actions">
-                                <label className="tpe-asset-btn tpe-upload-label" title="Upload Video File (.mp4, .mov, .webm)" aria-label="Upload Video File">
-                                    <input type="file" className="tpe-sr-only" accept="video/mp4,video/quicktime,video/webm" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileUpload(f); e.currentTarget.value = ''; }} />
-                                    <UploadIcon />
-                                </label>
-                                <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label="Paste Video URL" onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput} title="Paste Video URL"><LinkIcon /></button>
-                                {hasVideo && <button type="button" aria-label="Remove Video" onClick={handleClearVideo} className="tpe-asset-btn tpe-asset-btn-danger" title="Remove Video"><CloseIcon /></button>}
-                            </div>
-
-                            {showLinkInput && (
-                                <input
-                                    type="url"
-                                    inputMode="url"
-                                    aria-label="Paste video URL"
-                                    enterKeyHint="done"
-                                    spellCheck={false}
-                                    autoCorrect="off"
-                                    autoCapitalize="off"
-                                    autoComplete="off"
-                                    autoFocus
-                                    className="tpe-popover-input"
-                                    placeholder="PASTE VIDEO URL (.mp4)..."
-                                    value={urlInput}
-                                    onChange={(e) => setUrlInput(e.target.value)}
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter') handleLinkSubmit();
-                                        else if (e.key === 'Escape') {
-                                            e.nativeEvent.stopImmediatePropagation();
-                                            setUrlInput("");
-                                            setShowLinkInput(false);
-                                            linkBtnRef.current?.focus();
-                                        }
-                                    }}
-                                />
-                            )}
-
+                <AssetPopoverTray
+                    wrapperClassName="tpe-ribbon-assets"
+                    triggerLabel={hasVideo ? `Video loaded: ${draft.videoName || 'Custom Video'}` : "Upload video and source"}
+                    triggerTitle={hasVideo ? `Video loaded: ${draft.videoName || 'Custom Video'}` : "Upload video & source"}
+                    dialogLabel="Video upload and source credits"
+                    triggerActive={hasVideo || !!draft.sourceName}
+                    iconAccent={hasVideo}
+                    hasClear={hasVideo}
+                    uploadAccept="video/mp4,video/quicktime,video/webm"
+                    uploadLabel="Upload Video File"
+                    uploadTitle="Upload Video File (.mp4, .mov, .webm)"
+                    linkLabel="Paste Video URL"
+                    linkPlaceholder="PASTE VIDEO URL (.mp4)..."
+                    clearLabel="Remove Video"
+                    onUploadFile={handleFileUpload}
+                    onSubmitLink={handleSubmitLink}
+                    onClear={handleClearVideo}
+                    renderBody={() => (
+                        <>
                             {draft.videoName && (
                                 <div className="tpe-video-filename" title={draft.videoName}>📁 {draft.videoName}</div>
                             )}
-
                             <div className="tpe-flex-col tpe-asset-tray-meta">
                                 <div className="tpe-source-row-wrapper">
-                                    <VideoCreditToolbar prefix={draft.creditPrefix || "FOOTAGE:"} onPrefixChange={(p: string) => onChange({ ...draft, creditPrefix: p })} />
+                                    <VideoCreditToolbar prefix={draft.creditPrefix || "FOOTAGE:"} onPrefixChange={(p) => onChange({ ...draft, creditPrefix: p })} />
                                     <input id="input-video-creditName" aria-label="Footage credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="FOOTAGE CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
                                 </div>
                                 <div className="tpe-source-row-wrapper">
-                                    <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p: string) => onChange({ ...draft, sourcePrefix: p })} />
+                                    <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p) => onChange({ ...draft, sourcePrefix: p })} />
                                     <input id="input-video-sourceName" aria-label="Source name" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="SOURCE" value={draft.sourceName || ""} onFocus={() => setActiveMetaField("source")} onChange={(e) => onChange({ ...draft, sourceName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
                                 </div>
                                 <SocialIconBar
@@ -285,10 +229,9 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                                     onUpdate={(v) => onChange(activeMetaField === "source" ? { ...draft, sourceName: v } : { ...draft, creditName: v })}
                                 />
                             </div>
-                            </>
-                        )}
-                    </div>
-                </div>
+                        </>
+                    )}
+                />
 
                 {/* Export Cluster (Native Top-Layer Popover) */}
                 <div className="tpe-nav-cluster tpe-rel">
@@ -305,32 +248,13 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                     </button>
 
                     <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
-                        <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => { exportMenuRef.current?.hidePopover(); onExportMP4(); }}
-                            className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn"
-                            title="Composite video, logo, category, headline, and source directly in-app"
-                        >
+                        <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
                             🎬 FINAL VIDEO (.MP4)
                         </button>
-                        <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => { exportMenuRef.current?.hidePopover(); onExportOverlay(); }}
-                            className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
-                            title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP"
-                        >
+                        <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
                             🖼️ PNG OVERLAYS (.ZIP)
                         </button>
-                        <button
-                            type="button"
-                            role="menuitem"
-                            disabled={!draft.subtitles?.length}
-                            onClick={() => { exportMenuRef.current?.hidePopover(); downloadSrtFile(draft); }}
-                            className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
-                            title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Subtitles drawer"}
-                        >
+                        <button type="button" role="menuitem" disabled={!draft.subtitles?.length} onClick={() => { exportMenuRef.current?.hidePopover(); downloadSrtFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Subtitles drawer"}>
                             📝 SUBTITLES (.SRT)
                         </button>
                     </div>

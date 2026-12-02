@@ -2,7 +2,7 @@
 
 import React from "react";
 import Image from "next/image";
-import { formatTimecode, parseTimeInput } from "@/types/news";
+import { formatTimecode, parseTimeInput, round1 } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
@@ -62,7 +62,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
                 title={`Nudge ${label}`}
                 className="tpe-asset-btn tpe-offset-nudge-btn"
                 onClick={() => {
-                    const next = Math.round(Math.max(0, safeOffset + delta) * 10) / 10;
+                    const next = round1(Math.max(0, safeOffset + delta));
                     if (next !== safeOffset) onSetOffset(sceneIdx, next, true);
                 }}
             >
@@ -93,21 +93,12 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = React.memo(({
                     <div className="tpe-offset-nudges">
                         {renderNudges(NEG_NUDGES)}
                         <input
-                            type="text"
-                            inputMode="decimal"
-                            enterKeyHint="done"
-                            spellCheck={false}
-                            autoCorrect="off"
-                            autoCapitalize="off"
-                            autoComplete="off"
+                            {...buffered.baseInputProps}
                             aria-label="Clip start offset timecode"
                             title="Type seconds (e.g. 19.7) or MM:SS.d (e.g. 00:19.7)"
                             className="tpe-tabular-nums tpe-offset-input"
                             value={buffered.draftText ?? formatTimecode(safeOffset)}
                             onFocus={(e) => buffered.handleFocus(e, formatTimecode(safeOffset))}
-                            onChange={(e) => buffered.handleChange(e.target.value)}
-                            onBlur={buffered.handleBlur}
-                            onKeyDown={buffered.handleKeyDown}
                         />
                         {renderNudges(POS_NUDGES)}
                     </div>

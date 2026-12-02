@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo } from "react";
 import { Draft, clamp } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
+import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { FocalSlider } from "./FocalSlider";
 import { useNativePopover } from "./EditorialTools";
 
@@ -38,16 +39,13 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
         if (!hasImage) hideHud();
     }, [hasImage, hideHud]);
 
-    const stateRef = useRef({ activeDraft, currentStep, updateDraft, setStep, snapMode: asset.snapMode });
-    useLayoutEffect(() => {
-        stateRef.current = { activeDraft, currentStep, updateDraft, setStep, snapMode: asset.snapMode };
-    });
+    const stateRef = useLatestRef({ activeDraft, currentStep, updateDraft, setStep, snapMode: asset.snapMode });
 
     const handleSliderChange = useCallback((field: string, value: number, min: number, max: number) => {
         const s = stateRef.current;
         const val = clamp(value, min, max);
         s.updateDraft(DraftResolver.set(`slide-${s.currentStep}-${field}`, val, s.activeDraft));
-    }, []);
+    }, [stateRef]);
 
     const handleAddAngle = useCallback((e: React.MouseEvent) => {
         e.preventDefault();
@@ -59,7 +57,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
         stateRef.current = { ...s, activeDraft: nextDraft, currentStep: nextStep };
         s.updateDraft(nextDraft);
         void Promise.resolve(s.setStep(nextStep)).catch((err) => console.error("FOCAL_STEP_ERROR:", err));
-    }, []);
+    }, [stateRef]);
 
     const handleRemoveAngle = useCallback((e: React.MouseEvent) => {
         e.preventDefault();
@@ -83,7 +81,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
         stateRef.current = { ...s, activeDraft: nextDraft, currentStep: nextStep };
         s.updateDraft(nextDraft);
         void Promise.resolve(s.setStep(nextStep)).catch((err) => console.error("FOCAL_STEP_ERROR:", err));
-    }, []);
+    }, [stateRef]);
 
     const handleCycleSnap = useCallback(() => {
         const s = stateRef.current;
@@ -96,7 +94,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
             imagePosY: 50,
             imagePosY_Square: 50,
         }, s.activeDraft));
-    }, []);
+    }, [stateRef]);
 
     if (currentStep < 1) return null;
 

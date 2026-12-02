@@ -60,20 +60,12 @@ export const FocalSlider = React.memo<FocalSliderProps>(({ label, min, max, valu
                 />
             </div>
             <input
-                className="tpe-tabular-nums tpe-focal-slider-value"
-                type="text"
+                {...buffered.baseInputProps}
                 inputMode="numeric"
-                enterKeyHint="done"
-                autoComplete="off"
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
+                className="tpe-tabular-nums tpe-focal-slider-value"
                 aria-label={`${label} numeric value`}
                 value={buffered.draftText ?? committedText}
                 onFocus={(e) => buffered.handleFocus(e, String(safeValue))}
-                onChange={(e) => buffered.handleChange(e.target.value)}
-                onBlur={buffered.handleBlur}
-                onKeyDown={buffered.handleKeyDown}
             />
         </div>
     );

@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { VideoKeyframe, BodyMediaSlice, formatTimecode, clamp, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
+import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import { VideoKeyframe, BodyMediaSlice, formatTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
-import { isActivationKey, isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
+import { isActivationKey, isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture, setTextFast } from "../utils/domUtils";
+import { useLiveClockEffect, useTimelineTrackScrub } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 
 interface SceneMarker {
@@ -140,10 +141,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     const needleRailRef = useRef<HTMLDivElement>(null);
     const hoverWrapRef = useRef<HTMLDivElement>(null);
     const hoverPillRef = useRef<HTMLDivElement>(null);
-    const dragRectRef = useRef<DOMRect | null>(null);
-    const lastScrubTimeRef = useRef<number | null>(null);
-    const activePointerIdRef = useRef<number | null>(null);
-    const isDraggingRef = useRef(false);
+    const lastClockPctRef = useRef(NaN);
     const handleDragRef = useRef<{
         target: "hook" | "rehook";
         pointerId: number;
@@ -157,7 +155,6 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
         lastSent: number;
         moved: boolean;
     } | null>(null);
-    const [isDragging, setIsDragging] = useState(false);
     const [dragTarget, setDragTarget] = useState<"hook" | "rehook" | null>(null);
 
     const safeDuration = Math.max(duration, 0.1);
@@ -170,49 +167,14 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
         if (needleRailRef.current) needleRailRef.current.style.transform = `translate3d(${nextPct}%, 0, 0)`;
     };
 
-    const onUnmountScrubEnd = useEffectEvent(() => {
+    const onUnmountHandleEnd = useEffectEvent(() => {
         const hDrag = handleDragRef.current;
         if (hDrag) {
             handleDragRef.current = null;
             onHookDragEnd?.(hDrag.target, hDrag.moved);
         }
-        if (isDraggingRef.current) {
-            isDraggingRef.current = false;
-            activePointerIdRef.current = null;
-            onScrubEnd(lastScrubTimeRef.current ?? currentTime);
-        }
     });
-    const onPlaybackStop = useEffectEvent(() => {
-        paintPlayhead(pct);
-    });
-
-    useEffect(() => () => {
-        onUnmountScrubEnd();
-    }, []);
-
-    // Restore live 120Hz playhead & sweep synchronously after any React commit during playback
-    useLayoutEffect(() => {
-        if (!isPlaying || isDragging || !liveClock) return;
-        paintPlayhead(clamp((liveClock.getTime() / safeDuration) * 100, 0, 100));
-    });
-
-    // Drive master playhead needle + progress sweep at native 120Hz/144Hz via GPU transforms (0 React renders)
-    useEffect(() => {
-        if (!isPlaying || isDragging || !liveClock) return;
-        let lastPct = NaN;
-        const applyTime = (t: number) => {
-            const nextPct = clamp((t / safeDuration) * 100, 0, 100);
-            if (!Number.isNaN(lastPct) && Math.abs(nextPct - lastPct) < 0.015) return;
-            lastPct = nextPct;
-            paintPlayhead(nextPct);
-        };
-        applyTime(liveClock.getTime());
-        const unsub = liveClock.subscribe((frame) => applyTime(frame.time));
-        return () => {
-            unsub();
-            onPlaybackStop();
-        };
-    }, [isPlaying, isDragging, liveClock, safeDuration]);
+    useEffect(() => () => onUnmountHandleEnd(), []);
 
     const updateHoverDom = (nextPct: number, time: number, mode: "scrub" | "hook" | "rehook" = "scrub") => {
         const wrap = hoverWrapRef.current;
@@ -238,14 +200,43 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                 }
             }
         }
-        const label = `${prefix}${formatTimecode(time)}`;
-        if (pill.firstChild) pill.firstChild.nodeValue = label;
-        else pill.textContent = label;
+        setTextFast(pill, `${prefix}${formatTimecode(time)}`);
     };
 
     const hideHoverDom = () => {
         if (hoverWrapRef.current) hoverWrapRef.current.style.visibility = "hidden";
     };
+
+    const scrub = useTimelineTrackScrub({
+        trackRef,
+        computeSample: (clientX, rect) => {
+            const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+            return { pct: ratio * 100, time: clamp(round2(ratio * safeDuration), 0, safeDuration) };
+        },
+        getFallbackTime: () => currentTime,
+        canStart: () => !handleDragRef.current && !dragTarget,
+        onStart: onScrubStart,
+        onMove: (sample) => onScrubMove(sample.time),
+        onEnd: (finalTime) => onScrubEnd(finalTime),
+        onHoverMove: (sample) => updateHoverDom(sample.pct, sample.time),
+        onHoverLeave: hideHoverDom,
+    });
+    const isDragging = scrub.isDragging;
+
+    useLiveClockEffect(
+        isPlaying && !isDragging,
+        liveClock,
+        (frame) => {
+            const nextPct = clamp((frame.time / safeDuration) * 100, 0, 100);
+            if (!Number.isNaN(lastClockPctRef.current) && Math.abs(nextPct - lastClockPctRef.current) < 0.015) return;
+            lastClockPctRef.current = nextPct;
+            paintPlayhead(nextPct);
+        },
+        () => {
+            lastClockPctRef.current = NaN;
+            paintPlayhead(pct);
+        }
+    );
 
     // Map Hook & Re-Hook handles 1:1 onto body scene media slices (03. Story, 04. Angle, ...), excluding 01/02 & Outro
     const bodyStartPct = bodyStartSec > 0 ? clamp((bodyStartSec / safeDuration) * 100, 0, sceneEndPct) : 0;
@@ -273,14 +264,6 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
     const rehookMax = Math.max(0, clipDuration - rehookDuration);
     const rehookVis = mapOffsetToVisual(rehookOffset, rehookDuration);
 
-    const timeAtClientX = (clientX: number, maxSec = safeDuration) => {
-        const rect = dragRectRef.current ?? trackRef.current?.getBoundingClientRect();
-        if (!rect) return { pct: 0, time: 0 };
-        const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        const snapped = Math.round(ratio * maxSec * 100) / 100;
-        return { pct: ratio * 100, time: clamp(snapped, 0, maxSec) };
-    };
-
     const isOutroActive = outroPct > 0 && pct >= 100 - outroPct;
     const activeSegIdx = isOutroActive
         ? -1
@@ -289,21 +272,8 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
             return pct >= m.percent && (pct < nextPct || (outroPct === 0 && idx === sceneMarkers.length - 1 && pct === 100));
         });
 
-    const cancelTrackDrag = (pointerId?: number) => {
-        if (!isDraggingRef.current) return;
-        if (pointerId !== undefined && activePointerIdRef.current !== null && pointerId !== activePointerIdRef.current) return;
-        isDraggingRef.current = false;
-        activePointerIdRef.current = null;
-        setIsDragging(false);
-        const finalTime = lastScrubTimeRef.current ?? currentTime;
-        dragRectRef.current = null;
-        lastScrubTimeRef.current = null;
-        hideHoverDom();
-        onScrubEnd(finalTime);
-    };
-
     const startHandleDrag = (e: React.PointerEvent<HTMLButtonElement>, target: "hook" | "rehook") => {
-        if (!isPrimaryPointer(e) || handleDragRef.current || isDraggingRef.current || clipDuration <= 0) return;
+        if (!isPrimaryPointer(e) || handleDragRef.current || isDragging || clipDuration <= 0) return;
         e.stopPropagation();
         e.preventDefault();
         safeSetPointerCapture(e.currentTarget, e.pointerId);
@@ -411,64 +381,18 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                 aria-orientation="horizontal"
                 draggable={false}
                 aria-valuemin={0}
-                aria-valuemax={Math.round(safeDuration * 10) / 10}
-                aria-valuenow={Math.round(currentTime * 10) / 10}
+                aria-valuemax={round1(safeDuration)}
+                aria-valuenow={round1(currentTime)}
                 aria-valuetext={`${formatTimecode(currentTime)} of ${formatTimecode(safeDuration)}`}
                 tabIndex={0}
                 onKeyDown={(e) => {
-                    const step = e.shiftKey ? 5 : 1;
                     const live = isPlaying && liveClock ? clamp(liveClock.getTime(), 0, safeDuration) : currentTime;
-                    let next: number | null = null;
-                    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = Math.min(safeDuration, live + step);
-                    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = Math.max(0, live - step);
-                    else if (e.key === 'Home') next = 0;
-                    else if (e.key === 'End') next = safeDuration;
+                    const next = resolveSliderKeyValue(e, live, 0, safeDuration, 1, 5);
                     if (next === null) return;
                     e.preventDefault();
                     if (Math.abs(next - live) > 0.001) onJumpToTime(next);
                 }}
-                onPointerEnter={() => {
-                    dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
-                }}
-                onPointerDown={(e) => {
-                    if (!isPrimaryPointer(e) || isDraggingRef.current || handleDragRef.current) return;
-                    safeSetPointerCapture(e.currentTarget, e.pointerId);
-                    activePointerIdRef.current = e.pointerId;
-                    dragRectRef.current = trackRef.current?.getBoundingClientRect() ?? null;
-                    isDraggingRef.current = true;
-                    setIsDragging(true);
-                    onScrubStart();
-                    const next = timeAtClientX(e.clientX);
-                    lastScrubTimeRef.current = next.time;
-                    onScrubMove(next.time);
-                    updateHoverDom(next.pct, next.time);
-                }}
-                onPointerMove={(e) => {
-                    if (dragTarget) return;
-                    if (!isDraggingRef.current && e.pointerType !== "mouse") return;
-                    if (isDraggingRef.current && e.pointerId !== activePointerIdRef.current) return;
-                    const next = timeAtClientX(e.clientX);
-                    updateHoverDom(next.pct, next.time);
-                    if (isDraggingRef.current && next.time !== lastScrubTimeRef.current) {
-                        lastScrubTimeRef.current = next.time;
-                        onScrubMove(next.time);
-                    }
-                }}
-                onPointerUp={(e) => {
-                    if (!isDraggingRef.current || e.pointerId !== activePointerIdRef.current) return;
-                    isDraggingRef.current = false;
-                    activePointerIdRef.current = null;
-                    safeReleasePointerCapture(e.currentTarget, e.pointerId);
-                    setIsDragging(false);
-                    const next = timeAtClientX(e.clientX);
-                    dragRectRef.current = null;
-                    lastScrubTimeRef.current = null;
-                    if (e.pointerType !== "mouse") hideHoverDom();
-                    onScrubEnd(next.time);
-                }}
-                onPointerCancel={(e) => cancelTrackDrag(e.pointerId)}
-                onLostPointerCapture={() => cancelTrackDrag()}
-                onMouseLeave={() => { if (!isDraggingRef.current && !dragTarget) { dragRectRef.current = null; hideHoverDom(); } }}
+                {...scrub.handlers}
             >
                 {/* Zero-render hover & drag tooltip driven via GPU translate3d ref */}
                 <div ref={hoverWrapRef} className="tpe-main-scrubber-hover-wrap">
@@ -523,8 +447,8 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                         type="button"
                         role="slider"
                         aria-valuemin={0}
-                        aria-valuemax={Math.round(h.maxOff * 10) / 10}
-                        aria-valuenow={Math.round(h.offset * 10) / 10}
+                        aria-valuemax={round1(h.maxOff)}
+                        aria-valuenow={round1(h.offset)}
                         aria-valuetext={formatTimecode(h.offset)}
                         draggable={false}
                         aria-label={`${h.label} in-point at ${formatTimecode(h.offset)}. Drag or press arrow keys to adjust, Enter to preview.`}
@@ -540,18 +464,12 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
                                 h.onPreview?.();
                                 return;
                             }
-                            const delta = e.shiftKey ? 1 : 0.1;
-                            if (e.key === "ArrowRight" || e.key === "ArrowUp") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                const next = clamp(Math.round((h.offset + delta) * 10) / 10, 0, h.maxOff);
-                                if (next !== h.offset) h.onChange?.(next);
-                            } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                const next = clamp(Math.round((h.offset - delta) * 10) / 10, 0, h.maxOff);
-                                if (next !== h.offset) h.onChange?.(next);
-                            }
+                            const next = resolveSliderKeyValue(e, h.offset, 0, h.maxOff, 0.1, 1);
+                            if (next === null) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const rounded = round1(next);
+                            if (rounded !== h.offset) h.onChange?.(rounded);
                         }}
                         title={h.inRange
                             ? `Drag to move ${h.label} in-point (${formatTimecode(h.offset)}) or click to preview`

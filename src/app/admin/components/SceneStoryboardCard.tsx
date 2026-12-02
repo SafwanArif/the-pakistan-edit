@@ -4,6 +4,7 @@ import React, { useCallback } from "react";
 import {
     clamp,
     formatTimecode,
+    round1,
     shouldShowSceneSubtitles,
     type ResolvedSceneFade,
     type SubtitleSegment,
@@ -32,20 +33,12 @@ const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (
     });
     return (
         <input
-            type="text"
+            {...buffered.baseInputProps}
             inputMode="url"
-            enterKeyHint="done"
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            autoComplete="off"
             aria-label="Scene media override URL"
             placeholder="Override URL or upload clip/photo..."
             value={buffered.draftText ?? value}
             onFocus={(e) => buffered.handleFocus(e, value)}
-            onChange={(e) => buffered.handleChange(e.target.value)}
-            onBlur={buffered.handleBlur}
-            onKeyDown={buffered.handleKeyDown}
             className="tpe-scene-broll-input"
         />
     );
@@ -57,24 +50,18 @@ const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (n
         onCommit: (raw) => {
             const parsed = parseFloat(raw.trim());
             if (Number.isFinite(parsed)) {
-                const next = clamp(Math.round(parsed * 10) / 10, 2, maxDur);
+                const next = clamp(round1(parsed), 2, maxDur);
                 if (next !== value) onCommit(next);
             }
         },
     });
     return (
         <input
-            type="text"
-            inputMode="decimal"
-            enterKeyHint="done"
-            spellCheck={false}
+            {...buffered.baseInputProps}
             value={buffered.draftText ?? String(value)}
             aria-label="Scene duration in seconds"
             className="tpe-tabular-nums tpe-scene-dur-input"
             onFocus={(e) => buffered.handleFocus(e, String(value))}
-            onChange={(e) => buffered.handleChange(e.target.value)}
-            onBlur={buffered.handleBlur}
-            onKeyDown={buffered.handleKeyDown}
             title={`Directly enter seconds for this angle (2–${maxDur}s)`}
         />
     );
@@ -210,7 +197,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
         : (isReHook ? "02. Re-Hook Retention Checklist" : "03. The Story Retention Checklist");
 
     const stepDuration = (delta: number) => {
-        const next = clamp(Math.round((scene.duration + delta) * 10) / 10, 2, maxDur);
+        const next = clamp(round1(scene.duration + delta), 2, maxDur);
         if (next !== scene.duration) onUpdateScene(idx, { duration: next });
     };
 
@@ -322,7 +309,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         </button>
                     )}
                     {(isSetup || (idx > 0 && !isReHook && typeof scene.clipStartOffset === "number")) && Boolean(videoDuration && videoDuration > 0) && (() => {
-                        const adaptedDur = Math.max(2, Math.round((videoDuration! - (scene.clipStartOffset || 0)) * 10) / 10);
+                        const adaptedDur = Math.max(2, round1(videoDuration! - (scene.clipStartOffset || 0)));
                         const isAdapted = Math.abs(scene.duration - adaptedDur) < 0.2;
                         return (
                             <button type="button" aria-pressed={isAdapted} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isAdapted} onClick={() => { if (scene.duration !== adaptedDur) onUpdateScene(idx, { duration: adaptedDur }); }} title={`Adapt ${sceneLabel} duration to match the remaining imported clip from its start offset`}>

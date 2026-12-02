@@ -219,21 +219,13 @@ export const KeyframeTimeChip: React.FC<{
     if (buffered.isEditing && onCommitTime) {
         return (
             <input
-                type="text"
-                inputMode="decimal"
-                enterKeyHint="done"
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
+                {...buffered.baseInputProps}
                 autoFocus
                 aria-label={`${prefix} timestamp`}
                 className="tpe-tabular-nums tpe-kf-chip-input"
                 style={accentVar}
                 value={buffered.draftText ?? ""}
                 onFocus={buffered.handleFocus}
-                onChange={(e) => buffered.handleChange(e.target.value)}
-                onBlur={buffered.handleBlur}
-                onKeyDown={buffered.handleKeyDown}
             />
         );
     }

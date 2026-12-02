@@ -94,18 +94,41 @@ export const isPrimaryPointer = (e: { pointerType: string; button: number }): bo
 export const isActivationKey = (key: string): boolean => key === "Enter" || key === " ";
 export const stopEventPropagation = (e: { stopPropagation: () => void }): void => e.stopPropagation();
 
+/** Fast zero-allocation text update on a single-text-node DOM element (avoids `textContent` node teardown at 120Hz). */
+export const setTextFast = (el: Element | null, text: string): void => {
+    if (!el) return;
+    if (el.firstChild) el.firstChild.nodeValue = text;
+    else el.textContent = text;
+};
+
+/** Resolves Arrow/Home/End/Delete keyboard adjustments for ARIA `role="slider"` controls. */
+export const resolveSliderKeyValue = (
+    e: { key: string; shiftKey?: boolean },
+    current: number,
+    min: number,
+    max: number,
+    step: number,
+    shiftStep: number,
+    resetValue?: number
+): number | null => {
+    const delta = e.shiftKey ? shiftStep : step;
+    if (e.key === "ArrowRight" || e.key === "ArrowUp") return Math.min(max, Math.max(min, current + delta));
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") return Math.min(max, Math.max(min, current - delta));
+    if (e.key === "Home") return min;
+    if (e.key === "End") return max;
+    if ((e.key === "Backspace" || e.key === "Delete") && resetValue !== undefined) return resetValue;
+    return null;
+};
+
 /** Validates media URLs before clearing/replacing loaded studio assets (rejects `javascript:` and malformed hosts). */
 export const isSafeMediaUrl = (raw: string, allowDataOrBlob = false): boolean => {
     const trimmed = raw.trim();
     if (!trimmed) return false;
     if (/^\/(?!\/)\S+$/.test(trimmed)) return true;
     if (/^https?:\/\//i.test(trimmed)) {
-        try {
-            const parsed = new URL(trimmed);
-            return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
-        } catch {
-            return false;
-        }
+        if (!URL.canParse(trimmed)) return false;
+        const parsed = new URL(trimmed);
+        return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
     }
     if (allowDataOrBlob) {
         if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed)) return true;

@@ -33,6 +33,7 @@ interface TimedWord {
     end: number;
 }
 
+export const round1 = (n: number): number => Math.round(n * 10) / 10;
 export const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 const SENTENCE_END_RE = /[.!?۔؟]["'”’)\]]*$/;

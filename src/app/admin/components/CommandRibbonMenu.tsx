@@ -74,6 +74,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                 popover="auto"
                 role="menu"
                 aria-label="Mode and draft options"
+                data-anchor-pos="bottom-start"
                 className="tpe-popover-surface tpe-flex-col tpe-ribbon-menu-tray"
                 onToggle={(e) => {
                     const open = e.newState === "open";

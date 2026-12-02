@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import { set } from "idb-keyval";
 
 /**
@@ -65,18 +65,20 @@ export const useDebouncedIdbSave = <T,>(
         await persist(value);
     }, [cancel, persist]);
 
+    const onFlush = useEffectEvent(flush);
+
     useEffect(() => {
         const ac = new AbortController();
         const onVisibility = () => {
-            if (document.visibilityState === "hidden") flush();
+            if (document.visibilityState === "hidden") onFlush();
         };
-        window.addEventListener("pagehide", flush, { signal: ac.signal });
+        window.addEventListener("pagehide", onFlush, { signal: ac.signal });
         document.addEventListener("visibilitychange", onVisibility, { signal: ac.signal });
         return () => {
             ac.abort();
-            flush();
+            onFlush();
         };
-    }, [flush]);
+    }, []);
 
     return { scheduleSave, saveNow, cancel };
 };

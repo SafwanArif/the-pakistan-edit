@@ -362,6 +362,7 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
                 popover="auto"
                 role="dialog"
                 aria-label="Video Standards Checklist"
+                data-anchor-pos="bottom-start"
                 className="tpe-popover-surface tpe-checklist-popover"
                 onToggle={(e) => setIsOpen(e.newState === "open")}
             >

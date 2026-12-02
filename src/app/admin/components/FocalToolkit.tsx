@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo } from "react";
+import React, { useCallback, useEffect, useEffectEvent, useMemo } from "react";
 import { Draft, clamp } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
@@ -33,11 +33,12 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
 }) => {
     const hudPop = useNativePopover();
     const { hide: hideHud } = hudPop;
+    const onAutoHideHud = useEffectEvent(hideHud);
     const asset = useMemo(() => getEffectiveSlideAsset(currentStep, activeDraft), [currentStep, activeDraft]);
     const hasImage = Boolean(asset.image);
     useEffect(() => {
-        if (!hasImage) hideHud();
-    }, [hasImage, hideHud]);
+        if (!hasImage) onAutoHideHud();
+    }, [hasImage]);
 
     const stateRef = useLatestRef({ activeDraft, currentStep, updateDraft, setStep, snapMode: asset.snapMode });
 
@@ -163,6 +164,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = React.memo(({
                 popover="auto"
                 role="dialog"
                 aria-label="Focal controls"
+                data-anchor-pos="bottom-center"
                 className="tpe-popover-surface tpe-flex-col tpe-glass-panel tpe-hud-container tpe-focal-hud-panel"
                 style={hudPop.popoverStyle}
                 onToggle={hudPop.onToggle}

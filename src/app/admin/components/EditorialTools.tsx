@@ -302,6 +302,7 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = React.memo(({
                 popover="auto"
                 role="dialog"
                 aria-label={dialogLabel}
+                data-anchor-pos="bottom-end"
                 className="tpe-popover-surface tpe-flex-col tpe-asset-tray-stack tpe-anchored-tray"
                 style={tray.popoverStyle}
                 onToggle={tray.onToggle}

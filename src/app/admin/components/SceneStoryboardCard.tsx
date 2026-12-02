@@ -243,6 +243,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                                 aria-label={checklistTitle}
                                 onClick={stopEventPropagation}
                                 onToggle={checklistPop.onToggle}
+                                data-anchor-pos="bottom-end"
                                 className="tpe-popover-surface tpe-scene-checklist"
                                 style={checklistPop.popoverStyle}
                             >

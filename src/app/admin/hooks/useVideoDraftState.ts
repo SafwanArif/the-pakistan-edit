@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback } from "react";
 import {
     VideoDraft,
     VideoAspectRatio,
@@ -274,6 +274,11 @@ export const useVideoDraftState = () => {
         }
     }, [commitDraft, createCompanionAudioUrlForBlob, replaceCompanionAudioUrl, resetPlaybackState]);
 
+    const runCreateCompanionAudio = useEffectEvent(createCompanionAudioUrlForBlob);
+    const runReplaceCompanionAudio = useEffectEvent(replaceCompanionAudioUrl);
+    const runScheduleDraftSave = useEffectEvent(scheduleDraftSave);
+    const runIngestVideoBlob = useEffectEvent(ingestVideoBlob);
+
     useEffect(() => {
         let cancelled = false;
         const ac = new AbortController();
@@ -330,10 +335,10 @@ export const useVideoDraftState = () => {
                         });
                     }
                     if (needsAudioRail) {
-                        const audioUrl = await createCompanionAudioUrlForBlob(savedBlob, inspected?.locatedMoov).catch(() => undefined);
+                        const audioUrl = await runCreateCompanionAudio(savedBlob, inspected?.locatedMoov).catch(() => undefined);
                         if (!audioUrl) return;
                         if (cancelled || videoDraftRef.current.videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
-                        replaceCompanionAudioUrl(audioUrl);
+                        runReplaceCompanionAudio(audioUrl);
                     }
                 })();
             }
@@ -354,7 +359,7 @@ export const useVideoDraftState = () => {
                     const healed: VideoDraft = { ...videoDraftRef.current, videoUrl: "", videoName: "", sourceFrameLogUrl: undefined, sourceFrameIndex: undefined };
                     videoDraftRef.current = healed;
                     setVideoDraft(healed);
-                    scheduleDraftSave(healed);
+                    runScheduleDraftSave(healed);
                 }).catch(() => {});
             }
 
@@ -362,12 +367,12 @@ export const useVideoDraftState = () => {
                 const canIngest = await canUseServerIngest();
                 if (cancelled || hasUserMutatedRef.current || !canIngest || videoDraftRef.current.videoUrl !== hydratedUrl) return;
                 migrationStartedRef.current = true;
-                void ingestVideoBlob(pendingMigrationBlob, draft.videoName, { preserveScenes: true });
+                void runIngestVideoBlob(pendingMigrationBlob, draft.videoName, { preserveScenes: true });
             }
         };
         void init();
         return () => { cancelled = true; ac.abort(); };
-    }, [createCompanionAudioUrlForBlob, ingestVideoBlob, replaceCompanionAudioUrl, scheduleDraftSave]);
+    }, []);
 
     const releaseDraftMedia = useCallback((includeScenes: boolean) => {
         abortInFlightIngest();

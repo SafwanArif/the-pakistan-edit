@@ -78,12 +78,15 @@ export function useVideoPlaybackClock({
 
     useLayoutEffect(() => {
         sceneBoundsRef.current = getSceneBoundaries(videoDraft.scenes);
-    }, [videoDraft.scenes]);
-
-    useLayoutEffect(() => {
         isPlayingRef.current = isPlaying;
         playbackModeRef.current = playbackMode;
         totalDurationRef.current = totalDuration;
+        currentTimeRef.current = currentTime;
+        if (seekNonce !== lastSyncedSeekNonceRef.current) {
+            lastSyncedSeekNonceRef.current = seekNonce;
+            rVfcAnchorRef.current = { time: currentTime, perfNow: performance.now() };
+            liveClock.emit(currentTime);
+        }
     });
 
     const lockLoopSceneAt = useCallback((t: number) => {

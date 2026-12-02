@@ -7,7 +7,7 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import {
     assertDiskHeadroom, CACHE_DIR, computeExportVbvCeiling, createFfmpegProgressListener, createFileWebStream,
     createNdjsonResponse, fileExists, getFilterComplexScriptFlag, getWorkerThreadCount, guardLocalMediaRoute,
-    handleRouteError, jsonNoStore, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE,
+    handleRouteError, HttpRouteError, jsonNoStore, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE,
     spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { buildAssSubtitles, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
@@ -217,7 +217,10 @@ export async function POST(request: Request) {
             const mainDuration = bounds.length > 0 ? bounds[bounds.length - 1]!.end : 0;
             const outroCheckDur = draft.enableOutro ? clamp(Number(draft.outroDuration) || 5, 1, 15) : 0;
             if (mainDuration + outroCheckDur > MAX_TIMELINE_EXPORT_SEC) {
-                throw new Error(`Timeline duration exceeds maximum ${MAX_TIMELINE_EXPORT_SEC}s per export.`);
+                throw new HttpRouteError(
+                    `Timeline duration exceeds maximum ${MAX_TIMELINE_EXPORT_SEC}s per export.`,
+                    400,
+                );
             }
             const { hasReHook, storyIdx: setupIdx, storyOffset: setupOffset } = getTimelineStructure(quantizedScenes);
 

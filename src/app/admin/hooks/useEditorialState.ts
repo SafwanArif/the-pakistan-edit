@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useCallback, useRef } from "react";
 import { Draft, createDefaultDraft } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { get, set } from "idb-keyval";
@@ -122,6 +122,15 @@ export const useEditorialState = () => {
         pruneUnreferencedBlobs([...next.stack, activeDraftRef.current]);
     }, [pruneUnreferencedBlobs]);
 
+    const applyHydratedState = useEffectEvent((draft: Draft, step: number) => {
+        if (!hasUserMutatedRef.current) {
+            trackBlobsFrom(draft);
+            syncState(draft, { stack: [draft], index: 0 });
+        }
+        if (!hasStepMutatedRef.current) { currentStepRef.current = step; setCurrentStep(step); }
+        setIsMounted(true);
+    });
+
     useEffect(() => {
         let cancelled = false;
         const init = async () => {
@@ -139,19 +148,12 @@ export const useEditorialState = () => {
             } catch (err) {
                 console.warn("EDITORIAL_HYDRATION_FAILED:", err);
             } finally {
-                if (!cancelled) {
-                    if (!hasUserMutatedRef.current) {
-                        trackBlobsFrom(draft);
-                        syncState(draft, { stack: [draft], index: 0 });
-                    }
-                    if (!hasStepMutatedRef.current) { currentStepRef.current = step; setCurrentStep(step); }
-                    setIsMounted(true);
-                }
+                if (!cancelled) applyHydratedState(draft, step);
             }
         };
         void init();
         return () => { cancelled = true; };
-    }, [syncState, trackBlobsFrom]);
+    }, []);
 
     useEffect(() => () => {
         if (historyTimeout.current) clearTimeout(historyTimeout.current);

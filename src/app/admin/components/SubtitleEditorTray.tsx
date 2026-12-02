@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { SubtitleSegment, SubtitleFontId, SubtitleBackdropId, SUBTITLE_FONT_OPTIONS, SUBTITLE_BACKDROP_OPTIONS, VideoDraft, clamp, downloadSrtFile, resolveSubtitleFontSize, getMediaSubtitleTimelineTime, joinConsecutiveCues, splitCueToDualSpeaker, createAdjacentSubtitle, mergeDualSpeakerCues, scanSubtitleFillers, round2, type FillerSuggestion } from "@/types/news";
 import { SearchIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
@@ -12,41 +12,229 @@ import { SubtitleCleanupCard } from "./SubtitleCleanupCard";
 
 type SubtitleSubPanel = 'style' | 'lines' | 'cleanup' | null;
 
-interface SubtitleUndoEntry {
+export interface SubtitleUndoEntry {
     subtitles: SubtitleSegment[];
     skippedIds: string[];
     reviewIdx: number;
 }
 
-interface TraySessionCache {
+export interface SubtitleTrayState {
+    sessionKey: string;
+    trackedCleanupSubs: SubtitleSegment[] | undefined;
+    activeSubPanel: SubtitleSubPanel;
+    reviewIdx: number;
+    skippedIds: string[];
     undoStack: SubtitleUndoEntry[];
     rowSplitHistory: Record<string, SubtitleSegment[][]>;
     deletedNotice: SubtitleDeletedNotice | null;
+    cleanupEdit: { segmentId: string; text: string } | null;
+    focusRowId: string | null;
+    searchOpen: boolean;
+    searchQuery: string;
+    searchMatchIdx: number;
+    searchScrollNonce: number;
+    copiedTranscript: boolean;
 }
 
-const MAX_SESSION_CACHE_ENTRIES = 5;
-
-/** Bounded LRU in-memory session cache keyed by videoUrl so closing & reopening Subtitles preserves inline undo state. */
-const traySessionCache = new Map<string, TraySessionCache>();
-
-const readSessionCache = (videoUrl: string): TraySessionCache =>
-    traySessionCache.get(videoUrl) ?? { undoStack: [], rowSplitHistory: {}, deletedNotice: null };
-
-const writeSessionCache = (videoUrl: string, entry: TraySessionCache): void => {
-    traySessionCache.delete(videoUrl);
-    traySessionCache.set(videoUrl, entry);
-    while (traySessionCache.size > MAX_SESSION_CACHE_ENTRIES) {
-        const oldestKey = traySessionCache.keys().next().value;
-        if (oldestKey !== undefined) traySessionCache.delete(oldestKey);
-        else break;
+export type SubtitleTrayAction =
+    | { type: "SYNC_SESSION"; nextSessionKey: string; videoUrl: string; subtitles: SubtitleSegment[] | undefined }
+    | { type: "SET_PANEL"; panel: SubtitleSubPanel }
+    | { type: "TOGGLE_PANEL"; panel: Exclude<SubtitleSubPanel, null> }
+    | { type: "OPEN_FILLER_REVIEW" }
+    | { type: "ADVANCE_REVIEW"; nextReviewIdx: number; hasRemaining: boolean }
+    | { type: "DONE_REVIEW" }
+    | { type: "SET_CLEANUP_EDIT"; edit: { segmentId: string; text: string } | null }
+    | {
+        type: "COMMIT_CLEANUP_STEP";
+        segmentId: string;
+        prevSubs: SubtitleSegment[];
+        nextSubs: SubtitleSegment[] | null;
+        curIdx: number;
+        skipId?: boolean;
+        nextReviewIdx: number;
+        hasRemaining: boolean;
     }
+    | { type: "REMOVE_ALL_FILLERS"; prevSubs: SubtitleSegment[]; nextSubs: SubtitleSegment[]; curIdx: number }
+    | { type: "UNDO_CLEANUP" }
+    | { type: "SET_FOCUS_ROW"; rowId: string | null }
+    | { type: "RECORD_ROW_HISTORY"; id: string; entries: SubtitleSegment[]; focusRowId?: string | null }
+    | { type: "POP_ROW_HISTORY"; id: string }
+    | { type: "SET_DELETED_NOTICE"; notice: SubtitleDeletedNotice | null }
+    | { type: "CLOSE_SEARCH" }
+    | { type: "OPEN_SEARCH" }
+    | { type: "SET_SEARCH_QUERY"; query: string; scrollOnMatch: boolean }
+    | { type: "SET_SEARCH_MATCH_IDX"; idx: number }
+    | { type: "SET_COPIED"; copied: boolean };
+
+const pruneRowHistory = (
+    rowSplitHistory: Record<string, SubtitleSegment[][]>,
+    subtitles: SubtitleSegment[] | undefined,
+    deletedNotice: SubtitleDeletedNotice | null
+): Record<string, SubtitleSegment[][]> => {
+    const histKeys = Object.keys(rowSplitHistory);
+    if (!histKeys.length) return rowSplitHistory;
+    const liveIds = new Set((subtitles || []).map((s) => s.id));
+    if (!histKeys.some((k) => !liveIds.has(k) && k !== deletedNotice?.segment.id)) {
+        return rowSplitHistory;
+    }
+    const pruned: Record<string, SubtitleSegment[][]> = {};
+    for (const k of histKeys) {
+        if (liveIds.has(k) || k === deletedNotice?.segment.id) pruned[k] = rowSplitHistory[k]!;
+    }
+    return pruned;
 };
 
-/** Clears cached subtitle undo/split state for a clip (called when a fresh Whisper run completes). */
-export const clearSubtitleTraySessionCache = (videoUrl?: string): void => {
-    if (videoUrl) traySessionCache.delete(videoUrl);
-    else traySessionCache.clear();
-};
+export const createInitialSubtitleTrayState = (
+    sessionKey: string,
+    subtitles: SubtitleSegment[] | undefined
+): SubtitleTrayState => ({
+    sessionKey,
+    trackedCleanupSubs: subtitles,
+    activeSubPanel: null,
+    reviewIdx: 0,
+    skippedIds: [],
+    undoStack: [],
+    rowSplitHistory: {},
+    deletedNotice: null,
+    cleanupEdit: null,
+    focusRowId: null,
+    searchOpen: false,
+    searchQuery: "",
+    searchMatchIdx: 0,
+    searchScrollNonce: 0,
+    copiedTranscript: false,
+});
+
+export function subtitleTrayReducer(state: SubtitleTrayState, action: SubtitleTrayAction): SubtitleTrayState {
+    switch (action.type) {
+        case "SYNC_SESSION": {
+            if (state.sessionKey !== action.nextSessionKey) {
+                const isVideoSwitch = !state.sessionKey.startsWith(`${action.videoUrl}::`);
+                return {
+                    ...state,
+                    sessionKey: action.nextSessionKey,
+                    trackedCleanupSubs: action.subtitles,
+                    undoStack: !isVideoSwitch && state.trackedCleanupSubs?.length
+                        ? [{ subtitles: state.trackedCleanupSubs, skippedIds: [], reviewIdx: 0 }]
+                        : [],
+                    rowSplitHistory: {},
+                    deletedNotice: null,
+                    skippedIds: [],
+                    reviewIdx: 0,
+                    cleanupEdit: null,
+                    searchOpen: false,
+                    searchQuery: "",
+                    searchMatchIdx: 0,
+                };
+            }
+            if (action.subtitles !== state.trackedCleanupSubs) {
+                return {
+                    ...state,
+                    trackedCleanupSubs: action.subtitles,
+                    undoStack: state.undoStack.length > 0 ? [] : state.undoStack,
+                    rowSplitHistory: pruneRowHistory(state.rowSplitHistory, action.subtitles, state.deletedNotice),
+                };
+            }
+            return state;
+        }
+        case "SET_PANEL":
+            return state.activeSubPanel === action.panel ? state : { ...state, activeSubPanel: action.panel };
+        case "TOGGLE_PANEL":
+            return { ...state, activeSubPanel: state.activeSubPanel === action.panel ? null : action.panel };
+        case "OPEN_FILLER_REVIEW":
+            return { ...state, skippedIds: [], reviewIdx: 0, cleanupEdit: null, activeSubPanel: 'cleanup' };
+        case "ADVANCE_REVIEW":
+            return action.hasRemaining
+                ? { ...state, cleanupEdit: null, reviewIdx: action.nextReviewIdx }
+                : { ...state, cleanupEdit: null, activeSubPanel: null };
+        case "DONE_REVIEW":
+            return { ...state, cleanupEdit: null, activeSubPanel: null };
+        case "SET_CLEANUP_EDIT":
+            return { ...state, cleanupEdit: action.edit };
+        case "COMMIT_CLEANUP_STEP": {
+            let nextRowHistory = state.rowSplitHistory;
+            if (action.nextSubs && action.segmentId in nextRowHistory) {
+                const copy = { ...nextRowHistory };
+                delete copy[action.segmentId];
+                nextRowHistory = copy;
+            }
+            return {
+                ...state,
+                undoStack: [...state.undoStack.slice(-9), { subtitles: action.prevSubs, skippedIds: state.skippedIds, reviewIdx: action.curIdx }],
+                trackedCleanupSubs: action.nextSubs ?? state.trackedCleanupSubs,
+                deletedNotice: action.nextSubs ? null : state.deletedNotice,
+                rowSplitHistory: nextRowHistory,
+                skippedIds: action.skipId && !state.skippedIds.includes(action.segmentId)
+                    ? [...state.skippedIds, action.segmentId]
+                    : state.skippedIds,
+                cleanupEdit: null,
+                activeSubPanel: action.hasRemaining ? state.activeSubPanel : null,
+                reviewIdx: action.hasRemaining ? action.nextReviewIdx : state.reviewIdx,
+            };
+        }
+        case "REMOVE_ALL_FILLERS":
+            return {
+                ...state,
+                undoStack: [...state.undoStack.slice(-9), { subtitles: action.prevSubs, skippedIds: state.skippedIds, reviewIdx: action.curIdx }],
+                trackedCleanupSubs: action.nextSubs,
+                deletedNotice: null,
+                rowSplitHistory: {},
+                cleanupEdit: null,
+                activeSubPanel: null,
+            };
+        case "UNDO_CLEANUP": {
+            const entry = state.undoStack.at(-1);
+            if (!entry) return state;
+            return {
+                ...state,
+                undoStack: state.undoStack.slice(0, -1),
+                trackedCleanupSubs: entry.subtitles,
+                skippedIds: entry.skippedIds,
+                reviewIdx: entry.reviewIdx,
+                cleanupEdit: null,
+                deletedNotice: null,
+                rowSplitHistory: {},
+            };
+        }
+        case "SET_FOCUS_ROW":
+            return { ...state, focusRowId: action.rowId };
+        case "RECORD_ROW_HISTORY": {
+            const nextRowHistory = {
+                ...state.rowSplitHistory,
+                [action.id]: [...(state.rowSplitHistory[action.id] ?? []), action.entries],
+            };
+            return action.focusRowId !== undefined
+                ? { ...state, rowSplitHistory: nextRowHistory, focusRowId: action.focusRowId }
+                : { ...state, rowSplitHistory: nextRowHistory };
+        }
+        case "POP_ROW_HISTORY": {
+            const stack = state.rowSplitHistory[action.id];
+            if (!stack?.length) return state;
+            const remaining = stack.slice(0, -1);
+            const nextRowHistory = { ...state.rowSplitHistory };
+            if (remaining.length) nextRowHistory[action.id] = remaining;
+            else delete nextRowHistory[action.id];
+            return { ...state, rowSplitHistory: nextRowHistory };
+        }
+        case "SET_DELETED_NOTICE":
+            return { ...state, deletedNotice: action.notice };
+        case "OPEN_SEARCH":
+            return { ...state, activeSubPanel: 'lines', searchOpen: true };
+        case "CLOSE_SEARCH":
+            return { ...state, searchOpen: false, searchQuery: "", searchMatchIdx: 0 };
+        case "SET_SEARCH_QUERY":
+            return {
+                ...state,
+                searchQuery: action.query,
+                searchMatchIdx: 0,
+                searchScrollNonce: action.scrollOnMatch ? state.searchScrollNonce + 1 : state.searchScrollNonce,
+            };
+        case "SET_SEARCH_MATCH_IDX":
+            return { ...state, searchMatchIdx: action.idx, searchScrollNonce: state.searchScrollNonce + 1 };
+        case "SET_COPIED":
+            return { ...state, copiedTranscript: action.copied };
+    }
+}
 
 const POSITION_OPTIONS = [['bottom', 'LOW'], ['middle', 'MID'], ['high', 'HIGH']] as const;
 const SUBTITLE_FONT_ENTRIES = Object.entries(SUBTITLE_FONT_OPTIONS) as [SubtitleFontId, { label: string }][];
@@ -64,19 +252,20 @@ interface SubtitleEditorTrayProps {
 export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(({
     draft, onChange, seekTo, transcribe,
 }) => {
-    const [activeSubPanel, setActiveSubPanel] = useState<SubtitleSubPanel>(null);
-    const [reviewIdx, setReviewIdx] = useState(0);
-    const [skippedIds, setSkippedIds] = useState<string[]>([]);
-    const [undoStack, setUndoStack] = useState<SubtitleUndoEntry[]>(() => readSessionCache(draft.videoUrl).undoStack);
-    const [rowSplitHistory, setRowSplitHistory] = useState<Record<string, SubtitleSegment[][]>>(() => readSessionCache(draft.videoUrl).rowSplitHistory);
-    const [deletedNotice, setDeletedNotice] = useState<SubtitleDeletedNotice | null>(() => readSessionCache(draft.videoUrl).deletedNotice);
-    const [cleanupEdit, setCleanupEdit] = useState<{ segmentId: string; text: string } | null>(null);
-    const [focusRowId, setFocusRowId] = useState<string | null>(null);
-    const [searchOpen, setSearchOpen] = useState(false);
-    const [searchQuery, setSearchQuery] = useState("");
-    const [searchMatchIdx, setSearchMatchIdx] = useState(0);
-    const [searchScrollNonce, setSearchScrollNonce] = useState(0);
-    const [copiedTranscript, setCopiedTranscript] = useState(false);
+    const nextSessionKey = `${draft.videoUrl}::${transcribe.generation}`;
+    const [state, dispatch] = useReducer(
+        subtitleTrayReducer,
+        { sessionKey: nextSessionKey, subtitles: draft.subtitles },
+        ({ sessionKey, subtitles: initialSubs }) => createInitialSubtitleTrayState(sessionKey, initialSubs)
+    );
+    if (state.sessionKey !== nextSessionKey || state.trackedCleanupSubs !== draft.subtitles) {
+        dispatch({ type: "SYNC_SESSION", nextSessionKey, videoUrl: draft.videoUrl, subtitles: draft.subtitles });
+    }
+    const {
+        activeSubPanel, reviewIdx, skippedIds, undoStack, rowSplitHistory,
+        deletedNotice, cleanupEdit, focusRowId, searchOpen, searchQuery,
+        searchMatchIdx, searchScrollNonce, copiedTranscript,
+    } = state;
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
     const subtitles = draft.subtitles ?? EMPTY_SUBTITLES;
@@ -108,50 +297,10 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         ? searchMatches[clampedSearchIdx]
         : undefined;
 
-    const [sessionKey, setSessionKey] = useState(`${draft.videoUrl}::${transcribe.generation}`);
-    const [trackedCleanupSubs, setTrackedCleanupSubs] = useState<SubtitleSegment[] | undefined>(draft.subtitles);
-    const nextSessionKey = `${draft.videoUrl}::${transcribe.generation}`;
-    if (sessionKey !== nextSessionKey) {
-        const isVideoSwitch = !sessionKey.startsWith(`${draft.videoUrl}::`);
-        const cached = isVideoSwitch
-            ? readSessionCache(draft.videoUrl)
-            : {
-                undoStack: trackedCleanupSubs?.length ? [{ subtitles: trackedCleanupSubs, skippedIds: [], reviewIdx: 0 }] : [],
-                rowSplitHistory: {},
-                deletedNotice: null,
-            };
-        setSessionKey(nextSessionKey);
-        setTrackedCleanupSubs(draft.subtitles);
-        setUndoStack(cached.undoStack);
-        setRowSplitHistory(cached.rowSplitHistory);
-        setDeletedNotice(cached.deletedNotice);
-        setSkippedIds([]);
-        setReviewIdx(0);
-        setCleanupEdit(null);
-        setSearchOpen(false);
-        setSearchQuery("");
-        setSearchMatchIdx(0);
-    } else if (draft.subtitles !== trackedCleanupSubs) {
-        setTrackedCleanupSubs(draft.subtitles);
-        if (undoStack.length > 0) setUndoStack([]);
-        const liveIds = new Set((draft.subtitles || []).map((s) => s.id));
-        const histKeys = Object.keys(rowSplitHistory);
-        if (histKeys.some((k) => !liveIds.has(k) && k !== deletedNotice?.segment.id)) {
-            const pruned: Record<string, SubtitleSegment[][]> = {};
-            for (const k of histKeys) if (liveIds.has(k) || k === deletedNotice?.segment.id) pruned[k] = rowSplitHistory[k]!;
-            setRowSplitHistory(pruned);
-        }
-    }
-
-    const latestRef = useRef({ draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice, pendingSuggestions, cleanupEdit });
+    const latestRef = useRef({ draft, onChange, seekTo, state, clampedReviewIdx, pendingSuggestions });
     useLayoutEffect(() => {
-        latestRef.current = { draft, onChange, seekTo, undoStack, skippedIds, clampedReviewIdx, rowSplitHistory, deletedNotice, pendingSuggestions, cleanupEdit };
+        latestRef.current = { draft, onChange, seekTo, state, clampedReviewIdx, pendingSuggestions };
     });
-
-    useEffect(() => {
-        if (!draft.videoUrl) return;
-        writeSessionCache(draft.videoUrl, { undoStack, rowSplitHistory, deletedNotice });
-    }, [draft.videoUrl, undoStack, rowSplitHistory, deletedNotice]);
 
     const seekToMediaTime = useCallback((mediaStart: number) => {
         const { draft: latestDraft, seekTo: seek } = latestRef.current;
@@ -197,7 +346,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         if (idx < 0) return;
         const inserted = createAdjacentSubtitle(allSubs, idx, position, latestDraft.videoDuration);
         const insertAt = position === 'above' ? idx : idx + 1;
-        setFocusRowId(inserted.id);
+        dispatch({ type: "SET_FOCUS_ROW", rowId: inserted.id });
         const nextSubs = [...allSubs.slice(0, insertAt), inserted, ...allSubs.slice(insertAt)]
             .toSorted((a, b) => a.start - b.start);
         commit({ ...latestDraft, subtitles: nextSubs });
@@ -209,33 +358,28 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
         const original = allSubs[idx]!;
-        setRowSplitHistory((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), [original]] }));
+        dispatch({ type: "RECORD_ROW_HISTORY", id, entries: [original], focusRowId: id });
         const split = splitCueToDualSpeaker(original);
-        setFocusRowId(id);
         commit({ ...latestDraft, subtitles: [...allSubs.slice(0, idx), split, ...allSubs.slice(idx + 1)] });
     }, []);
 
-    const handleDidFocusRow = useCallback(() => setFocusRowId(null), []);
-
-    const pushUndo = useCallback((subs: SubtitleSegment[]) => {
-        const { skippedIds: sk, clampedReviewIdx: idx } = latestRef.current;
-        setUndoStack((prev) => [...prev.slice(-9), { subtitles: subs, skippedIds: sk, reviewIdx: idx }]);
-    }, []);
+    const handleDidFocusRow = useCallback(() => dispatch({ type: "SET_FOCUS_ROW", rowId: null }), []);
 
     const handleRemoveSubtitle = useCallback((id: string) => {
         const { draft: latestDraft, onChange: commit } = latestRef.current;
         const allSubs = latestDraft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
-        setDeletedNotice({ index: idx, segment: allSubs[idx]! });
+        dispatch({ type: "SET_DELETED_NOTICE", notice: { index: idx, segment: allSubs[idx]! } });
         commit({ ...latestDraft, subtitles: allSubs.filter((s) => s.id !== id) });
     }, []);
 
     const handleUndoDelete = useCallback(() => {
-        const { draft: latestDraft, onChange: commit, deletedNotice: notice } = latestRef.current;
+        const { draft: latestDraft, onChange: commit, state: cur } = latestRef.current;
+        const notice = cur.deletedNotice;
         if (!notice) return;
         const allSubs = latestDraft.subtitles || [];
-        setDeletedNotice(null);
+        dispatch({ type: "SET_DELETED_NOTICE", notice: null });
         if (allSubs.some((s) => s.id === notice.segment.id)) return;
         const at = clamp(notice.index, 0, allSubs.length);
         const nextSubs = [...allSubs.slice(0, at), notice.segment, ...allSubs.slice(at)]
@@ -243,7 +387,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         commit({ ...latestDraft, subtitles: nextSubs });
     }, []);
 
-    const handleDismissDelete = useCallback(() => setDeletedNotice(null), []);
+    const handleDismissDelete = useCallback(() => dispatch({ type: "SET_DELETED_NOTICE", notice: null }), []);
 
     const handleToggleSpeaker = useCallback((id: string) => {
         const { draft: latestDraft, onChange: commit } = latestRef.current;
@@ -258,7 +402,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         if (idx < 0 || idx + 1 >= allSubs.length) return;
         const first = allSubs[idx]!;
         const second = allSubs[idx + 1]!;
-        setRowSplitHistory((prev) => ({ ...prev, [id]: [...(prev[id] ?? []), [first, second]] }));
+        dispatch({ type: "RECORD_ROW_HISTORY", id, entries: [first, second] });
         commit({ ...latestDraft, subtitles: [...allSubs.slice(0, idx), combine(first, second), ...allSubs.slice(idx + 2)] });
     }, []);
 
@@ -266,77 +410,62 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
     const handleMergeDual = useCallback((id: string) => combineWithNext(id, mergeDualSpeakerCues), [combineWithNext]);
 
     const handleUndoRow = useCallback((id: string) => {
-        const { draft: latestDraft, onChange: commit, rowSplitHistory: hist } = latestRef.current;
-        const stack = hist[id];
+        const { draft: latestDraft, onChange: commit, state: cur } = latestRef.current;
+        const stack = cur.rowSplitHistory[id];
         if (!stack?.length) return;
         const allSubs = latestDraft.subtitles || [];
         const idx = allSubs.findIndex((s) => s.id === id);
         if (idx < 0) return;
         const restored = stack[stack.length - 1]!;
-        const remaining = stack.slice(0, -1);
-        setRowSplitHistory((prev) => {
-            const next = { ...prev };
-            if (remaining.length) next[id] = remaining;
-            else delete next[id];
-            return next;
-        });
+        dispatch({ type: "POP_ROW_HISTORY", id });
         const nextSubs = [...allSubs.slice(0, idx), ...restored, ...allSubs.slice(idx + 1)]
             .toSorted((a, b) => a.start - b.start);
         commit({ ...latestDraft, subtitles: nextSubs });
     }, []);
 
-    const dropRowHistoryKey = (id: string) =>
-        setRowSplitHistory((prev) => {
-            if (!(id in prev)) return prev;
-            const next = { ...prev };
-            delete next[id];
-            return next;
-        });
-
     const handleUndo = useCallback(() => {
-        const { draft: latestDraft, onChange: commit, undoStack: stack } = latestRef.current;
-        if (!stack.length) return;
-        const entry = stack[stack.length - 1]!;
-        setTrackedCleanupSubs(entry.subtitles);
-        setUndoStack(stack.slice(0, -1));
-        setSkippedIds(entry.skippedIds);
-        setReviewIdx(entry.reviewIdx);
-        setCleanupEdit(null);
-        setDeletedNotice(null);
-        setRowSplitHistory({});
+        const { draft: latestDraft, onChange: commit, state: cur } = latestRef.current;
+        const entry = cur.undoStack.at(-1);
+        if (!entry) return;
+        dispatch({ type: "UNDO_CLEANUP" });
         commit({ ...latestDraft, subtitles: entry.subtitles });
     }, []);
 
     const openFillerReview = () => {
         if (!allFillerSuggestions.length) return;
-        setSkippedIds([]);
-        setReviewIdx(0);
-        setCleanupEdit(null);
-        setActiveSubPanel('cleanup');
+        dispatch({ type: "OPEN_FILLER_REVIEW" });
         seekToMediaTime(allFillerSuggestions[0]!.start);
     };
 
     const advanceReview = useCallback((nextList: FillerSuggestion[], nextIndex: number) => {
-        setCleanupEdit(null);
-        if (!nextList.length) { setActiveSubPanel(null); return; }
+        if (!nextList.length) {
+            dispatch({ type: "ADVANCE_REVIEW", nextReviewIdx: 0, hasRemaining: false });
+            return;
+        }
         const clamped = ((nextIndex % nextList.length) + nextList.length) % nextList.length;
-        setReviewIdx(clamped);
+        dispatch({ type: "ADVANCE_REVIEW", nextReviewIdx: clamped, hasRemaining: true });
         seekToMediaTime(nextList[clamped]!.start);
     }, [seekToMediaTime]);
 
     const commitCleanupStep = useCallback((segmentId: string, nextSubs: SubtitleSegment[] | null, skipId?: boolean) => {
         const { draft: latestDraft, onChange: commit, pendingSuggestions: pending, clampedReviewIdx: curIdx } = latestRef.current;
-        pushUndo(latestDraft.subtitles || []);
-        if (nextSubs) {
-            setTrackedCleanupSubs(nextSubs);
-            setDeletedNotice(null);
-            dropRowHistoryKey(segmentId);
-            commit({ ...latestDraft, subtitles: nextSubs });
-        }
-        if (skipId) setSkippedIds((prev) => (prev.includes(segmentId) ? prev : [...prev, segmentId]));
         const remaining = pending.filter((item) => item.segmentId !== segmentId);
-        advanceReview(remaining, Math.min(curIdx, Math.max(0, remaining.length - 1)));
-    }, [advanceReview, pushUndo]);
+        const rawIdx = Math.min(curIdx, Math.max(0, remaining.length - 1));
+        const hasRemaining = remaining.length > 0;
+        const nextReviewIdx = hasRemaining ? ((rawIdx % remaining.length) + remaining.length) % remaining.length : 0;
+        dispatch({
+            type: "COMMIT_CLEANUP_STEP",
+            segmentId,
+            prevSubs: latestDraft.subtitles || [],
+            nextSubs,
+            curIdx,
+            skipId,
+            nextReviewIdx,
+            hasRemaining,
+        });
+        if (nextSubs) commit({ ...latestDraft, subtitles: nextSubs });
+        if (hasRemaining) seekToMediaTime(remaining[nextReviewIdx]!.start);
+    }, [seekToMediaTime]);
 
     const handlePrevReview = useCallback(() => {
         advanceReview(latestRef.current.pendingSuggestions, latestRef.current.clampedReviewIdx - 1);
@@ -346,10 +475,11 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         advanceReview(latestRef.current.pendingSuggestions, latestRef.current.clampedReviewIdx + 1);
     }, [advanceReview]);
 
-    const handleDoneReview = useCallback(() => {
-        setCleanupEdit(null);
-        setActiveSubPanel(null);
-    }, []);
+    const handleDoneReview = useCallback(() => dispatch({ type: "DONE_REVIEW" }), []);
+    const handleChangeCleanupEdit = useCallback(
+        (edit: { segmentId: string; text: string } | null) => dispatch({ type: "SET_CLEANUP_EDIT", edit }),
+        []
+    );
 
     const handleAcceptSuggestion = useCallback((s: FillerSuggestion) => {
         const allSubs = latestRef.current.draft.subtitles || [];
@@ -364,7 +494,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
     }, [commitCleanupStep]);
 
     const handleSaveCleanupEdit = useCallback((s: FillerSuggestion) => {
-        const edit = latestRef.current.cleanupEdit;
+        const edit = latestRef.current.state.cleanupEdit;
         if (!edit || edit.segmentId !== s.segmentId) return;
         const trimmed = edit.text.trim();
         const allSubs = latestRef.current.draft.subtitles || [];
@@ -375,31 +505,22 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
     }, [commitCleanupStep]);
 
     const handleRemoveAllFillers = useCallback(() => {
-        const { draft: latestDraft, onChange: commit, pendingSuggestions: pending } = latestRef.current;
+        const { draft: latestDraft, onChange: commit, pendingSuggestions: pending, clampedReviewIdx: curIdx } = latestRef.current;
         const allSubs = latestDraft.subtitles || [];
-        pushUndo(allSubs);
         const byId = new Map(pending.map((s) => [s.segmentId, s.afterText]));
         const nextSubs = allSubs
             .map((seg) => (byId.has(seg.id) ? { ...seg, text: byId.get(seg.id)! } : seg))
             .filter((seg) => seg.text.trim().length > 0);
-        setTrackedCleanupSubs(nextSubs);
-        setDeletedNotice(null);
-        setRowSplitHistory({});
+        dispatch({ type: "REMOVE_ALL_FILLERS", prevSubs: allSubs, nextSubs, curIdx });
         commit({ ...latestDraft, subtitles: nextSubs });
-        setCleanupEdit(null);
-        setActiveSubPanel(null);
-    }, [pushUndo]);
+    }, []);
 
     const handleFontSizeChange = useCallback((v: number) => {
         const { draft: latestDraft, onChange: commit } = latestRef.current;
         if (v !== resolveSubtitleFontSize(latestDraft)) commit({ ...latestDraft, subtitleFontSize: v });
     }, []);
 
-    const closeSearch = () => {
-        setSearchOpen(false);
-        setSearchQuery("");
-        setSearchMatchIdx(0);
-    };
+    const closeSearch = () => dispatch({ type: "CLOSE_SEARCH" });
 
     const scheduleFocus = useSafeRaf();
     const handleToggleSearch = () => {
@@ -407,28 +528,21 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
             closeSearch();
             return;
         }
-        setActiveSubPanel('lines');
-        setSearchOpen(true);
+        dispatch({ type: "OPEN_SEARCH" });
         scheduleFocus(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
     };
 
     const handleSearchQueryChange = (nextVal: string) => {
-        setSearchQuery(nextVal);
-        setSearchMatchIdx(0);
         const q = nextVal.trim().toLocaleLowerCase();
-        if (!q) return;
-        const first = subtitles.find((seg) => seg.text.toLocaleLowerCase().includes(q));
-        if (first) {
-            setSearchScrollNonce((n) => n + 1);
-            seekToMediaTime(first.start);
-        }
+        const first = q ? subtitles.find((seg) => seg.text.toLocaleLowerCase().includes(q)) : undefined;
+        dispatch({ type: "SET_SEARCH_QUERY", query: nextVal, scrollOnMatch: Boolean(first) });
+        if (first) seekToMediaTime(first.start);
     };
 
     const cycleSearchMatch = (delta: 1 | -1) => {
         if (!searchMatches.length) return;
         const nextIdx = (clampedSearchIdx + delta + searchMatches.length) % searchMatches.length;
-        setSearchMatchIdx(nextIdx);
-        setSearchScrollNonce((n) => n + 1);
+        dispatch({ type: "SET_SEARCH_MATCH_IDX", idx: nextIdx });
         seekToMediaTime(searchMatches[nextIdx]!.start);
     };
 
@@ -458,7 +572,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                         <button
                             type="button"
                             aria-expanded={effectiveSubPanel === 'style'}
-                            onClick={() => setActiveSubPanel((p) => (p === 'style' ? null : 'style'))}
+                            onClick={() => dispatch({ type: "TOGGLE_PANEL", panel: "style" })}
                             className="tpe-mode-btn tpe-nested-action"
                             data-active={effectiveSubPanel === 'style'}
                             title="Caption on/off, placement, font, backdrop, size, speaker color & transcript export"
@@ -468,7 +582,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                         <button
                             type="button"
                             aria-expanded={effectiveSubPanel === 'lines'}
-                            onClick={() => setActiveSubPanel((p) => (p === 'lines' ? null : 'lines'))}
+                            onClick={() => dispatch({ type: "TOGGLE_PANEL", panel: "lines" })}
                             className="tpe-mode-btn tpe-nested-action tpe-tabular-nums"
                             data-active={effectiveSubPanel === 'lines'}
                             title="Edit subtitle text, speaker tags, quick-join or dual-speaker pair"
@@ -479,7 +593,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                             <button
                                 type="button"
                                 aria-expanded={isReviewingFillers}
-                                onClick={() => (isReviewingFillers ? setActiveSubPanel(null) : openFillerReview())}
+                                onClick={() => (isReviewingFillers ? dispatch({ type: "SET_PANEL", panel: null }) : openFillerReview())}
                                 className="tpe-mode-btn tpe-nested-action tpe-tabular-nums"
                                 data-active={isReviewingFillers}
                                 title="Step through detected fillers/adlibs (erm, uh, you know, stutters) and approve or keep each one"
@@ -588,9 +702,9 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                                 try {
                                     void navigator.clipboard?.writeText(subtitles.map((s) => s.text).join(' '))
                                         ?.then(() => {
-                                            setCopiedTranscript(true);
+                                            dispatch({ type: "SET_COPIED", copied: true });
                                             if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-                                            copyTimerRef.current = setTimeout(() => setCopiedTranscript(false), 1200);
+                                            copyTimerRef.current = setTimeout(() => dispatch({ type: "SET_COPIED", copied: false }), 1200);
                                         })
                                         ?.catch(() => {});
                                 } catch { /* clipboard unavailable on insecure LAN origins */ }
@@ -635,7 +749,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
                     onPrev={handlePrevReview}
                     onNext={handleNextReview}
                     onDone={handleDoneReview}
-                    onChangeEdit={setCleanupEdit}
+                    onChangeEdit={handleChangeCleanupEdit}
                     onSaveEdit={handleSaveCleanupEdit}
                     onAccept={handleAcceptSuggestion}
                     onKeep={handleKeepSuggestion}

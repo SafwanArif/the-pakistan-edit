@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef } from "react";
+import React, { Activity, useCallback, useRef, useState } from "react";
 import { getVideoHeadingPreset, is45LetterboxZoom, type SourceFrameIndex, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
@@ -114,6 +114,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     const isCurrentFrameLetterbox = useLiveLetterbox(isLetterboxActive, Boolean(isPlaying), liveClock, isLayoutOpen && aspectRatio === '4:5');
     const isAmbientBlurLockedOff = !isCurrentFrameLetterbox;
     const isAmbientBlurActive = !isAmbientBlurLockedOff && draft.enableAmbientBlur !== false;
+    const [subtitlesMounted, setSubtitlesMounted] = useState(isSubtitlesOpen);
+    if (isSubtitlesOpen && !subtitlesMounted) setSubtitlesMounted(true);
     const kfCount = draft.keyframes?.length ?? 0;
     const subCount = draft.subtitles?.length ?? 0;
     const headingPreset = getVideoHeadingPreset(draft, aspectRatio);
@@ -264,7 +266,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
             {isLayoutOpen && (
                 <div className="tpe-deck-surface tpe-flex-col tpe-framing-layout-deck">
                     <span className="tpe-kicker">HEADING PLACEMENT · {aspectRatio}</span>
-                    <div className="tpe-row-center tpe-nested-capsule" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
+                    <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
                         {HEADLINE_PRESETS.map((p) => (
                             <button
                                 key={p.id}
@@ -321,7 +323,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                                             disabled={isAmbientBlurLockedOff}
                                             aria-pressed={isAmbientBlurActive}
                                             onClick={() => onUpdateDraft({ ...draft, enableAmbientBlur: draft.enableAmbientBlur === false })}
-                                            className="tpe-mode-btn tpe-framing-ambient-btn"
+                                            className="tpe-mode-btn"
+                                            data-size="xs"
                                             data-active={isAmbientBlurActive}
                                             title={isAmbientBlurLockedOff
                                                 ? "Disabled at ≥100% zoom — zoom out (<100%) to enable ambient blur"
@@ -342,11 +345,13 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
                 </div>
             )}
 
-            {/* Nested Subtitles Drawer */}
-            {isSubtitlesOpen && (
-                <div className="tpe-framing-subs-wrap">
-                    <SubtitleEditorTray draft={draft} onChange={onUpdateDraft} seekTo={seekTo} transcribe={transcribe} />
-                </div>
+            {/* Nested Subtitles Drawer — kept alive via React 19.2 <Activity> after first open */}
+            {subtitlesMounted && (
+                <Activity mode={isSubtitlesOpen ? "visible" : "hidden"}>
+                    <div className="tpe-framing-subs-wrap">
+                        <SubtitleEditorTray draft={draft} onChange={onUpdateDraft} seekTo={seekTo} transcribe={transcribe} />
+                    </div>
+                </Activity>
             )}
 
             {/* Nested On-Demand Motion Control Deck */}

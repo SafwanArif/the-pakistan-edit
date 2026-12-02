@@ -207,6 +207,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = React
                     popover="auto"
                     role="menu"
                     aria-label="Delete keyframe actions"
+                    data-anchor-pos="top-start"
                     className="tpe-popover-surface tpe-flex-col tpe-kf-del-menu"
                 >
                     <button

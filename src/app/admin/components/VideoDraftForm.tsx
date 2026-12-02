@@ -247,7 +247,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = React.memo(({
                         {isExporting ? "EXPORTING..." : "EXPORT"}
                     </button>
 
-                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
+                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
                         <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
                             🎬 FINAL VIDEO (.MP4)
                         </button>

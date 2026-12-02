@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SubtitleSegment, VideoDraft } from "@/types/news";
 import { consumeNdjsonStream } from "../utils/ndjsonStream";
+import { useLatestRef } from "./useTimelinePrimitives";
 
 export interface WhisperTranscribeController {
     isTranscribing: boolean;
@@ -20,8 +21,7 @@ export interface WhisperTranscribeController {
  */
 export function useWhisperTranscribe(
     draft: VideoDraft,
-    onChange: (next: VideoDraft) => void,
-    onCompletedForUrl?: (videoUrl: string) => void
+    onChange: (next: VideoDraft) => void
 ): WhisperTranscribeController {
     const [isTranscribing, setIsTranscribing] = useState(false);
     const [progress, setProgress] = useState<{ stage: string; percent: number } | null>(null);
@@ -31,10 +31,7 @@ export function useWhisperTranscribe(
 
     const [prevVideoUrl, setPrevVideoUrl] = useState(draft.videoUrl);
     const abortRef = useRef<AbortController | null>(null);
-    const latestRef = useRef({ draft, onChange, onCompletedForUrl, isTranscribing });
-    useLayoutEffect(() => {
-        latestRef.current = { draft, onChange, onCompletedForUrl, isTranscribing };
-    });
+    const latestRef = useLatestRef({ draft, onChange, isTranscribing });
 
     if (prevVideoUrl !== draft.videoUrl) {
         setPrevVideoUrl(draft.videoUrl);
@@ -110,9 +107,8 @@ export function useWhisperTranscribe(
                 if (finalSegments === null) throw new Error("Transcription ended without subtitle output.");
                 const resolvedSegments: SubtitleSegment[] = finalSegments;
 
-                const { draft: latestDraft, onChange: commit, onCompletedForUrl: notifyDone } = latestRef.current;
+                const { draft: latestDraft, onChange: commit } = latestRef.current;
                 if (controller.signal.aborted || latestDraft.videoUrl !== requestedVideoUrl) return;
-                notifyDone?.(requestedVideoUrl);
                 setGeneration((g) => g + 1);
                 commit({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true });
                 if (resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
@@ -123,7 +119,7 @@ export function useWhisperTranscribe(
                 if (abortRef.current === controller) resetRunState();
             }
         })();
-    }, [resetRunState]);
+    }, [latestRef, resetRunState]);
 
     return useMemo(
         () => ({ isTranscribing, progress, elapsedSec, errorMsg, generation, startTranscribe, cancelTranscribe: resetRunState }),

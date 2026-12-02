@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useId, useLayoutEffect, useRef } from "react";
+import React, { useCallback, useEffectEvent, useId, useLayoutEffect, useRef } from "react";
 import { DEFAULT_STAR_CUES } from "@/types/news";
 import {
     CIRCLE_PATH_R3, REST_CUE_STATE, WORDMARK_SHEEN_DURATION, WORDMARK_WIPE_DURATION,
@@ -153,6 +153,14 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         propsRef.current = { wordmarkStartTime, motionConfig, animateWordmark };
     }, [wordmarkStartTime, motionConfig, animateWordmark]);
 
+    const restoreSheenPreview = useEffectEvent(() => {
+        isSheenPreviewingRef.current = false;
+        const st = !animateWordmark
+            ? getWordmarkSheenState(wordmarkStartTime, motionConfig?.sheenCues, motionConfig?.sheenDirection)
+            : { progress: -1, direction: motionConfig?.sheenDirection ?? "ltr" };
+        applySheenDom(readSheenRefs(), st.progress, st.direction);
+    });
+
     useLayoutEffect(() => {
         const sheenNonce = motionConfig?.sheenPreviewNonce ?? 0;
         if (!showWordmark || !sheenNonce || sheenNonce === settledSheenNonceRef.current) return;
@@ -161,21 +169,12 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         const originMs = performance.now();
         let rafId = 0;
 
-        const restoreSheen = () => {
-            isSheenPreviewingRef.current = false;
-            const cur = propsRef.current;
-            const st = !cur.animateWordmark
-                ? getWordmarkSheenState(cur.wordmarkStartTime, cur.motionConfig?.sheenCues, cur.motionConfig?.sheenDirection)
-                : { progress: -1, direction: cur.motionConfig?.sheenDirection ?? "ltr" };
-            applySheenDom(readSheenRefs(), st.progress, st.direction);
-        };
-
-        const previewDir = propsRef.current.motionConfig?.sheenDirection ?? "ltr";
+        const previewDir = motionConfig?.sheenDirection ?? "ltr";
         const tickSheen = (now: number) => {
             const local = (now - originMs) / 1000;
             if (local >= WORDMARK_SHEEN_DURATION) {
                 settledSheenNonceRef.current = sheenNonce;
-                restoreSheen();
+                restoreSheenPreview();
                 return;
             }
             applySheenDom(readSheenRefs(), easeInOutCubic(local / WORDMARK_SHEEN_DURATION), previewDir);
@@ -183,8 +182,17 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         };
 
         rafId = requestAnimationFrame(tickSheen);
-        return () => { cancelAnimationFrame(rafId); restoreSheen(); };
-    }, [motionConfig?.sheenPreviewNonce, showWordmark, readSheenRefs]);
+        return () => { cancelAnimationFrame(rafId); restoreSheenPreview(); };
+    }, [motionConfig?.sheenPreviewNonce, motionConfig?.sheenDirection, showWordmark, readSheenRefs]);
+
+    const restoreDotAfterPreview = useEffectEvent((dotEl: SVGPathElement) => {
+        isPreviewingRef.current = false;
+        dotCacheRef.current = resetDotCache();
+        if (!dotEl.isConnected) return;
+        syncPausedDot(dotEl, !animateWordmark ? wordmarkStartTime : 0, motionConfig, dotCacheRef.current);
+    });
+
+    const readDotPreviewParams = useEffectEvent(() => resolveLogoMotionParams(motionConfig));
 
     useLayoutEffect(() => {
         const previewNonce = motionConfig?.previewNonce ?? 0;
@@ -196,24 +204,16 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         if (!previewNonce || previewNonce === settledPreviewNonceRef.current || !dotEl) return;
 
         isPreviewingRef.current = true;
-        const { morphDur, holdDur, starScale, spinMode, sequence, holdFeel } = resolveLogoMotionParams(propsRef.current.motionConfig);
+        const { morphDur, holdDur, starScale, spinMode, sequence, holdFeel } = readDotPreviewParams();
         const total = getCueTotalDuration(morphDur, holdDur, sequence);
         const originMs = performance.now();
         let rafId = 0;
-
-        const restoreDotAfterPreview = () => {
-            isPreviewingRef.current = false;
-            dotCacheRef.current = resetDotCache();
-            if (!dotEl.isConnected) return;
-            const cur = propsRef.current;
-            syncPausedDot(dotEl, !cur.animateWordmark ? cur.wordmarkStartTime : 0, cur.motionConfig, dotCacheRef.current);
-        };
 
         const tickPreview = (now: number) => {
             const localElapsed = (now - originMs) / 1000;
             if (localElapsed >= total) {
                 settledPreviewNonceRef.current = previewNonce;
-                restoreDotAfterPreview();
+                restoreDotAfterPreview(dotEl);
                 return;
             }
             applyDotState(dotEl, evaluateEmblemCue(localElapsed, morphDur, holdDur, spinMode, sequence, holdFeel), starScale, dotCacheRef.current);
@@ -221,7 +221,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
         };
 
         rafId = requestAnimationFrame(tickPreview);
-        return () => { cancelAnimationFrame(rafId); restoreDotAfterPreview(); };
+        return () => { cancelAnimationFrame(rafId); restoreDotAfterPreview(dotEl); };
     }, [motionConfig?.previewNonce, motionConfig?.enableLogo]);
 
     useLayoutEffect(() => {
@@ -310,16 +310,14 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = React.memo(({
     useLayoutEffect(() => {
         if (animateWordmark) return;
         if (!isPreviewingRef.current && dotPathRef.current) {
-            syncPausedDot(dotPathRef.current, propsRef.current.wordmarkStartTime, propsRef.current.motionConfig, dotCacheRef.current);
+            syncPausedDot(dotPathRef.current, wordmarkStartTime, motionConfig, dotCacheRef.current);
         }
         if (showWordmark && !isSheenPreviewingRef.current) {
-            const st = getWordmarkSheenState(propsRef.current.wordmarkStartTime, propsRef.current.motionConfig?.sheenCues, propsRef.current.motionConfig?.sheenDirection);
+            const st = getWordmarkSheenState(wordmarkStartTime, motionConfig?.sheenCues, motionConfig?.sheenDirection);
             applySheenDom(readSheenRefs(), st.progress, st.direction);
         }
     }, [
-        animateWordmark, showWordmark, wordmarkStartTime, motionConfig?.enableLogo, motionConfig?.starCues, motionConfig?.sheenCues, motionConfig?.sheenDirection,
-        motionConfig?.morphDuration, motionConfig?.holdDuration, motionConfig?.starScale,
-        motionConfig?.spinMode, motionConfig?.sequence, motionConfig?.holdFeel, readSheenRefs,
+        animateWordmark, showWordmark, wordmarkStartTime, motionConfig, readSheenRefs,
     ]);
 
     const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;

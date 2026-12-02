@@ -35,11 +35,10 @@ interface TimelineStoryboardProps {
 interface PlaybackModeControlProps {
     playbackMode: 'play-all' | 'loop-angle';
     onTogglePlaybackMode: () => void;
-    variant: 'mobile' | 'desktop';
 }
 
-const PlaybackModeControl: React.FC<PlaybackModeControlProps> = React.memo(({ playbackMode, onTogglePlaybackMode, variant }) => (
-    <div className={`tpe-mode-cluster tpe-${variant}-playback-mode tpe-playback-mode`} role="group" aria-label="Playback mode">
+const PlaybackModeControl: React.FC<PlaybackModeControlProps> = React.memo(({ playbackMode, onTogglePlaybackMode }) => (
+    <div className="tpe-mode-cluster tpe-playback-mode" role="group" aria-label="Playback mode">
         <button
             type="button"
             aria-pressed={playbackMode === 'play-all'}
@@ -465,7 +464,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                             <PlaybackModeControl
                                 playbackMode={playbackMode}
                                 onTogglePlaybackMode={onTogglePlaybackMode}
-                                variant="mobile"
                             />
                         )}
                         {isMobileViewport && <MasterChecklistControl variant="mobile" draft={draft} onChange={onChange} />}
@@ -488,7 +486,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
                             <PlaybackModeControl
                                 playbackMode={playbackMode}
                                 onTogglePlaybackMode={onTogglePlaybackMode}
-                                variant="desktop"
                             />
                         )}
                         {!isMobileViewport && <MasterChecklistControl variant="desktop" draft={draft} onChange={onChange} />}

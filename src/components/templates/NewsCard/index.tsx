@@ -14,11 +14,6 @@ interface NewsCardProps {
     platform?: Platform;
 }
 
-const PROGRESS_SEG_BASE_STYLE: React.CSSProperties = {
-    blockSize: '4px',
-    transition: 'background-color 0.3s, box-shadow 0.3s, opacity 0.3s',
-};
-
 const renderMeta = (prefix: string, text: string) => (
     <span dir="auto">
         <span className="tpe-meta-label">{prefix}</span> <HighlightedText text={text} />
@@ -49,8 +44,15 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({ draft, step = 1, 
             {Array.from({ length: totalSteps }).map((_, i) => {
                 const s = i + 1;
                 const active = safeStep === s;
-                const color = active ? (s === 1 ? "var(--ui-indicator)" : s === 2 ? "var(--ui-accent)" : "var(--ui-text)") : 'oklch(from var(--ui-text) l c h / 0.15)';
-                return <div key={s} style={{ ...PROGRESS_SEG_BASE_STYLE, inlineSize: totalSteps > 5 ? '60px' : '80px', background: color, boxShadow: active ? `0 0 20px ${color}` : 'none' }} />;
+                const activeStep = active ? (s === 1 ? "1" : s === 2 ? "2" : "extra") : undefined;
+                return (
+                    <div
+                        key={s}
+                        className="tpe-news-progress-seg"
+                        data-compact={totalSteps > 5 || undefined}
+                        data-active-step={activeStep}
+                    />
+                );
             })}
         </div>
     );

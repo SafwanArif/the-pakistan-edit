@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { SubtitleSegment, formatTimecode, parseTimeInput, isDualSpeakerCue, round2 } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
@@ -72,15 +72,17 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = React.memo(({
     const [rowPrompt, setRowPrompt] = useState<{ id: string; mode: RowPromptMode } | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
+    const notifyDidFocusRow = useEffectEvent(() => onDidFocusRow?.());
+
     useEffect(() => {
         if (!focusRowId) return;
         const el = listRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-sub-row="${CSS.escape(focusRowId)}"] .tpe-sub-text-input`);
         if (el) {
             el.focus();
             el.scrollIntoView({ block: 'nearest' });
-            onDidFocusRow?.();
+            notifyDidFocusRow();
         }
-    }, [focusRowId, segments, onDidFocusRow]);
+    }, [focusRowId, segments]);
 
     useEffect(() => {
         if (!activeSearchRowId) return;

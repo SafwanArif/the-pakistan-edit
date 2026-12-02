@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import type { Draft } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { DraftResolver } from "../utils/dataAccessors";
 import { isSafeMediaUrl } from "../utils/domUtils";
+import { useLatestRef } from "./useTimelinePrimitives";
 
 const MAX_CACHE_ENTRIES = 64;
 const ASSET_CACHE = new Map<string, { image: string; w: number; h: number }>();
@@ -55,13 +56,7 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     const activeRequests = useRef(new Set<string>());
     const slideGenRef = useRef(new Map<number, number>());
     const mountAcRef = useRef<AbortController | null>(null);
-    const draftRef = useRef(draft);
-    const onChangeRef = useRef(onChange);
-
-    useLayoutEffect(() => {
-        draftRef.current = draft;
-        onChangeRef.current = onChange;
-    });
+    const latestRef = useLatestRef({ draft, onChange });
 
     useEffect(() => {
         const ac = new AbortController();
@@ -79,8 +74,9 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     }, []);
 
     const applySlidePatch = useCallback((slideNum: number, image: string, imageWidth: number, imageHeight: number) => {
-        onChangeRef.current(DraftResolver.patchSlide(slideNum, { image, imageWidth, imageHeight, ...DEFAULT_IMAGE_FRAMING }, draftRef.current));
-    }, []);
+        const cur = latestRef.current;
+        cur.onChange(DraftResolver.patchSlide(slideNum, { image, imageWidth, imageHeight, ...DEFAULT_IMAGE_FRAMING }, cur.draft));
+    }, [latestRef]);
 
     /** Proxies a remote image URL and records its natural dimensions. */
     const resolve = useCallback((url: string, slideNum: number) => {

@@ -54,33 +54,21 @@ import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 const IMAGE_URL_RE = /\.(png|jpe?g|webp|gif|svg|avif)(\?.*)?$/i;
 const INGEST_PCT_RE = /(\d{1,3})%/;
 const BG_BLUR_FILTER = 'blur(25px) brightness(0.38) saturate(1.18)';
-const KEY_LIGHT_SHADOW = '0 1px 2px rgba(0,0,0,0.95), 0 8px 28px rgba(0,0,0,0.65)';
-
-const SCRIM_STYLES: Record<'top' | 'center' | 'bottom', React.CSSProperties> = {
-    center: { position: 'absolute', inset: 0, background: 'radial-gradient(ellipse at center, rgba(5,5,5,0.72) 0%, rgba(5,5,5,0.36) 52%, transparent 82%)', pointerEvents: 'none', zIndex: 9 },
-    top: { position: 'absolute', insetInline: 0, top: 0, height: '44%', background: 'linear-gradient(to bottom, rgba(5,5,5,0.86) 0%, rgba(5,5,5,0.48) 48%, transparent 100%)', pointerEvents: 'none', zIndex: 9 },
-    bottom: { position: 'absolute', insetInline: 0, bottom: 0, height: '46%', background: 'linear-gradient(to top, rgba(5,5,5,0.88) 0%, rgba(5,5,5,0.52) 48%, transparent 100%)', pointerEvents: 'none', zIndex: 9 },
-};
-
-const CC_BACKDROP_STYLES: Record<string, React.CSSProperties> = {
-    none: { padding: '4px 10px', textShadow: '0 1px 4px rgba(0,0,0,0.6)' },
-    shadow: { padding: '4px 10px', textShadow: '0 2px 4px rgba(0,0,0,0.95), 0 0 18px rgba(0,0,0,0.85), -1px -1px 0 rgba(0,0,0,0.75), 1px 1px 0 rgba(0,0,0,0.75)' },
-    glass: { padding: '10px 20px', borderRadius: '10px', background: 'rgba(0, 0, 0, 0.52)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.16)', boxShadow: '0 8px 24px rgba(0,0,0,0.45)' },
-    pill: { padding: '10px 20px', borderRadius: '10px', background: 'rgba(0, 0, 0, 0.86)', border: '1px solid rgba(255,255,255,0.14)', boxShadow: '0 8px 24px rgba(0,0,0,0.65)' },
-};
-
-const STATIC_STYLES = {
-    audioHidden: { display: 'none' } satisfies React.CSSProperties,
-    ambientBackdrop: { position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', zIndex: 1 } satisfies React.CSSProperties,
-    emptyStateBase: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '18px', textAlign: 'center', paddingInline: '60px', fontSize: '20px', fontWeight: 800, letterSpacing: '0.12em', textTransform: 'uppercase', pointerEvents: 'none', zIndex: 2 } satisfies React.CSSProperties,
-    ingestTrack: { width: '360px', height: '6px', borderRadius: '99px', background: 'rgba(255, 255, 255, 0.1)', overflow: 'hidden' } satisfies React.CSSProperties,
-    playIconBase: { position: 'absolute', zIndex: 15, pointerEvents: 'none', background: 'rgba(0, 0, 0, 0.65)', backdropFilter: 'blur(8px)', border: '1px solid rgba(255, 255, 255, 0.15)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 8px 32px rgba(0, 0, 0, 0.6)' } satisfies React.CSSProperties,
-    bulletinGroup: { display: 'flex', flexDirection: 'column', gap: '16px', marginBlockStart: 0, marginBlockEnd: 0 } satisfies React.CSSProperties,
-    subtitleWrapBase: { position: 'absolute', display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 15 } satisfies React.CSSProperties,
-    footerEndCluster: { marginInlineStart: 'auto', textAlign: 'end' } satisfies React.CSSProperties,
-} as const;
 
 const appendIngestQuery = (url: string, param: string): string => `${url}${url.includes('?') ? '&' : '?'}${param}`;
+
+const resolveVideoCardSceneCopy = (
+    draft: VideoDraft,
+    sceneIndex: number,
+    activeScene: TimelineScene | null | undefined,
+    isOutro: boolean
+) => {
+    const textScene = isSharedReHookScene(draft.scenes, sceneIndex) ? (draft.scenes?.[0] ?? activeScene) : activeScene;
+    return {
+        headlineText: isOutro ? (draft.outroCta || "") : (textScene?.title ?? draft.headline ?? ""),
+        subtitleText: isOutro ? "" : (textScene?.subtitle ?? draft.subtitle ?? ""),
+    };
+};
 
 export interface VideoExportMotionMask extends LogoExportMask {
     hideSlashes?: boolean;
@@ -139,7 +127,6 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const sourceText = activeScene?.sourceName || draft.sourceName;
     const preset = getVideoHeadingPreset(draft, draft.aspectRatio);
     const presetLayout = resolvePresetLayout(is45, is916, preset);
-    const footerBottom = is45 ? '50px' : (is916 ? '140px' : '80px');
 
     const captionsOn = !hideSubtitles && !isOutro && shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false);
     const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio);
@@ -152,22 +139,15 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const ccFontFamily = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || 'plus-jakarta']?.cssFamily || 'var(--font-plus-jakarta), sans-serif';
     const ccBackdrop = draft.subtitleBackdrop || 'pill';
 
-    const headlineStyle: React.CSSProperties = is45
-        ? { fontSize: '64px', lineHeight: 1.08, letterSpacing: '-0.02em', textShadow: KEY_LIGHT_SHADOW, whiteSpace: 'pre-line' }
-        : { fontSize: is916 ? '76px' : '64px', lineHeight: 1.05, textShadow: KEY_LIGHT_SHADOW, whiteSpace: 'pre-line' };
-    const subtitleStyle: React.CSSProperties = {
-        fontFamily: 'var(--tpe-font-geist)', fontSize: !is45 && is916 ? '34px' : '32px', fontWeight: 500,
-        lineHeight: is45 ? 1.32 : 1.3, color: 'oklch(from var(--ui-text) l c h / 0.95)', textShadow: KEY_LIGHT_SHADOW, whiteSpace: 'pre-line',
-    };
     const narrativeBlocks = (
         <>
             {headlineText && (
-                <div key={`headline-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-news-h1 tpe-kinetic-in" style={headlineStyle}>
+                <div key={`headline-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-news-h1 tpe-kinetic-in tpe-video-headline">
                     <HighlightedText text={headlineText} />
                 </div>
             )}
             {subtitleText && (
-                <div key={`subtitle-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-kinetic-in-delayed" style={subtitleStyle}>
+                <div key={`subtitle-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-kinetic-in-delayed tpe-video-subtitle">
                     <HighlightedText text={subtitleText} />
                 </div>
             )}
@@ -177,10 +157,10 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     return (
         <>
             {/* Subtle Top Safe-Zone Scrim (kept mounted and hidden via visibility when 4:5 top blur is active) */}
-            <div ref={topScrimRef} aria-hidden="true" style={{ position: 'absolute', insetBlockStart: 0, insetInline: 0, height: is916 ? '18%' : '15%', background: 'linear-gradient(to bottom, oklch(0% 0 0 / 0.26) 0%, transparent 100%)', ...(liveMediaLoop ? {} : { visibility: topScrimHidden ? 'hidden' : 'visible' }), pointerEvents: 'none', zIndex: 6 }} />
+            <div ref={topScrimRef} aria-hidden="true" className="tpe-video-top-scrim" style={liveMediaLoop ? undefined : { visibility: topScrimHidden ? 'hidden' : 'visible' }} />
 
             {/* Branding Overlay */}
-            <div className="tpe-branding-overlay tpe-flex-row" style={{ top: is45 ? '44px' : undefined, insetInlineStart: '60px', insetInlineEnd: '140px', zIndex: 20 }}>
+            <div className="tpe-branding-overlay tpe-flex-row">
                 <div className="tpe-brand-left" translate="no">
                     <TPEVectorLogo scale={1.8} showWordmark={true} animateWordmark={animateWordmark} wordmarkStartTime={wordmarkStartTime} externalDriveRef={logoWordmarkDriveRef} motionConfig={logoMotionConfig} exportMask={exportMotionMask} />
                 </div>
@@ -192,15 +172,15 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
 
             {/* Narrative Layer */}
             {is45 ? (
-                <div style={{ position: 'absolute', top: presetLayout.top, bottom: presetLayout.bottom, insetInlineStart: '60px', insetInlineEnd: '140px', display: 'flex', flexDirection: 'column', justifyContent: presetLayout.justify, gap: '16px', pointerEvents: 'none', zIndex: 10 }}>
+                <div className="tpe-video-narrative-45" style={{ top: presetLayout.top, bottom: presetLayout.bottom, justifyContent: presetLayout.justify }}>
                     {narrativeBlocks}
                 </div>
             ) : (
                 (headlineText || subtitleText) && (
                     <>
-                        <div aria-hidden="true" style={SCRIM_STYLES[preset] ?? SCRIM_STYLES.bottom} />
-                        <div className="tpe-news-inner tpe-flex-col tpe-full-absolute" style={{ pointerEvents: 'none', justifyContent: presetLayout.justify, paddingBlockStart: presetLayout.top, paddingBlockEnd: presetLayout.bottom, paddingInlineStart: '60px', paddingInlineEnd: '140px', zIndex: 10 }}>
-                            <div className="tpe-bulletin-group" style={STATIC_STYLES.bulletinGroup}>{narrativeBlocks}</div>
+                        <div aria-hidden="true" className="tpe-video-scrim" data-preset={preset} />
+                        <div className="tpe-news-inner tpe-flex-col tpe-full-absolute tpe-video-bulletin-inner" style={{ justifyContent: presetLayout.justify, paddingBlockStart: presetLayout.top, paddingBlockEnd: presetLayout.bottom }}>
+                            <div className="tpe-video-bulletin-group">{narrativeBlocks}</div>
                         </div>
                     </>
                 )
@@ -211,20 +191,19 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
                 const speakerColorOn = draft.subtitleSpeakerColor !== false;
                 const dualLines = getDualSpeakerLines(activeSubtitle.text);
                 return (
-                    <div style={{ ...STATIC_STYLES.subtitleWrapBase, insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
+                    <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
                         <span
                             dir="auto"
+                            className="tpe-video-caption"
+                            data-backdrop={ccBackdrop}
                             style={{
                                 color: speakerColorOn && !dualLines && activeSubtitle.speaker === 2 ? SPEAKER_2_HEX : '#fff',
-                                fontWeight: 700, lineHeight: 1.25, letterSpacing: '0.4px', textAlign: 'center',
-                                textWrap: 'balance', whiteSpace: 'pre-line', unicodeBidi: 'plaintext',
-                                ...(CC_BACKDROP_STYLES[ccBackdrop] ?? CC_BACKDROP_STYLES.pill),
                                 fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`,
                             }}
                         >
                             {dualLines
                                 ? dualLines.map((line, idx) => (
-                                    <span key={idx} dir="auto" style={{ display: 'block', unicodeBidi: 'plaintext', color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff' }}>{line}</span>
+                                    <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff' }}>{line}</span>
                                 ))
                                 : activeSubtitle.text.trim()}
                         </span>
@@ -234,11 +213,11 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
 
             {/* Footer: Footage & Source */}
             {(creditText || sourceText) && (
-                <div className="tpe-news-footer tpe-video-footer tpe-flex-row" style={{ position: 'absolute', bottom: footerBottom, insetInlineStart: '60px', insetInlineEnd: '140px', width: 'auto', zIndex: 10 }}>
+                <div className="tpe-news-footer tpe-video-footer tpe-flex-row">
                     <div className="tpe-metadata-cluster tpe-flex-row">
                         {sourceText && <span dir="auto"><span className="tpe-meta-label">{draft.sourcePrefix || "SOURCE:"}</span> <HighlightedText text={sourceText} /></span>}
                     </div>
-                    <div className="tpe-metadata-cluster tpe-flex-row" style={STATIC_STYLES.footerEndCluster}>
+                    <div className="tpe-metadata-cluster tpe-flex-row tpe-video-footer-end">
                         {creditText && <span dir="auto"><span className="tpe-meta-label">{draft.creditPrefix || "FOOTAGE:"}</span> <HighlightedText text={creditText} /></span>}
                     </div>
                 </div>
@@ -284,19 +263,17 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
     const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
     const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, currentTime, defaultFraming) : defaultFraming);
     const topOffsetY = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(draft), cardFraming).topY : 0;
-    const textScene = isSharedReHookScene(draft.scenes, sceneIndex) ? (draft.scenes?.[0] ?? activeScene) : activeScene;
-    const headlineText = isOutro ? (draft.outroCta || "") : (textScene?.title ?? draft.headline ?? "");
-    const subtitleText = isOutro ? "" : (textScene?.subtitle ?? draft.subtitle ?? "");
+    const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
 
     return (
         <div
-            className="tpe-news-card" data-slide-type="bulletin" data-platform="tiktok" data-motion="off"
+            className="tpe-news-card" data-slide-type="bulletin" data-platform="tiktok" data-ratio={draft.aspectRatio} data-motion="off"
             data-playing={isPlaying ? 'true' : 'false'} data-overlay-only="true" data-step={1}
-            style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px`, '--safe-right': '140px', cursor: 'default', backgroundColor: !isOutro ? 'transparent' : undefined } as React.CSSProperties}
+            style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px` } as React.CSSProperties}
         >
             {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={false} motionConfig={outroMotionConfig} exportMask={exportMotionMask} />}
-            <div className="tpe-full-absolute tpe-flex-col" style={{ background: !isOutro ? 'transparent' : '#000000', visibility: isOutro ? 'hidden' : 'visible', pointerEvents: isOutro ? 'none' : undefined }}>
+            <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-transparent={!isOutro || undefined} data-hidden={isOutro || undefined}>
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
@@ -430,9 +407,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         [enableMotion, enableLogo, motionWordmark, starCues, sheenCues, sheenDirection, outroSheen, outroSheenDirection, starMorphDuration, starHoldDuration, starScale, starSpinMode, starSequence, starHoldFeel, starPreviewNonce, sheenPreviewNonce]
     );
 
-    const textScene = isSharedReHookScene(draft.scenes, sceneIndex) ? (draft.scenes?.[0] ?? activeScene) : activeScene;
-    const headlineText = isOutro ? (draft.outroCta || "") : (textScene?.title ?? draft.headline ?? "");
-    const subtitleText = isOutro ? "" : (textScene?.subtitle ?? draft.subtitle ?? "");
+    const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const progressPercent = clamp((currentTime / (getTotalVideoDuration(draft) || 1)) * 100, 0, 100);
     const pinProgressToCanvas = draft.progressBarAnchor === 'canvas';
     const progressBarY = computeProgressBarY(is916, is45, isOutro, dimensions.height, topOffsetY, containerHeightPx, pinProgressToCanvas);
@@ -460,32 +435,42 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     return (
         <div
-            className="tpe-news-card" data-slide-type="bulletin" data-platform="tiktok"
+            className="tpe-news-card" data-slide-type="bulletin" data-platform="tiktok" data-ratio={draft.aspectRatio}
+            data-interactive="true"
             data-motion={draft.enableMotion === false || draft.motionText === false || isScrubbing ? 'off' : 'on'}
             data-playing={isPlaying ? 'true' : 'false'} data-step={1}
-            style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px`, '--safe-right': '140px', cursor: 'pointer' } as React.CSSProperties}
+            style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px` } as React.CSSProperties}
             onClick={() => { if (!onRegisterAudioUnlock) unlockCompanionAudio(); onTogglePlay?.(); }}
         >
             {/* Minimalist 4px Ratio-Aware Progress Line (top on 9:16, directly below 4:5 footage auto-docking at bottom, bottom on 16:9/Outro) */}
             {draft.showProgressBar !== false && (
                 <div
                     ref={progressWrapRef}
+                    className="tpe-video-progress-wrap"
                     style={{
-                        position: 'absolute', top: 0, left: 0, right: 0, height: `${PROGRESS_BAR_HEIGHT_PX}px`, zIndex: 35, overflow: 'hidden', pointerEvents: 'none',
+                        blockSize: `${PROGRESS_BAR_HEIGHT_PX}px`,
                         ...(isLiveLoopActive ? {} : { transform: `translate3d(0, ${progressBarY}px, 0)` }),
                         ...(isMotionActive && is45 ? { willChange: 'transform' } : {}),
                     }}
                 >
-                    <div ref={progressBarRef} style={{ width: '100%', height: '100%', ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }), transformOrigin: 'left center', background: 'var(--ui-accent)', transition: isMotionActive ? 'none' : 'transform 0.2s ease', ...(isMotionActive ? { willChange: 'transform' } : {}) }} />
+                    <div
+                        ref={progressBarRef}
+                        className="tpe-video-progress-bar"
+                        data-live={isMotionActive || undefined}
+                        style={{
+                            ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }),
+                            ...(isMotionActive ? { willChange: 'transform' } : {}),
+                        }}
+                    />
                 </div>
             )}
 
             {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
-            <div className="tpe-full-absolute tpe-flex-col" style={{ background: '#000000', visibility: isOutro ? 'hidden' : 'visible', pointerEvents: isOutro ? 'none' : undefined }}>
+            <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-hidden={isOutro || undefined}>
                 {hasMedia ? (
                     <>
                         {ambientBlurActive && (
-                            <div aria-hidden="true" style={STATIC_STYLES.ambientBackdrop}>
+                            <div aria-hidden="true" className="tpe-video-ambient-backdrop">
                                 {isImage ? (
                                     <Image
                                         ref={bgBlurImgRef} src={videoSrc} alt="" width={dimensions.width} height={dimensions.height}
@@ -509,13 +494,15 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             </div>
                         )}
 
-                        <div ref={clipWrapperRef} style={is45 && isImage ? {
-                            position: 'absolute', inset: 0, width: '100%', height: '100%',
-                            ...(isLiveMediaLoop ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
-                            background: 'transparent', overflow: 'hidden', zIndex: 2, ...(isMotionActive ? { willChange: 'clip-path' } : {}),
-                        } : {
-                            position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', backgroundColor: is45 ? 'transparent' : '#000000', zIndex: 2
-                        }}>
+                        <div
+                            ref={clipWrapperRef}
+                            className="tpe-video-clip-wrap"
+                            data-transparent={is45 || undefined}
+                            style={is45 && isImage ? {
+                                ...(isLiveMediaLoop ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
+                                ...(isMotionActive ? { willChange: 'clip-path' } : {}),
+                            } : undefined}
+                        >
                             {isImage ? (
                                 <Image
                                     ref={imageRef} src={videoSrc} alt={headlineText || "Scene visual"} width={dimensions.width} height={dimensions.height}
@@ -534,7 +521,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                                         <audio
                                             ref={companionAudioRef} src={companionAudioSrc} preload="auto" crossOrigin="anonymous" muted={effectiveMuted}
                                             onLoadedMetadata={handleCompanionAudioLoadedMetadata} onEnded={handleCompanionAudioEnded} onError={handleCompanionAudioError}
-                                            style={STATIC_STYLES.audioHidden}
+                                            hidden
                                         />
                                     )}
                                     {useStandbyDeck && (
@@ -547,23 +534,19 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             )}
 
                             {!isPlaying && (
-                                <div aria-hidden="true" style={{
-                                    ...STATIC_STYLES.playIconBase,
-                                    ...(is45 ? { insetInline: 0, marginInline: 'auto', top: `${topOffsetY + containerHeightPx / 2 - 34}px` } : { inset: 0, margin: 'auto' }),
-                                    width: is45 ? '68px' : '80px', height: is45 ? '68px' : '80px',
-                                }}>
+                                <div aria-hidden="true" className="tpe-video-play-badge" style={is45 ? { insetBlockStart: `${topOffsetY + containerHeightPx / 2 - 34}px` } : undefined}>
                                     <PlayIcon width={is45 ? 30 : 32} height={is45 ? 30 : 32} fill="var(--ui-accent)" />
                                 </div>
                             )}
                         </div>
-                        <div ref={fadeOverlayRef} aria-hidden="true" style={{ position: 'absolute', inset: 0, backgroundColor: '#000000', ...(isLiveMediaLoop ? { visibility: 'visible' } : { opacity: hookFade, visibility: hookFade > 0.0005 ? 'visible' : 'hidden' }), pointerEvents: 'none', zIndex: 5, ...(isMotionActive ? { willChange: 'opacity' } : {}) }} />
+                        <div ref={fadeOverlayRef} aria-hidden="true" className="tpe-video-fade-overlay" style={{ ...(isLiveMediaLoop ? { visibility: 'visible' } : { opacity: hookFade, visibility: hookFade > 0.0005 ? 'visible' : 'hidden' }), ...(isMotionActive ? { willChange: 'opacity' } : {}) }} />
                     </>
                 ) : (
-                    <div style={{ ...STATIC_STYLES.emptyStateBase, color: isLoadingStream ? 'var(--ui-accent)' : 'var(--ui-text-dim)' }}>
+                    <div className="tpe-video-empty-state" data-loading={isLoadingStream || undefined}>
                         <span className="tpe-tabular-nums">{isLoadingStream ? `⚡ ${ingestStatus || 'LOADING & SYNCING STREAM...'}` : 'NO VIDEO LOADED'}</span>
                         {isLoadingStream && ingestPct !== null && (
-                            <div style={STATIC_STYLES.ingestTrack}>
-                                <div style={{ width: '100%', height: '100%', background: 'var(--ui-accent)', transform: `scaleX(${ingestPct / 100})`, transformOrigin: 'left center', transition: 'transform 0.12s linear', willChange: 'transform' }} />
+                            <div className="tpe-video-ingest-track">
+                                <div className="tpe-video-ingest-fill" style={{ transform: `scaleX(${ingestPct / 100})` }} />
                             </div>
                         )}
                     </div>

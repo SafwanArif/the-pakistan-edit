@@ -17,7 +17,6 @@ import { useLatestRef, useLiveClockEffect } from "../hooks/useTimelinePrimitives
 import { useStudioShortcuts } from "../hooks/useStudioShortcuts";
 import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";
 import { StudioFramingControls } from "./StudioFramingControls";
-import { clearSubtitleTraySessionCache } from "./SubtitleEditorTray";
 import { MainTimelineScrubber } from "./MainTimelineScrubber";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../utils/keyframeTelemetry";
 
@@ -89,7 +88,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = React.memo(
     const handleMediaAspectChange = useCallback((aspect: number) => {
         if (Number.isFinite(aspect) && aspect > 0) setLiveMediaAspect(aspect);
     }, []);
-    const transcribe = useWhisperTranscribe(draft, updateDraft, clearSubtitleTraySessionCache);
+    const transcribe = useWhisperTranscribe(draft, updateDraft);
     const wasPlayingBeforeScrubRef = useRef(false);
     const optimisticPlayingRef = useRef(isPlaying);
     useLayoutEffect(() => {

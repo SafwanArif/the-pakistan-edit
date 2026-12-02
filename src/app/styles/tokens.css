@@ -95,7 +95,6 @@
     color 0.32s var(--ease-out-expo);
 
   --z-toolbar: 100;
-  --z-popover: 500;
   --z-system: 1000;
   --z-overlay: 2000;
   --z-modal: 3000;

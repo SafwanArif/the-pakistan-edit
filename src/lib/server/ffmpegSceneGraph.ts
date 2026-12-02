@@ -138,7 +138,7 @@ const appendLogoSprites = (
     return cur;
 };
 
-export interface GlobalMotionOverlayInputs extends LogoSpritePair {
+interface GlobalMotionOverlayInputs extends LogoSpritePair {
     slashes?: { inputIdx: number; meta: SlashMotionMeta };
     mainDuration: number;
     hasOutro: boolean;

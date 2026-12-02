@@ -75,7 +75,7 @@ const waitForCaptureReady = async (node: HTMLElement, signal?: AbortSignal): Pro
     await nextFrame(signal);
 };
 
-export interface DomCaptureSession {
+interface DomCaptureSession {
     capture: (
         element: React.ReactNode,
         config: {

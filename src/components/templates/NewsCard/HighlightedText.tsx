@@ -13,8 +13,8 @@ const FLAGS: Readonly<Record<string, string>> = {
 };
 
 type StyledTokenType = 'bold' | 'italic' | 'gold' | 'green' | 'highlight' | 'whiteHighlight';
-export type TokenType = 'text' | StyledTokenType | 'flag' | 'social';
-export interface Token { type: TokenType; value: string; }
+type TokenType = 'text' | StyledTokenType | 'flag' | 'social';
+interface Token { type: TokenType; value: string; }
 
 const DELIMITERS: readonly (readonly [open: string, close: string, type: StyledTokenType])[] = [
     ['**', '**', 'bold'],

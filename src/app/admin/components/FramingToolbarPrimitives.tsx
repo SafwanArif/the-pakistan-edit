@@ -31,16 +31,16 @@ export const useLiveLetterbox = (
     return isPlaying && liveOverride !== null ? liveOverride : isLetterboxActive;
 };
 
-export const CONTAIN_ZOOM_OPTIONS = [
+const CONTAIN_ZOOM_OPTIONS = [
     { label: 'CONTAIN', val: 0, title: 'Contain: preserve the full 4:5 frame (0%)' },
     { label: 'FILL', val: 100, title: 'Fill: cover the 4:5 frame edge to edge (100%)' },
 ];
-export const PAN_SNAP_OPTIONS = [
+const PAN_SNAP_OPTIONS = [
     { label: 'LEFT', val: 0, title: 'Snap Pan Left (0%)' },
     { label: 'CTR', val: 50, title: 'Snap Pan Center (50%)' },
     { label: 'RIGHT', val: 100, title: 'Snap Pan Right (100%)' },
 ];
-export const POS_Y_SNAP_OPTIONS = [
+const POS_Y_SNAP_OPTIONS = [
     { label: 'BTM', val: 0, title: 'Snap to Bottom edge (0%)' },
     { label: 'CTR', val: 50, title: 'Snap to Vertical Center (50%)' },
     { label: 'TOP', val: 100, title: 'Snap to Top edge (100%)' },

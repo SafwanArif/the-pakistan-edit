@@ -14,7 +14,7 @@ import {
 } from "@/types/news";
 import { createLivePlaybackClock } from "../utils/livePlaybackClock";
 
-export type VideoPlaybackMode = "play-all" | "loop-angle";
+type VideoPlaybackMode = "play-all" | "loop-angle";
 
 const resolveActiveSubtitleId = (
     draft: VideoDraft,

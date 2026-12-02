@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
 
-export interface UseBufferedInputOptions {
+interface UseBufferedInputOptions {
     /** Called on blur / Enter with the uncommitted text when edit was not cancelled. */
     onCommit: (raw: string) => void;
     /** Optional input sanitizer applied on each keystroke (e.g. digits-only). */

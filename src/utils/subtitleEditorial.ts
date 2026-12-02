@@ -5,7 +5,7 @@ export const SPEAKER_2_HEX = "#E2C275";
 export const SPEAKER_2_ASS_BGR = "&H0075C2E2&";
 
 /** TikTok vertical broadcast subtitle rhythm (3-5 word single-fixation phrases; easy to add future platform presets). */
-export const TIKTOK_SUBTITLE_RHYTHM = {
+const TIKTOK_SUBTITLE_RHYTHM = {
     targetMaxWords: 5,
     hardMaxWords: 6,
     maxCharsPerCue: 34,

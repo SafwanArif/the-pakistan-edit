@@ -124,7 +124,7 @@ interface OverlayLayersProps {
     animateWordmark: boolean;
     wordmarkStartTime: number;
     logoMotionConfig: LogoMotionConfig;
-    logoWordmarkDriveRef?: React.MutableRefObject<((elapsedSec: number) => void) | null>;
+    logoWordmarkDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
     exportMotionMask?: VideoExportMotionMask;
     hideSubtitles?: boolean;
 }

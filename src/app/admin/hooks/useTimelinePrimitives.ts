@@ -60,7 +60,7 @@ export function useLiveClockEffect(
     }, [active, liveClock]);
 }
 
-export interface TimelineTrackSample {
+interface TimelineTrackSample {
     pct: number;
     time: number;
 }

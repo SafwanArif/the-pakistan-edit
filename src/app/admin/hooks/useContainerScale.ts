@@ -3,7 +3,7 @@
 import { useCallback, useState } from "react";
 
 /** Measures `el` synchronously and subscribes to `ResizeObserver` with initial-size deduplication (`P113`). */
-export function observeElementResize(el: HTMLElement, onSize: (width: number, height: number) => void): () => void {
+function observeElementResize(el: HTMLElement, onSize: (width: number, height: number) => void): () => void {
     let lastW = el.clientWidth;
     let lastH = el.clientHeight;
     onSize(lastW, lastH);

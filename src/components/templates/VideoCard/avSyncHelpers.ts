@@ -30,7 +30,7 @@ export const resolvePlaybackSyncAction = (input: PlaybackSyncTransitionInput): P
     return 'noop';
 };
 
-export type BoundaryCutDecision =
+type BoundaryCutDecision =
     | { kind: 'transition'; nextTimelineTime: number; targetMediaTime: number }
     | { kind: 'realign'; targetMediaTime: number }
     | null;

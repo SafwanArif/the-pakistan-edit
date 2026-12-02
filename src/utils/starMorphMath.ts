@@ -71,7 +71,7 @@ interface EmblemCueState {
     angleDeg: number;
 }
 
-export const easeOutQuart = (t: number): number => { const u = 1 - t; return 1 - u * u * u * u; };
+const easeOutQuart = (t: number): number => { const u = 1 - t; return 1 - u * u * u * u; };
 export const easeInOutCubic = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 export const clamp01 = (v: number): number => clamp(v, 0, 1);
 

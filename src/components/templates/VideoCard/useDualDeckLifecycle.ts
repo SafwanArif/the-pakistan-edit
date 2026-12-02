@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useRef, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 
-export const clearTimerRef = (ref: MutableRefObject<ReturnType<typeof setTimeout> | null>): void => {
+export const clearTimerRef = (ref: RefObject<ReturnType<typeof setTimeout> | null>): void => {
     if (ref.current !== null) {
         clearTimeout(ref.current);
         ref.current = null;

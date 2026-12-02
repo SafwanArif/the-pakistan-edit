@@ -22,7 +22,6 @@ export interface SlideAsset {
 export interface Draft extends SlideAsset {
     headline: string;
     category: string;
-    subheading?: string;
     summary?: string;
     sourceName?: string;
     sourcePrefix?: string;
@@ -61,10 +60,9 @@ export interface SourceFrameIndex {
 export interface SourceMediaInfo {
     width: number; height: number; exactFps: number; nominalFps: number;
     videoCodec?: string; audioCodec?: string; hasAudio?: boolean;
-    videoBitrate?: number; audioBitrate?: number; pixFmt?: string; colorTransfer?: string; isHdr: boolean;
+    videoBitrate?: number; isHdr: boolean;
     audioSampleRate?: number; audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
-    maxGopSec?: number; avgGopSec?: number; keyframeCount?: number;
-    hasBFrames?: boolean; isVfr?: boolean; isFragmented?: boolean; moovBeforeMdat?: boolean;
+    maxGopSec?: number; isVfr?: boolean; isFragmented?: boolean; moovBeforeMdat?: boolean;
     container?: "mp4" | "mov" | "webm" | "unknown"; fileSize?: number;
 }
 

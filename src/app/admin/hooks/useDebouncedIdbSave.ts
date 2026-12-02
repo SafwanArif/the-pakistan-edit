@@ -78,5 +78,5 @@ export const useDebouncedIdbSave = <T,>(
         };
     }, [flush]);
 
-    return { scheduleSave, saveNow, cancel, flush };
+    return { scheduleSave, saveNow, cancel };
 };

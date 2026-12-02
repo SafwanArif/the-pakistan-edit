@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultDraft, createDefaultVideoDraft, getDefaultVideoFraming, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoDraft, type VideoKeyframe } from "@/types/news";
+import { createDefaultVideoDraft, getDefaultVideoFraming, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoKeyframe } from "@/types/news";
+import { makeSceneFilterCtx, makeVideoDraft as makeDraft } from "@/test/fixtures";
 import {
     autoPadToMonetisationThreshold,
     calculatePsychologyPacedScenes,
@@ -47,22 +48,14 @@ import {
     getStarDotTransform,
 } from "../starMorphMath";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "@/app/admin/utils/keyframeTelemetry";
-import { resolveStudioShortcutSeek } from "@/app/admin/hooks/useStudioShortcuts";
-import { DraftResolver, VideoDraftResolver } from "@/app/admin/utils/dataAccessors";
+import { VideoDraftResolver } from "@/app/admin/utils/dataAccessors";
 import { consumeNdjsonStream } from "@/app/admin/utils/ndjsonStream";
 import { parseScrubPillInput } from "@/app/admin/components/ScrubPillSlider";
 import { resolveSceneSubtitleSeekTime } from "@/app/admin/components/TimelineStoryboard";
 import { normalizeHydratedVideoDraft } from "@/app/admin/utils/videoIngestHelpers";
-import { sanitize, getAnchorKeyword } from "@/app/admin/utils/textUtils";
-import { build45BoxHExpr, build45ScaleExpr, buildAudioFadeFilters, buildTopOffsetYExpr } from "@/lib/server/ffmpegFilters";
+import { buildAudioFadeFilters, buildSceneFramingPlan } from "@/lib/server/ffmpegFilters";
 import { buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
 import { clampMediaTarget, shouldUseStandbyDeck } from "@/components/templates/VideoCard/dualDeckHelpers";
-import { classifyFrameTimestamps, computeExportVbvCeiling, createByteLimitTransform, parseVideoFrameRate, parseWhisperProgressLine, withExportSlot } from "@/lib/server/videoMedia";
-
-const makeDraft = (overrides: Partial<VideoDraft> = {}): VideoDraft => ({
-    ...createDefaultVideoDraft(),
-    ...overrides,
-});
 
 describe("parseTimeInput", () => {
     it("parses raw seconds and MM:SS.d strings", () => {
@@ -81,8 +74,8 @@ describe("parseTimeInput", () => {
         });
 
         it("nudge values at 30 fps remain frame quantized", () => {
-            const nudged = Math.round((75.5 + 1 / 30) * 30) / 30;
-            expect(nudged).toBeCloseTo(75.53333333333333, 10);
+            expect(nudgeTimeToFrame(75.5, 1, 30)).toBeCloseTo(75.53333333333333, 10);
+            expect(nudgeTimeToFrame(75.5, -1, 30)).toBeCloseTo(75.46666666666667, 10);
         });
 
         it("keeps manual microsecond edits exact until a frame nudge is used", () => {
@@ -422,17 +415,9 @@ describe("findSubtitleAtMediaTime, getSceneRoleLabel, isSharedReHookScene & getK
         expect(getKeyframeTelemetryTint(kfs, 15, "post", -1)).toBe("var(--ui-accent)");
     });
 
-    it("formats SRT content and resolves numeric/arrow studio shortcuts", () => {
+    it("formats SRT content cleanly", () => {
         const srt = buildSrtContent([{ id: "1", start: 1.25, end: 3.5, text: "Hello world" }]);
         expect(srt).toBe("1\n00:00:01,250 --> 00:00:03,500\nHello world\n");
-
-        const ctx = { sceneStarts: [0, 4, 10], outroStart: 60, enableOutro: true, activeDisplayTime: 12, duration: 65 };
-        expect(resolveStudioShortcutSeek("1", false, ctx)).toBe(0);
-        expect(resolveStudioShortcutSeek("3", false, ctx)).toBe(10);
-        expect(resolveStudioShortcutSeek("4", false, ctx)).toBe(60);
-        expect(resolveStudioShortcutSeek("0", false, ctx)).toBe(60);
-        expect(resolveStudioShortcutSeek("ArrowRight", true, ctx)).toBe(17);
-        expect(resolveStudioShortcutSeek("ArrowLeft", false, ctx)).toBe(11);
     });
 
     it("keeps VideoDraftResolver in parity with anchored vs un-anchored 02. Re-Hook copy", () => {
@@ -698,13 +683,6 @@ describe("Portion F Stage 2 regressions (Bug #21)", () => {
         const emptyScenesHydrated = normalizeHydratedVideoDraft({ scenes: [] });
         expect(emptyScenesHydrated.scenes.length).toBeGreaterThan(0);
     });
-
-    it("sanitizes slugs and extracts anchor keywords across leading/repeated spaces", () => {
-        expect(sanitize("  Karachi!! 2027--Brief ")).toBe("karachi-2027-brief");
-        expect(getAnchorKeyword("STATE BANK ==DIGITAL TRADE== POLICY")).toBe("digital-trade");
-        expect(getAnchorKeyword("   Breaking   Economic   Briefing   Today")).toBe("breaking-economic-briefing");
-        expect(getAnchorKeyword("   ")).toBe("news");
-    });
 });
 
 describe("Portion G Stage 1 regressions (Bug #5 — 4:5 zoom glide & dynamic boxH/topOffsetY parity)", () => {
@@ -722,9 +700,10 @@ describe("Portion G Stage 1 regressions (Bug #5 — 4:5 zoom glide & dynamic box
         });
         const hContain = 608;
         const scaleFill = 1350 / hContain;
-        const scaleInfo = build45ScaleExpr(draft, 0, 5, scaleFill);
-        const boxInfo = build45BoxHExpr(draft, 0, 5, 1350, hContain);
-        const topInfo = buildTopOffsetYExpr(draft, 0, 5, 1350, hContain, true);
+        const plan = buildSceneFramingPlan(draft, 0, 5, { is45: true, canvasH: 1350, hContain, scaleFill });
+        const scaleInfo = plan.scale45Info!;
+        const boxInfo = plan.boxHInfo!;
+        const topInfo = plan.topYInfo!;
 
         expect(scaleInfo.isConstant).toBe(false);
         expect(scaleInfo.minV).toBeCloseTo(1, 2);
@@ -738,104 +717,19 @@ describe("Portion G Stage 1 regressions (Bug #5 — 4:5 zoom glide & dynamic box
         expect(topInfo.minY).toBeCloseTo(0, 0);
         expect(topInfo.maxY).toBeCloseTo((1350 - hContain) / 2, 0);
 
-        const stage = buildSceneFilterStages({
-            index: 0,
-            scenes: draft.scenes,
-            draft,
-            start: 0,
-            duration: 5,
-            width: 1080,
-            height: 1350,
-            targetFps: 30,
-            is45: true,
-            isImage: false,
-            srcWidth: 1920,
-            srcHeight: 1080,
-            srcHasAudio: true,
-            mediaIdx: 0,
-            overlayIdx: 1,
-            customLoopVideoSource: null,
-            customLoopAudioSource: null,
-            loopTrim: "",
-            aLoopTrim: "",
-        });
+        const stage = buildSceneFilterStages(makeSceneFilterCtx(draft, { duration: 5 }));
         expect(stage.filters.some((f) => f.includes("eval=frame"))).toBe(true);
         expect(stage.filters.some((f) => f.includes("[bg_top_spill_0]"))).toBe(true);
     });
 
     it("applies 4:5 letterbox & ambient spill to landscape photo scenes using probed image dimensions (Bug #25)", () => {
         const draft = makeDraft({ aspectRatio: "4:5", zoom: 0, posX: 50, posY: 100, enableAmbientBlur: true });
-        const stage = buildSceneFilterStages({
-            index: 0,
-            scenes: draft.scenes,
-            draft,
-            start: 0,
-            duration: 5,
-            width: 1080,
-            height: 1350,
-            targetFps: 30,
-            is45: true,
-            isImage: true,
-            srcWidth: 1920,
-            srcHeight: 1080,
-            srcHasAudio: false,
-            mediaIdx: 0,
-            overlayIdx: 1,
-            customLoopVideoSource: null,
-            customLoopAudioSource: null,
-            loopTrim: "",
-            aLoopTrim: "",
-        });
+        const stage = buildSceneFilterStages(makeSceneFilterCtx(draft, { duration: 5, isImage: true, srcHasAudio: false }));
         expect(stage.filters.some((f) => f.includes("[bg_spill_0]"))).toBe(true);
-    });
-
-    it("enforces streaming byte ceiling on chunked proxy responses (Bug #22)", async () => {
-        const withinLimit = new ReadableStream<Uint8Array>({
-            start(c) {
-                c.enqueue(new Uint8Array(4));
-                c.enqueue(new Uint8Array(4));
-                c.close();
-            },
-        }).pipeThrough(createByteLimitTransform(10));
-        const okBuf = await new Response(withinLimit).arrayBuffer();
-        expect(okBuf.byteLength).toBe(8);
-
-        const overLimit = new ReadableStream<Uint8Array>({
-            start(c) {
-                c.enqueue(new Uint8Array(6));
-                c.enqueue(new Uint8Array(6));
-                c.close();
-            },
-        }).pipeThrough(createByteLimitTransform(10));
-        await expect(new Response(overLimit).arrayBuffer()).rejects.toThrow(/exceeds/i);
     });
 });
 
-describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect Migration)", () => {
-    it("parses broadcast frame rates accurately and rejects broken container timebases (>125fps)", () => {
-        expect(parseVideoFrameRate("30000/1001", "30000/1001")).toEqual({ exactFps: 29.97, nominalFps: 30 });
-        expect(parseVideoFrameRate("24000/1001", "24000/1001")).toEqual({ exactFps: 23.976, nominalFps: 24 });
-        expect(parseVideoFrameRate("60000/1001", "60000/1001")).toEqual({ exactFps: 59.94, nominalFps: 60 });
-        expect(parseVideoFrameRate("90000/1", "30/1")).toEqual({ exactFps: 30, nominalFps: 30 });
-        expect(parseVideoFrameRate("90000/1", "90000/1")).toEqual({ exactFps: 30, nominalFps: 30 });
-    });
-
-    it("classifies 29.97fps timebase jitter as CFR while flagging genuine VFR clips", () => {
-        // Simulate 29.97fps frames in 1/90000 container timebase (3003 +/- 3 ticks -> ~0.00033s jitter)
-        const ntsc2997 = Array.from({ length: 120 }, (_, i) => Number((i * (1001 / 30000) + (i % 3 === 0 ? 0.0003 : 0)).toFixed(6)));
-        expect(classifyFrameTimestamps(ntsc2997).cfr).toBe(true);
-
-        const genuineVfr = [0, 0.016, 0.052, 0.068, 0.125, 0.141, 0.210, 0.226];
-        expect(classifyFrameTimestamps(genuineVfr).cfr).toBe(false);
-    });
-
-    it("computes H.264 Level 4.2 VBV ceilings with 16Mbps broadcast floor and 50Mbps cap", () => {
-        expect(computeExportVbvCeiling(undefined)).toBeNull();
-        expect(computeExportVbvCeiling(4_000_000)).toEqual({ maxrateKbps: 16_000, bufsizeKbps: 32_000 });
-        expect(computeExportVbvCeiling(20_000_000)).toEqual({ maxrateKbps: 30_000, bufsizeKbps: 60_000 });
-        expect(computeExportVbvCeiling(80_000_000)).toEqual({ maxrateKbps: 50_000, bufsizeKbps: 100_000 });
-    });
-
+describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () => {
     it("honours enableLogo: false in getLogoEmblemState during live playback and scrubbing", () => {
         const disabled = getLogoEmblemState(0.5, { enableLogo: false, starCues: [{ id: "s0", time: 0 }] });
         expect(disabled).toEqual({ shapeA: "dot", shapeB: "dot", mix: 0, expandFactor: 0, angleDeg: 0 });
@@ -899,27 +793,7 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
             ],
         });
         expect(has45LetterboxFraming(fillPunchDraft)).toBe(false);
-        const stage = buildSceneFilterStages({
-            index: 0,
-            scenes: fillPunchDraft.scenes,
-            draft: fillPunchDraft,
-            start: 0,
-            duration: 5,
-            width: 1080,
-            height: 1350,
-            targetFps: 30,
-            is45: true,
-            isImage: false,
-            srcWidth: 1920,
-            srcHeight: 1080,
-            srcHasAudio: true,
-            mediaIdx: 0,
-            overlayIdx: 1,
-            customLoopVideoSource: null,
-            customLoopAudioSource: null,
-            loopTrim: "",
-            aLoopTrim: "",
-        });
+        const stage = buildSceneFilterStages(makeSceneFilterCtx(fillPunchDraft, { duration: 5 }));
         expect(stage.filters.some((f) => f.includes("boxblur") || f.includes("bg_spill"))).toBe(false);
 
         // If any keyframe dips below 100% (POST or snap PRE), ambient blur remains eligible
@@ -937,26 +811,6 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
             keyframes: [{ id: "k0", time: 0, zoom: 100, posX: 50, easing: "smooth" }],
         });
         expect(has45LetterboxFraming(overriddenStartDraft)).toBe(false);
-    });
-
-    it("parses whisper.cpp -pp progress lines and timestamped transcript lines into percentages", () => {
-        expect(parseWhisperProgressLine("whisper_print_progress_callback: progress =  45%", 60)).toBe(45);
-        expect(parseWhisperProgressLine("whisper_print_progress_callback: progress = 100%", 60)).toBe(100);
-        expect(parseWhisperProgressLine("[00:00:12.000 --> 00:00:30.000]  Hello Pakistan", 60)).toBe(50);
-        expect(parseWhisperProgressLine("whisper_init_from_file_with_params: loading model", 60)).toBeNull();
-    });
-
-    it("atomically patches Carousel slide fields for Slide 1 and Slide 2+ via DraftResolver.patchSlide", () => {
-        const base = createDefaultDraft();
-        const patchedS1 = DraftResolver.patchSlide(1, { image: "hero.png", imageWidth: 1920, imageHeight: 1080, imageZoom: 120 }, base);
-        expect(patchedS1.image).toBe("hero.png");
-        expect(patchedS1.imageWidth).toBe(1920);
-        expect(patchedS1.imageZoom).toBe(120);
-        expect(patchedS1.slideAssets).toEqual({});
-
-        const patchedS2 = DraftResolver.patchSlide(2, { image: "s2.png", imagePosX: 35, snapMode: "width" }, patchedS1);
-        expect(patchedS2.image).toBe("hero.png");
-        expect(patchedS2.slideAssets?.[2]).toEqual({ image: "s2.png", imagePosX: 35, snapMode: "width" });
     });
 
     it("streams multi-chunk NDJSON responses with split UTF-8 lines and trailing buffer flush", async () => {
@@ -1005,7 +859,7 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
         });
     });
 
-    it("keeps buildTopOffsetYExpr and build45BoxHExpr in parity across unsorted FILL -> CONTAIN + pre.time dwell curves", () => {
+    it("keeps buildSceneFramingPlan boxH and topOffsetY in parity across unsorted FILL -> CONTAIN + pre.time dwell curves", () => {
         const draft = makeDraft({
             aspectRatio: "4:5",
             zoom: 100,
@@ -1017,8 +871,9 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
             ],
         });
         const hContain = 608;
-        const boxInfo = build45BoxHExpr(draft, 0, 6, 1350, hContain);
-        const topInfo = buildTopOffsetYExpr(draft, 0, 6, 1350, hContain, true);
+        const plan = buildSceneFramingPlan(draft, 0, 6, { is45: true, canvasH: 1350, hContain, scaleFill: 1350 / hContain });
+        const boxInfo = plan.boxHInfo!;
+        const topInfo = plan.topYInfo!;
 
         expect(boxInfo.isConstant).toBe(false);
         expect(boxInfo.minH).toBeCloseTo(hContain, 0);
@@ -1138,38 +993,6 @@ describe("Deep-Clean Merger Regressions (Ingest Metadata, Logo Motion & Aspect M
 });
 
 describe("Code Hygiene & Edge-Case Audit Regressions", () => {
-    it("serializes withExportSlot properly when a queued waiter aborts mid-queue", async () => {
-        let releaseFirst!: () => void;
-        let running = 0;
-        let maxConcurrent = 0;
-
-        const first = withExportSlot(async () => {
-            running += 1;
-            maxConcurrent = Math.max(maxConcurrent, running);
-            await new Promise<void>((r) => { releaseFirst = r; });
-            running -= 1;
-            return "first";
-        });
-
-        const ac = new AbortController();
-        const secondAborted = withExportSlot(async () => "second", ac.signal);
-        const third = withExportSlot(async () => {
-            running += 1;
-            maxConcurrent = Math.max(maxConcurrent, running);
-            await new Promise<void>((r) => setTimeout(r, 10));
-            running -= 1;
-            return "third";
-        });
-
-        ac.abort();
-        await expect(secondAborted).rejects.toThrow(/aborted/i);
-        expect(running).toBe(1);
-        releaseFirst();
-        await expect(first).resolves.toBe("first");
-        await expect(third).resolves.toBe("third");
-        expect(maxConcurrent).toBe(1);
-    });
-
     it("rejects malformed/negative time inputs, supports HH:MM:SS, and guards non-finite timecodes", () => {
         expect(parseTimeInput(":")).toBeNull();
         expect(parseTimeInput(":30")).toBeNull();
@@ -1282,27 +1105,7 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
             defaultFramingByRatio: { "4:5": { zoom: 150, posX: 50, posY: 100 } },
             keyframes: [],
         });
-        const staticStage = buildSceneFilterStages({
-            index: 0,
-            scenes: staticPunch.scenes,
-            draft: staticPunch,
-            start: 0,
-            duration: 4,
-            width: 1080,
-            height: 1350,
-            targetFps: 30,
-            is45: true,
-            isImage: false,
-            srcWidth: 1920,
-            srcHeight: 1080,
-            srcHasAudio: true,
-            mediaIdx: 0,
-            overlayIdx: 1,
-            customLoopVideoSource: null,
-            customLoopAudioSource: null,
-            loopTrim: "",
-            aLoopTrim: "",
-        });
+        const staticStage = buildSceneFilterStages(makeSceneFilterCtx(staticPunch));
         expect(staticStage.filters.some((f) => f.includes("scale=1620:2026:force_original_aspect_ratio=increase"))).toBe(true);
 
         const dynamicPunch = makeDraft({
@@ -1314,27 +1117,7 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
                 { id: "k1", time: 4, zoom: 150, posX: 50, easing: "smooth" },
             ],
         });
-        const dynStage = buildSceneFilterStages({
-            index: 0,
-            scenes: dynamicPunch.scenes,
-            draft: dynamicPunch,
-            start: 0,
-            duration: 4,
-            width: 1080,
-            height: 1350,
-            targetFps: 30,
-            is45: true,
-            isImage: false,
-            srcWidth: 1920,
-            srcHeight: 1080,
-            srcHasAudio: true,
-            mediaIdx: 0,
-            overlayIdx: 1,
-            customLoopVideoSource: null,
-            customLoopAudioSource: null,
-            loopTrim: "",
-            aLoopTrim: "",
-        });
+        const dynStage = buildSceneFilterStages(makeSceneFilterCtx(dynamicPunch));
         expect(dynStage.filters.some((f) => f.includes("scale=w='ceil(1080*") && !f.includes("scale=1080:1350"))).toBe(true);
     });
 });

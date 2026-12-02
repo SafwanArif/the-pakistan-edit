@@ -7,7 +7,7 @@ export type CloseReason = "outside" | "escape";
 const TOP_LAYER_OPEN_SELECTOR = "dialog[open], [popover]:popover-open";
 const escapeStack: Array<() => void> = [];
 const handleGlobalEscape = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(TOP_LAYER_OPEN_SELECTOR)) return;
+    if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector(TOP_LAYER_OPEN_SELECTOR)) return;
     escapeStack[escapeStack.length - 1]?.();
 };
 

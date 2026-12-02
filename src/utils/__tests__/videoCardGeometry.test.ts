@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, getSubtitleVerticalMargin } from "@/types/news";
+import { createDefaultVideoDraft, getSubtitleVerticalLayout } from "@/types/news";
 import {
     PROGRESS_BAR_HEIGHT_PX,
     compute45FrameLayout,
@@ -76,9 +76,9 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
 
         expect(resolvePresetLayout(true, false, "bottom")).toEqual({ justify: "flex-end", top: "160px", bottom: "200px" });
         expect(resolvePresetLayout(false, true, "top")).toEqual({ justify: "flex-start", top: "390px", bottom: "140px" });
-        expect(getSubtitleVerticalMargin("4:5", "high")).toBe(1020);
-        expect(getSubtitleVerticalMargin("9:16", "bottom")).toBe(245);
-        expect(getSubtitleVerticalMargin("16:9", "middle")).toBe(215);
+        expect(getSubtitleVerticalLayout("4:5", "high").marginPx).toBe(1020);
+        expect(getSubtitleVerticalLayout("9:16", "bottom").marginPx).toBe(245);
+        expect(getSubtitleVerticalLayout("16:9", "middle").marginPx).toBe(215);
     });
 
     it("resolves initial post-rotation aspect from sourceMediaInfo and clamps effective volume (P208, P216)", () => {

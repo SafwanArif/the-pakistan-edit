@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback } from "react";
 import type { Draft, PostMode } from "@/types/news";
 import { EDITORIAL_STEPS } from "@/config/editorial";
 import { useAssetManager } from "../hooks/useAssetManager";
@@ -38,13 +38,9 @@ export const DraftForm: React.FC<DraftFormProps> = React.memo(({
         void Promise.resolve(setStep(next)).catch((err) => console.error("STEP_CHANGE_ERROR:", err));
     }, [setFocusedField, setStep]);
 
-    const config = useMemo(() => {
-        if (step >= 3) {
-            const index = step - 3;
-            return { step, label: index === 0 ? "Missing Context" : `Deep Angle ${index + 1}`, fields: [`extra-heading-${index}`, `extra-content-${index}`], required: [`extra-content-${index}`] };
-        }
-        return EDITORIAL_STEPS.find((s) => s.step === step);
-    }, [step]);
+    const config = step >= 3
+        ? { step, label: step === 3 ? "Missing Context" : `Deep Angle ${step - 2}`, fields: [`extra-heading-${step - 3}`, `extra-content-${step - 3}`], required: [`extra-content-${step - 3}`] }
+        : EDITORIAL_STEPS.find((s) => s.step === step);
 
     if (!config) return null;
 

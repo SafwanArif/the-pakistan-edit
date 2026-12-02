@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createAdjacentSubtitle, createDefaultVideoDraft, evaluateWordmarkWipe, getOutroSheenTime, getSceneBoundaries, getWordmarkSheenProgress, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, rechunkWhisperTranscript, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
+import { createAdjacentSubtitle, createDefaultVideoDraft, evaluateWordmarkWipe, getOutroSheenTime, getSceneBoundaries, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, rechunkWhisperTranscript, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
 import { resolveBoundaryCut } from "../../components/templates/VideoCard/avSyncHelpers";
 import { getNextCutMediaTarget, shouldUseStandbyDeck } from "../../components/templates/VideoCard/dualDeckHelpers";
 import {
@@ -9,7 +9,6 @@ import {
     getMediaSubtitleTimelineTime,
     getSubtitleHorizontalMargins,
     getSubtitleVerticalLayout,
-    getSubtitleVerticalMargin,
     projectSubtitlesToTimeline,
     shouldShowSceneSubtitles,
 } from "../subtitleTimeline";
@@ -101,9 +100,9 @@ describe("unified subtitle projection & O(log N) lookup", () => {
     it("evaluates wordmark wipe and cue-based gold sheen progress deterministically", () => {
         expect(evaluateWordmarkWipe(0)).toEqual({ p1: 0, p2: 0 });
         expect(evaluateWordmarkWipe(0.62)).toEqual({ p1: 1, p2: 1 });
-        expect(getWordmarkSheenProgress(4.9, [{ id: "s1", time: 5 }])).toBe(-1);
-        expect(getWordmarkSheenProgress(5.35, [{ id: "s1", time: 5 }])).toBeCloseTo(0.5, 2);
-        expect(getWordmarkSheenProgress(5.75, [{ id: "s1", time: 5 }])).toBe(-1);
+        expect(getWordmarkSheenState(4.9, [{ id: "s1", time: 5 }]).progress).toBe(-1);
+        expect(getWordmarkSheenState(5.35, [{ id: "s1", time: 5 }]).progress).toBeCloseTo(0.5, 2);
+        expect(getWordmarkSheenState(5.75, [{ id: "s1", time: 5 }]).progress).toBe(-1);
         expect(getWordmarkSheenState(5.35, [{ id: "s1", time: 5, direction: "rtl" }]).direction).toBe("rtl");
         expect(getOutroSheenTime({ enableLogo: true, morphDuration: 0.45, holdDuration: 0.5, sequence: "star-crescent" })).toBe(2.35);
         expect(getOutroSheenTime({ enableLogo: false })).toBe(0.62);
@@ -317,7 +316,6 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         expect(getSubtitleVerticalLayout("4:5", "bottom")).toEqual({ anchor: "top", marginPx: 1120, assAlignment: 8 });
         expect(getSubtitleVerticalLayout("4:5", "middle")).toEqual({ anchor: "top", marginPx: 1070, assAlignment: 8 });
         expect(getSubtitleVerticalLayout("4:5", "high")).toEqual({ anchor: "top", marginPx: 1020, assAlignment: 8 });
-        expect(getSubtitleVerticalMargin("4:5", "bottom")).toBe(1120);
         expect(getSubtitleVerticalLayout("9:16", "high")).toEqual({ anchor: "bottom", marginPx: 435, assAlignment: 2 });
         expect(getSubtitleVerticalLayout("16:9", "middle")).toEqual({ anchor: "bottom", marginPx: 215, assAlignment: 2 });
 

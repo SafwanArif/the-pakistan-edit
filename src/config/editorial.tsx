@@ -46,5 +46,4 @@ export const SOCIAL_ICONS: readonly SocialIconConfig[] = [
 export const EDITORIAL_STEPS: readonly EditorialStepConfig[] = [
     { step: 1, label: 'The Bulletin', fields: ['category', 'headline'], required: ['category', 'headline', 'image'] },
     { step: 2, label: 'Core Story', fields: ['summary'], required: ['summary'] },
-    { step: 3, label: 'Missing Context', fields: ['extra-heading-0', 'extra-content-0'], required: ['extra-content-0'] },
 ];

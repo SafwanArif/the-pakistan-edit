@@ -38,7 +38,7 @@ const buildMediaHeaders = (contentType: string, contentLength: number, range?: {
     "Cache-Control": IMMUTABLE_CACHE_CONTROL,
 });
 
-const computeGopStats = (frameIndex: SourceFrameIndex | null, durationSec: number): Pick<SourceMediaInfo, "maxGopSec" | "avgGopSec" | "keyframeCount" | "isVfr"> => {
+const computeGopStats = (frameIndex: SourceFrameIndex | null, durationSec: number): Pick<SourceMediaInfo, "maxGopSec" | "isVfr"> => {
     if (!frameIndex?.keyframes.length) return {};
     const fps = frameIndex.fps > 0 ? frameIndex.fps : frameIndex.nominalFps;
     const times: number[] = [];
@@ -48,17 +48,13 @@ const computeGopStats = (frameIndex: SourceFrameIndex | null, durationSec: numbe
     }
     if (!times.length) return { isVfr: !frameIndex.cfr };
     let maxGap = 0;
-    let gapSum = 0;
     for (let i = 1; i < times.length; i++) {
         const gap = times[i]! - times[i - 1]!;
         if (gap > maxGap) maxGap = gap;
-        gapSum += gap;
     }
     const tailGap = durationSec > times[times.length - 1]! ? durationSec - times[times.length - 1]! : 0;
     return {
         maxGopSec: Math.round((times.length >= 2 ? Math.max(maxGap, tailGap) : durationSec) * 1000) / 1000,
-        avgGopSec: Math.round((times.length >= 2 ? gapSum / (times.length - 1) : durationSec) * 1000) / 1000,
-        keyframeCount: times.length,
         isVfr: !frameIndex.cfr,
     };
 };

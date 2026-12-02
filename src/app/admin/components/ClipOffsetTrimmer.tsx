@@ -11,8 +11,8 @@ const NEG_NUDGES: readonly NudgeSpec[] = [['-1s', -1], ['-.1', -0.1]];
 const POS_NUDGES: readonly NudgeSpec[] = [['+.1', 0.1], ['+1s', 1]];
 
 /** Shared Hook / Re-Hook glyph using the native Segoe UI Emoji PNG for desktop/mobile parity. */
-export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string; style?: React.CSSProperties }> = React.memo(({ role, className, style }) => (
-    <span className={className ? `tpe-hook-glyph ${className}` : "tpe-hook-glyph"} data-role={role} style={style}>
+export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = React.memo(({ role, className }) => (
+    <span className={className ? `tpe-hook-glyph ${className}` : "tpe-hook-glyph"} data-role={role}>
         <Image src="/assets/icons/hook-emoji.png" alt="" aria-hidden="true" width={16} height={16} unoptimized draggable={false} className="tpe-hook-glyph-img" />
     </span>
 ));

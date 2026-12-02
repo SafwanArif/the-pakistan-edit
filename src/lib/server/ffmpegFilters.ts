@@ -249,33 +249,6 @@ export const buildSceneFramingPlan = (
     return { posXExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
 };
 
-/** Builds a piecewise FFmpeg `t` expression for `posXNorm` (`0..1`) across a scene. */
-export const buildPosXNormExpr = (draft: VideoDraft, sceneStart: number, dur: number): string =>
-    buildSceneFramingPlan(draft, sceneStart, dur).posXExpr;
-
-/** Builds an exact algebraic FFmpeg `t` expression for 4:5 effective scale (`>= 1.0`) across `0%..200%` zooms. */
-export const build45ScaleExpr = (draft: VideoDraft, sceneStart: number, dur: number, scaleFill: number) =>
-    buildSceneFramingPlan(draft, sceneStart, dur, { is45: true, canvasH: 1350, hContain: 608, scaleFill }).scale45Info!;
-
-/** Builds an exact algebraic FFmpeg `t` expression for 4:5 letterbox container height (`hContain..canvasH`). */
-export const build45BoxHExpr = (draft: VideoDraft, sceneStart: number, dur: number, canvasH: number, hContain: number) =>
-    buildSceneFramingPlan(draft, sceneStart, dur, { is45: true, canvasH, hContain, scaleFill: Math.max(1, canvasH / Math.max(1, hContain)) }).boxHInfo!;
-
-/** Builds an exact algebraic FFmpeg `t` expression for 4:5 vertical `topOffsetY` (px) and its `[minY, maxY]` range. */
-export const buildTopOffsetYExpr = (draft: VideoDraft, sceneStart: number, dur: number, canvasH: number, boxHOrContainH: number, dynamic45 = false) => {
-    if (dynamic45) {
-        return buildSceneFramingPlan(draft, sceneStart, dur, { is45: true, canvasH, hContain: boxHOrContainH, scaleFill: Math.max(1, canvasH / Math.max(1, boxHOrContainH)) }).topYInfo!;
-    }
-    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0.001;
-    const sortedKfs = ensureSortedKeyframes(draft.keyframes);
-    const boundaries = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
-    const fallback = getDefaultVideoFraming(draft, draft.aspectRatio);
-    const { samples, endFrame } = sampleSceneSegments(sortedKfs, boundaries, fallback, sceneStart, safeDur);
-    const yInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosY, 0.05);
-    const boxInfo = { isConstant: true, expr: boxHOrContainH.toFixed(4), minH: boxHOrContainH, maxH: boxHOrContainH };
-    return deriveTopOffsetYExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, yInfo, boxInfo, canvasH, boxHOrContainH);
-};
-
 const ASS_BACKDROP_PRESETS: Record<string, readonly [string, string, number, number, number]> = {
     none: ["&H80000000", "&H66000000", 1, 1, 0.5],
     shadow: ["&H20000000", "&H90000000", 1, 2.6, 2.2],

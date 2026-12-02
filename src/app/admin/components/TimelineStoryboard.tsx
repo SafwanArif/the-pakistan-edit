@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { VideoDraft, TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round1 } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
+import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { canUseServerIngest, deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { uploadWithTelemetry } from "../utils/videoIngestHelpers";
@@ -99,6 +100,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
     const carouselSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const offsetSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const suppressScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const scheduleFocus = useSafeRaf();
     const handleCloseDrawer = useCallback((reason?: CloseReason) => {
         if (carouselSeekTimeoutRef.current !== null) {
             clearTimeout(carouselSeekTimeoutRef.current);
@@ -107,11 +109,11 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = React.memo(
         setDrawerSceneIndex(null);
         onCloseMobileDrawer();
         if (reason === "escape") {
-            requestAnimationFrame(() => {
+            scheduleFocus(() => {
                 (document.querySelector('[data-mobile-scenes-trigger="true"]') as HTMLElement | null)?.focus();
             });
         }
-    }, [onCloseMobileDrawer]);
+    }, [onCloseMobileDrawer, scheduleFocus]);
     const mobileDrawerRef = useClickOutside(handleCloseDrawer, '[data-mobile-scenes-trigger="true"], .tpe-checklist-popover', isMobileDrawerOpen);
     const mobileSceneRackRef = useRef<HTMLDivElement>(null);
     const suppressScrollSeekRef = useRef(false);

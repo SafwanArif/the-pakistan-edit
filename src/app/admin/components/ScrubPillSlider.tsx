@@ -4,6 +4,7 @@ import React, { useRef, useState } from "react";
 import { clamp } from "@/types/news";
 import { isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
+import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 
 interface ScrubPillSliderProps {
     label: string;
@@ -60,12 +61,13 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = React.memo(({
     const pillStyle = { width, height, "--pill-accent": accentColor } as React.CSSProperties;
     const resetVal = defaultValue !== undefined ? clamp(defaultValue, min, max) : undefined;
 
+    const scheduleFocus = useSafeRaf();
     const buffered = useBufferedInput({
         onCommit: (raw) => {
             const parsed = parseScrubPillInput(raw, min, max, step);
             if (parsed !== null && parsed !== roundedVal) onChange(parsed);
         },
-        onExit: () => { requestAnimationFrame(() => pillRef.current?.focus()); },
+        onExit: () => scheduleFocus(() => pillRef.current?.focus()),
     });
 
     const [prevDisabled, setPrevDisabled] = useState(disabled);

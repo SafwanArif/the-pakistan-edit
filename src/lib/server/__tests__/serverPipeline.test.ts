@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, interpolateKeyframe } from "@/types/news";
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
+import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
     classifyFrameTimestamps,
     computeExportVbvCeiling,
@@ -11,12 +12,9 @@ import {
     withExportSlot,
 } from "../videoMedia";
 import {
-    build45BoxHExpr,
-    build45ScaleExpr,
     buildAssSubtitles,
     buildAudioFadeFilters,
-    buildPosXNormExpr,
-    buildTopOffsetYExpr,
+    buildSceneFramingPlan,
     escapeFfmpegFilterPath,
 } from "../ffmpegFilters";
 import { build45ProgressBarYExpr, buildProgressBarFilters, buildSceneFilterStages } from "../ffmpegSceneGraph";
@@ -32,12 +30,16 @@ describe("Batch 8 — videoMedia pure helpers & concurrency primitives", () => {
         expect(parseVideoFrameRate("24000/1001")).toEqual({ exactFps: 23.976, nominalFps: 24 });
         expect(parseVideoFrameRate("60000/1001")).toEqual({ exactFps: 59.94, nominalFps: 60 });
         expect(parseVideoFrameRate("90000/1", "30/1")).toEqual({ exactFps: 30, nominalFps: 30 });
+        expect(parseVideoFrameRate("90000/1", "90000/1")).toEqual({ exactFps: 30, nominalFps: 30 });
         expect(parseVideoFrameRate("30/1/2", "bad")).toEqual({ exactFps: 30, nominalFps: 30 });
     });
 
     it("classifies CFR vs VFR timestamps cleanly and ignores non-finite values", () => {
         const cfr = Array.from({ length: 30 }, (_, i) => i / 30);
         expect(classifyFrameTimestamps(cfr).cfr).toBe(true);
+        // 29.97fps frames in 1/90000 container timebase (~0.00033s jitter) stay CFR
+        const ntsc2997 = Array.from({ length: 120 }, (_, i) => Number((i * (1001 / 30000) + (i % 3 === 0 ? 0.0003 : 0)).toFixed(6)));
+        expect(classifyFrameTimestamps(ntsc2997).cfr).toBe(true);
         const vfr = [0, 0.033, 0.066, 0.15, 0.18, 0.30, 0.33];
         expect(classifyFrameTimestamps(vfr).cfr).toBe(false);
         expect(classifyFrameTimestamps([0, Number.NaN, 0.033]).cfr).toBe(true);
@@ -46,35 +48,58 @@ describe("Batch 8 — videoMedia pure helpers & concurrency primitives", () => {
     it("computes Level 4.2 VBV ceilings and parses FFmpeg/Whisper progress lines", () => {
         expect(computeExportVbvCeiling(undefined)).toBeNull();
         expect(computeExportVbvCeiling(4_000_000)).toEqual({ maxrateKbps: 16_000, bufsizeKbps: 32_000 });
+        expect(computeExportVbvCeiling(20_000_000)).toEqual({ maxrateKbps: 30_000, bufsizeKbps: 60_000 });
         expect(computeExportVbvCeiling(40_000_000)).toEqual({ maxrateKbps: 50_000, bufsizeKbps: 100_000 });
+        expect(computeExportVbvCeiling(80_000_000)).toEqual({ maxrateKbps: 50_000, bufsizeKbps: 100_000 });
         expect(parseFfmpegProgressPercent("out_time_us=5000000", 10, 99)).toBe(50);
         expect(parseFfmpegProgressPercent("out_time_us=15000000", 10, 99)).toBe(99);
         expect(parseFfmpegProgressPercent("speed=2.5x", 10, 99)).toBeNull();
         expect(parseWhisperProgressLine("whisper_print_progress_callback: progress =  42%", 10)).toBe(42);
+        expect(parseWhisperProgressLine("whisper_print_progress_callback: progress = 100%", 60)).toBe(100);
         expect(parseWhisperProgressLine("[00:00:05.000 --> 00:00:10.000] Salam", 20)).toBe(50);
+        expect(parseWhisperProgressLine("whisper_init_from_file_with_params: loading model", 60)).toBeNull();
     });
 
-    it("enforces AbortSignal on queued withExportSlot waiters and hard ceiling on createByteLimitTransform", async () => {
+    it("enforces AbortSignal on queued withExportSlot waiters, concurrency=1, and hard ceiling on createByteLimitTransform", async () => {
         let releaseFirst!: () => void;
+        let running = 0;
+        let maxConcurrent = 0;
         const firstGate = new Promise<void>((r) => { releaseFirst = r; });
-        const first = withExportSlot(async () => { await firstGate; return "first"; });
+        const first = withExportSlot(async () => {
+            running += 1;
+            maxConcurrent = Math.max(maxConcurrent, running);
+            await firstGate;
+            running -= 1;
+            return "first";
+        });
 
         const ac = new AbortController();
         const second = withExportSlot(async () => "second", ac.signal);
+        const third = withExportSlot(async () => {
+            running += 1;
+            maxConcurrent = Math.max(maxConcurrent, running);
+            await new Promise<void>((r) => setTimeout(r, 10));
+            running -= 1;
+            return "third";
+        });
         ac.abort();
         await expect(second).rejects.toThrow(/aborted/i);
+        expect(running).toBe(1);
 
         releaseFirst();
         await expect(first).resolves.toBe("first");
+        await expect(third).resolves.toBe("third");
+        expect(maxConcurrent).toBe(1);
 
-        const limit = createByteLimitTransform(4);
-        const writer = limit.writable.getWriter();
-        const reader = limit.readable.getReader();
-        void writer.write(new Uint8Array([1, 2, 3])).catch(() => {});
-        expect((await reader.read()).value?.byteLength).toBe(3);
-        const overWrite = writer.write(new Uint8Array([4, 5])).catch(() => {});
-        await expect(reader.read()).rejects.toThrow(/limit/i);
-        await overWrite;
+        const withinLimit = new ReadableStream<Uint8Array>({
+            start(c) { c.enqueue(new Uint8Array(4)); c.enqueue(new Uint8Array(4)); c.close(); },
+        }).pipeThrough(createByteLimitTransform(10));
+        expect((await new Response(withinLimit).arrayBuffer()).byteLength).toBe(8);
+
+        const overLimit = new ReadableStream<Uint8Array>({
+            start(c) { c.enqueue(new Uint8Array(6)); c.enqueue(new Uint8Array(6)); c.close(); },
+        }).pipeThrough(createByteLimitTransform(10));
+        await expect(new Response(overLimit).arrayBuffer()).rejects.toThrow(/exceeds/i);
     });
 });
 
@@ -87,11 +112,10 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
             { id: "k3", time: 3.0, zoom: 120, posX: 50, posY: 50, easing: "smooth" },
             { id: "k4", time: 5.0, zoom: 120, posX: 80, posY: 50, easing: "smooth" },
         ];
-        const scaleRes = build45ScaleExpr(draft, 0, 6, 1.5);
-        expect(scaleRes.expr).not.toContain("/0.0000");
-        const posXExpr = buildPosXNormExpr(draft, 0, 6);
-        expect(posXExpr.startsWith("if(lt(t,3.0000),0.5000,")).toBe(true);
-        expect(build45BoxHExpr(draft, 0, 6, 1350, 608).minH).toBe(1350);
+        const plan = buildSceneFramingPlan(draft, 0, 6, { is45: true, canvasH: 1350, hContain: 608, scaleFill: 1.5 });
+        expect(plan.scale45Info!.expr).not.toContain("/0.0000");
+        expect(plan.posXExpr.startsWith("if(lt(t,3.0000),0.5000,")).toBe(true);
+        expect(plan.boxHInfo!.minH).toBe(1350);
     });
 
     it("maintains exact numeric parity between FFmpeg 4:5 expressions and compute45FrameLayout across nonlinear glides", () => {
@@ -118,14 +142,13 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
             { id: "k1", time: 0, zoom: 50, posX: 50, posY: 100, easing: "smooth" },
             { id: "k2", time: 4, zoom: 150, posX: 50, posY: 100, easing: "smooth" },
         ];
-        const scaleExpr = build45ScaleExpr(crossDraft, 0, 4, scaleFill);
-        const boxHExpr = build45BoxHExpr(crossDraft, 0, 4, dims.height, hContain);
+        const crossPlan = buildSceneFramingPlan(crossDraft, 0, 4, { is45: true, canvasH: dims.height, hContain, scaleFill });
         const fb1 = getDefaultVideoFraming(crossDraft, "4:5");
         for (let step = 0; step <= 20; step++) {
             const t = (4 * step) / 20;
             const preview = compute45FrameLayout(dims, aspect, interpolateKeyframe(crossDraft.keyframes, t, fb1));
-            expect(evalFfmpegExpr(scaleExpr.expr, t)).toBeCloseTo(preview.effScale, 2);
-            expect(evalFfmpegExpr(boxHExpr.expr, t)).toBeCloseTo(preview.containerH, 0);
+            expect(evalFfmpegExpr(crossPlan.scale45Info!.expr, t)).toBeCloseTo(preview.effScale, 2);
+            expect(evalFfmpegExpr(crossPlan.boxHInfo!.expr, t)).toBeCloseTo(preview.containerH, 0);
         }
 
         // Case 2: Simultaneous zoom (0 -> 80) + posY (100 -> 0) non-monotonic quadratic arc (midpoint 222.75px exceeds both endpoints 0px & 148.5px)
@@ -135,7 +158,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
             { id: "k1", time: 0, zoom: 0, posX: 50, posY: 100, easing: "smooth" },
             { id: "k2", time: 4, zoom: 80, posX: 50, posY: 0, easing: "smooth" },
         ];
-        const topExpr = buildTopOffsetYExpr(arcDraft, 0, 4, dims.height, hContain, true);
+        const topExpr = buildSceneFramingPlan(arcDraft, 0, 4, { is45: true, canvasH: dims.height, hContain, scaleFill }).topYInfo!;
         expect(topExpr.isConstant).toBe(false);
         expect(topExpr.maxY).toBeGreaterThan(220);
         const fb2 = getDefaultVideoFraming(arcDraft, "4:5");
@@ -174,20 +197,14 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const draft = createDefaultVideoDraft();
         draft.aspectRatio = "4:5";
         draft.volume = Number.NaN;
-        const stage = buildSceneFilterStages({
-            index: 0, scenes: draft.scenes, draft, start: 0, duration: 4, width: 1080, height: 1350, targetFps: 30,
-            is45: true, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: true,
-            mediaIdx: 0, overlayIdx: 1, customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
-        });
+        const stage = buildSceneFilterStages(makeSceneFilterCtx(draft, { srcWidth: 1080, srcHeight: 1920, srcIsHdr: true }));
         expect(stage.filters.some((f) => f.includes("crop=1080:1350:x='(iw-1080)*0.5000':y='(ih-1350)/2'"))).toBe(true);
         expect(stage.filters.some((f) => f.includes("tonemap=hable:desat=0"))).toBe(true);
         expect(stage.filters.join("\n")).not.toContain("NaN");
 
-        const sharedOverlayStage = buildSceneFilterStages({
-            index: 1, scenes: draft.scenes, draft, start: 0, duration: 4, width: 1080, height: 1350, targetFps: 30,
-            is45: true, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: false,
-            mediaIdx: 1, overlayLabel: "ov_u0_1", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
-        });
+        const sharedOverlayStage = buildSceneFilterStages(makeSceneFilterCtx(draft, {
+            index: 1, srcWidth: 1080, srcHeight: 1920, srcIsHdr: false, mediaIdx: 1, overlayIdx: undefined, overlayLabel: "ov_u0_1",
+        }));
         expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_u0_1]overlay=0:0"))).toBe(true);
         expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_sc_1]"))).toBe(false);
     });
@@ -199,11 +216,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
             { id: "k1", time: 0, zoom: 0, posX: 50, posY: 50, easing: "smooth" },
             { id: "k2", time: 4, zoom: 80, posX: 50, posY: 50, easing: "smooth" },
         ];
-        const dynStage = buildSceneFilterStages({
-            index: 0, scenes: dyn45.scenes, draft: dyn45, start: 0, duration: 4, width: 1080, height: 1350, targetFps: 30,
-            is45: true, isImage: false, srcWidth: 1920, srcHeight: 1080, srcHasAudio: true, srcIsHdr: false,
-            mediaIdx: 0, overlayLabel: "ov_u0_0", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
-        });
+        const dynStage = buildSceneFilterStages(makeSceneFilterCtx(dyn45, { overlayIdx: undefined, overlayLabel: "ov_u0_0" }));
         const preScaleFilters = dynStage.filters.filter((f) => f.includes("scale=1080:608:force_original_aspect_ratio=increase:flags=bilinear"));
         expect(preScaleFilters).toHaveLength(1);
         expect(preScaleFilters[0]).toContain("split=2[bg_bot_raw_0][bg_top_raw_0]");
@@ -211,11 +224,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         // Native 1080x1920 -> 9:16 at 100% zoom bypasses no-op Lanczos scale+crop
         const native916 = createDefaultVideoDraft();
         native916.aspectRatio = "9:16";
-        const fastStage = buildSceneFilterStages({
-            index: 0, scenes: native916.scenes, draft: native916, start: 0, duration: 4, width: 1080, height: 1920, targetFps: 30,
-            is45: false, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: false,
-            mediaIdx: 0, overlayLabel: "ov_u0_0", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
-        });
+        const fastStage = buildSceneFilterStages(makeSceneFilterCtx(native916, { srcWidth: 1080, srcHeight: 1920, overlayIdx: undefined, overlayLabel: "ov_u0_0" }));
         expect(fastStage.filters[0]).toContain(",setsar=1[v_base_0]");
         expect(fastStage.filters[0]).not.toContain("flags=lanczos");
 
@@ -223,11 +232,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const zoomed916 = createDefaultVideoDraft();
         zoomed916.aspectRatio = "9:16";
         zoomed916.defaultFramingByRatio = { ...zoomed916.defaultFramingByRatio, "9:16": { zoom: 120, posX: 50, posY: 100 } };
-        const zoomedStage = buildSceneFilterStages({
-            index: 0, scenes: zoomed916.scenes, draft: zoomed916, start: 0, duration: 4, width: 1080, height: 1920, targetFps: 30,
-            is45: false, isImage: false, srcWidth: 1080, srcHeight: 1920, srcHasAudio: true, srcIsHdr: false,
-            mediaIdx: 0, overlayLabel: "ov_u0_0", customLoopVideoSource: null, customLoopAudioSource: null, loopTrim: "", aLoopTrim: "",
-        });
+        const zoomedStage = buildSceneFilterStages(makeSceneFilterCtx(zoomed916, { srcWidth: 1080, srcHeight: 1920, overlayIdx: undefined, overlayLabel: "ov_u0_0" }));
         expect(zoomedStage.filters[0]).toContain("flags=lanczos,crop=1080:1920");
     });
 });

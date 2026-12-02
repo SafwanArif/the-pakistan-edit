@@ -99,7 +99,7 @@ interface MainTimelineScrubberProps {
     onChangeRehookOffset?: (offset: number) => void;
     onPreviewRehook?: () => void;
     onHookDragStart?: (target: "hook" | "rehook") => void;
-    onHookDragEnd?: (target: "hook" | "rehook", moved: boolean) => void;
+    onHookDragEnd?: (target: "hook" | "rehook") => void;
     onScrubStart: () => void;
     onScrubMove: (time: number) => void;
     onScrubEnd: (time: number) => void;
@@ -171,7 +171,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
         const hDrag = handleDragRef.current;
         if (hDrag) {
             handleDragRef.current = null;
-            onHookDragEnd?.(hDrag.target, hDrag.moved);
+            onHookDragEnd?.(hDrag.target);
         }
     });
     useEffect(() => () => onUnmountHandleEnd(), []);
@@ -334,7 +334,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = React.m
         setDragTarget(null);
         hideHoverDom();
         if (onHookDragEnd) {
-            onHookDragEnd(drag.target, drag.moved);
+            onHookDragEnd(drag.target);
         } else if (!drag.moved) {
             if (drag.target === "hook") onPreviewHook?.();
             else onPreviewRehook?.();

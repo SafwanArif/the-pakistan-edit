@@ -127,17 +127,15 @@ interface ParsedTrackSummary {
     frameCount: number;
     exactFps: number;
     isVfr: boolean;
-    hasBFrames: boolean;
     keyframeTimes: number[];
     maxGopSec?: number;
-    avgGopSec?: number;
 }
 
 const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): ParsedTrackSummary => {
     const out: ParsedTrackSummary = {
         kind: "other", timescale: 0, durationSec: 0, width: 0, height: 0,
         elstMediaTimeTicks: 0, elstEmptyDelayMovieTicks: 0, frameCount: 0,
-        exactFps: 0, isVfr: false, hasBFrames: false, keyframeTimes: [],
+        exactFps: 0, isVfr: false, keyframeTimes: [],
     };
 
     // Resolve track handler first so subtitle/timecode/meta tracks exit immediately
@@ -238,8 +236,6 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
                 let off = sChild.dataStart + 8;
                 const maxEntries = Math.min(count, Math.floor((sChild.end - off) / 4));
                 for (let i = 0; i < maxEntries; i++, off += 4) stssIndices.push(view.getUint32(off, false));
-            } else if (out.kind === "vide" && sChild.type === "ctts" && sChild.dataStart + 8 <= sChild.end) {
-                if (view.getUint32(sChild.dataStart + 4, false) > 0) out.hasBFrames = true;
             }
         }
     }
@@ -285,24 +281,17 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
             out.keyframeTimes = times;
             if (times.length >= 2) {
                 let maxGap = 0;
-                let gapSum = 0;
                 for (let i = 1; i < times.length; i++) {
                     const gap = times[i]! - times[i - 1]!;
                     if (gap > maxGap) maxGap = gap;
-                    gapSum += gap;
                 }
                 const tailGap = out.durationSec > times[times.length - 1]! ? out.durationSec - times[times.length - 1]! : 0;
-                if (tailGap > maxGap) maxGap = tailGap;
-                out.maxGopSec = Math.round(maxGap * 1000) / 1000;
-                out.avgGopSec = Math.round((gapSum / (times.length - 1)) * 1000) / 1000;
+                out.maxGopSec = Math.round(Math.max(maxGap, tailGap) * 1000) / 1000;
             } else if (times.length === 1 && out.durationSec > 0) {
                 out.maxGopSec = Math.round(out.durationSec * 1000) / 1000;
-                out.avgGopSec = out.maxGopSec;
             }
         } else if (!hasStssBox && out.frameCount > 0 && out.exactFps > 0) {
-            const frameDur = Math.round((1 / out.exactFps) * 1000) / 1000;
-            out.maxGopSec = frameDur;
-            out.avgGopSec = frameDur;
+            out.maxGopSec = Math.round((1 / out.exactFps) * 1000) / 1000;
         }
     }
 
@@ -365,9 +354,6 @@ export const parseMoovBuffer = (
             audioDelaySec: Number.isFinite(resolvedAudioDelaySec) ? resolvedAudioDelaySec : 0,
             avDurationDeltaSec: Number.isFinite(avDurationDeltaSec) ? avDurationDeltaSec : 0,
             maxGopSec: videoTrack.maxGopSec,
-            avgGopSec: videoTrack.avgGopSec,
-            keyframeCount: videoTrack.keyframeTimes.length || undefined,
-            hasBFrames: videoTrack.hasBFrames,
             isVfr: videoTrack.isVfr,
             isFragmented: isFragmented || undefined,
             moovBeforeMdat: options?.moovBeforeMdat,

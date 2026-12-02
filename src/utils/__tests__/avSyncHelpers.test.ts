@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultVideoDraft } from "../../types/news";
+import { syncActionInput } from "@/test/fixtures";
 import {
     computeVideoToAudioClockAdjustment,
     createInitialAvSyncDiag,
@@ -11,68 +12,21 @@ import {
 
 describe("avSyncHelpers — single-coordinator playback sync & audio-master follower lock", () => {
     it("resolves scrub release + resume into a single 'start-play' action (no competing double-seek)", () => {
-        const action = resolvePlaybackSyncAction({
-            isOutro: false,
-            isScrubbing: false,
-            isPlaying: true,
-            wasPlaying: false,
-            wasScrubbing: true,
-            isExplicitSeek: true,
-        });
-        expect(action).toBe("start-play");
+        expect(resolvePlaybackSyncAction(syncActionInput({ isPlaying: true, wasScrubbing: true, isExplicitSeek: true }))).toBe("start-play");
     });
 
     it("returns 'noop' during active Story playback when no explicit seek happened (prevents stale discrete-gated currentTime snapback)", () => {
-        const action = resolvePlaybackSyncAction({
-            isOutro: false,
-            isScrubbing: false,
-            isPlaying: true,
-            wasPlaying: true,
-            wasScrubbing: false,
-            isExplicitSeek: false,
-        });
-        expect(action).toBe("noop");
+        expect(resolvePlaybackSyncAction(syncActionInput({ isPlaying: true, wasPlaying: true }))).toBe("noop");
     });
 
     it("returns 'explicit-play-seek' only when already playing and user triggers an explicit seek", () => {
-        const action = resolvePlaybackSyncAction({
-            isOutro: false,
-            isScrubbing: false,
-            isPlaying: true,
-            wasPlaying: true,
-            wasScrubbing: false,
-            isExplicitSeek: true,
-        });
-        expect(action).toBe("explicit-play-seek");
+        expect(resolvePlaybackSyncAction(syncActionInput({ isPlaying: true, wasPlaying: true, isExplicitSeek: true }))).toBe("explicit-play-seek");
     });
 
     it("prioritizes outro > scrub > pause-seek cleanly", () => {
-        expect(resolvePlaybackSyncAction({
-            isOutro: true,
-            isScrubbing: true,
-            isPlaying: true,
-            wasPlaying: false,
-            wasScrubbing: false,
-            isExplicitSeek: true,
-        })).toBe("outro");
-
-        expect(resolvePlaybackSyncAction({
-            isOutro: false,
-            isScrubbing: true,
-            isPlaying: false,
-            wasPlaying: true,
-            wasScrubbing: false,
-            isExplicitSeek: false,
-        })).toBe("scrub");
-
-        expect(resolvePlaybackSyncAction({
-            isOutro: false,
-            isScrubbing: false,
-            isPlaying: false,
-            wasPlaying: false,
-            wasScrubbing: true,
-            isExplicitSeek: true,
-        })).toBe("pause-seek");
+        expect(resolvePlaybackSyncAction(syncActionInput({ isOutro: true, isScrubbing: true, isPlaying: true, isExplicitSeek: true }))).toBe("outro");
+        expect(resolvePlaybackSyncAction(syncActionInput({ isScrubbing: true, wasPlaying: true }))).toBe("scrub");
+        expect(resolvePlaybackSyncAction(syncActionInput({ wasScrubbing: true, isExplicitSeek: true }))).toBe("pause-seek");
     });
 
     it("uses 2500ms canplay priming headroom on mobile/blob and 350ms on desktop HTTP 206", () => {

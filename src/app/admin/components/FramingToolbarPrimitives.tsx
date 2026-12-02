@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatPreciseTimecode, parseTimeInput } from "@/types/news";
 import { useBufferedInput } from "../hooks/useBufferedInput";
+import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 
@@ -206,12 +207,13 @@ export const KeyframeTimeChip: React.FC<{
     onNudgeTime?: (deltaFrames: number) => void;
 }> = React.memo(({ prefix, time, active, accentColor, title, canNudgeNext = true, onSelect, onCommitTime, onNudgeTime }) => {
     const timeBtnRef = useRef<HTMLButtonElement>(null);
+    const scheduleFocus = useSafeRaf();
     const buffered = useBufferedInput({
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed !== null && Math.abs(parsed - time) > 0.0001) onCommitTime?.(parsed);
         },
-        onExit: () => { requestAnimationFrame(() => timeBtnRef.current?.focus()); },
+        onExit: () => scheduleFocus(() => timeBtnRef.current?.focus()),
     });
 
     const accentVar = { "--chip-accent": accentColor } as React.CSSProperties;

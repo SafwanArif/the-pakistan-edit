@@ -4,6 +4,7 @@ import React, { useCallback, useRef } from "react";
 import { getVideoHeadingPreset, is45LetterboxZoom, type SourceFrameIndex, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
+import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { FramingControlTrio, useLiveLetterbox } from "./FramingToolbarPrimitives";
 import { SubtitleEditorTray } from "./SubtitleEditorTray";
@@ -88,12 +89,13 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = React
     onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
+    const scheduleFocus = useSafeRaf();
     const closeIfOpen = (reason?: CloseReason) => {
         if (activeToolTab === null) return;
         onCloseToolTab();
         if (reason === "escape") {
             const tab = activeToolTab;
-            requestAnimationFrame(() => tabBtnRefs.current[tab]?.focus());
+            scheduleFocus(() => tabBtnRefs.current[tab]?.focus());
         }
     };
     const toolbarRef = useClickOutside(closeIfOpen, '[data-keep-tool-tab]', activeToolTab !== null);

@@ -1,8 +1,26 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { isPrimaryPointer, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
 import type { LivePlaybackClock, LivePlaybackFrame } from "../utils/livePlaybackClock";
+
+/** Schedules a single-slot `requestAnimationFrame` that automatically cancels prior frames and on unmount. */
+export function useSafeRaf(): (cb: () => void) => void {
+    const rafRef = useRef<number | null>(null);
+    useEffect(() => () => {
+        if (rafRef.current !== null) {
+            cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+        }
+    }, []);
+    return useCallback((cb: () => void) => {
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(() => {
+            rafRef.current = null;
+            cb();
+        });
+    }, []);
+}
 
 /** Keeps a mutable ref synchronized with the latest render value for stable event callbacks. */
 export function useLatestRef<T>(value: T): RefObject<T> {

@@ -12,7 +12,7 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { PlayIcon, PauseIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
-import { useFitScale } from "../hooks/useFitScale";
+import { useFitScale } from "../hooks/useContainerScale";
 import { useLatestRef, useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { useStudioShortcuts } from "../hooks/useStudioShortcuts";
 import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";

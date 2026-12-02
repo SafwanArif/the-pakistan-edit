@@ -6,6 +6,7 @@ import { SearchIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
+import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import { SubtitleRowList, type SubtitleDeletedNotice } from "./SubtitleRowList";
 import { SubtitleCleanupCard } from "./SubtitleCleanupCard";
 
@@ -394,6 +395,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         setSearchMatchIdx(0);
     };
 
+    const scheduleFocus = useSafeRaf();
     const handleToggleSearch = () => {
         if (searchOpen && effectiveSubPanel === 'lines') {
             closeSearch();
@@ -401,7 +403,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = React.memo(
         }
         setActiveSubPanel('lines');
         setSearchOpen(true);
-        requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
+        scheduleFocus(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
     };
 
     const handleSearchQueryChange = (nextVal: string) => {

@@ -63,10 +63,6 @@ export const getWordmarkSheenState = (
     return { progress: -1, direction: fallbackDir };
 };
 
-/** Evaluates active gold sheen sweep progress (`0..1`, or `-1` when at rest) across scheduled `sheenCues`. */
-export const getWordmarkSheenProgress = (elapsed: number, sheenCues?: readonly StarSpinCue[]): number =>
-    getWordmarkSheenState(elapsed, sheenCues).progress;
-
 interface EmblemCueState {
     shapeA: EmblemShape;
     shapeB: EmblemShape;

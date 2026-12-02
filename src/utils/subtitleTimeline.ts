@@ -41,10 +41,6 @@ export const getSubtitleVerticalLayout = (
     };
 };
 
-/** Single canonical vertical caption offset (px: from top on 4:5, from bottom on 9:16 & 16:9). */
-export const getSubtitleVerticalMargin = (aspectRatio?: VideoAspectRatio, position?: "bottom" | "middle" | "high" | string): number =>
-    getSubtitleVerticalLayout(aspectRatio, position).marginPx;
-
 /** Resolves whether master subtitles should render on `scene` (defaults OFF on custom B-roll/photo scenes unless explicitly opted in). */
 export const shouldShowSceneSubtitles = (
     scene: Pick<TimelineScene, "mediaUrl" | "mediaType" | "showSubtitles"> | null | undefined,

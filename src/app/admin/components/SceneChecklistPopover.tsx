@@ -5,6 +5,7 @@ import { type FadePresetMode, type TimelineScene, type VideoDraft, resolveSceneF
 import { PowerIcon } from "@/components/icons/TPEIcons";
 import { detectFaceInHookWindow, getCachedFaceScan } from "../utils/autoTrackSubject";
 import { stopEventPropagation } from "../utils/domUtils";
+import { ChecklistRow } from "./ChecklistRow";
 
 interface FadePresetControlProps {
     sceneIdx: number;
@@ -123,6 +124,7 @@ interface SceneChecklistPopoverProps {
 }
 
 interface SceneCheckItem {
+    id: string;
     ok: boolean;
     label: string;
     fix?: () => void;
@@ -171,18 +173,18 @@ export function getSceneCheckItems(
         const cleanEmphasis = highlightTokens >= 1 && highlightTokens <= 3;
 
         return [
-            { ok: scene.duration >= 3 && scene.duration <= 5, label: `3–5s scroll-stop gate (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
-            { ok: faceDone ? Boolean(options?.faceDetected) : false, label: faceLabel },
-            { ok: hasSubs ? instantSpeech : Boolean(scene.clipStartOffset && scene.clipStartOffset > 0), label: hasSubs ? (instantSpeech ? 'Zero dead air: speech starts < 0.6s' : 'Dead air at Hook start (> 0.6s silence)') : 'Juicy clip in-point trimmed (no dead air)' },
-            { ok: titleWords > 0 && titleWords <= 8, label: `2-second visual read (${titleWords}/8 words)` },
-            { ok: hasOpenLoop, label: 'Open curiosity loop / stakes trigger (? " : — or #)' },
-            { ok: subWords > 0 && subWords <= 14, label: `Deck adds context without clutter (${subWords}/14 words)` },
-            { ok: nonRedundant, label: 'Headline (hook) & deck (context) are non-redundant' },
-            { ok: cleanEmphasis, label: highlightTokens > 3 ? `Over-highlighted (${highlightTokens} spans — keep ≤ 3)` : 'Selective focal emphasis (1–3 highlighted spans)' },
-            { ok: hasMotionOrCut, label: 'Pattern interrupt in 5s (Re-Hook cut or camera beat)' },
-            { ok: !draft.isMuted && (draft.volume ?? 1) > 0, label: 'Native voice / room audio active (> 0%)' },
-            { ok: resolvedHookFade.outEnabled && (hasAnchorReHook ? resolvedHookFade.outMode === 'micro' : resolvedHookFade.outMode === 'editorial'), label: hasAnchorReHook ? `Micro-dip exit (${resolvedHookFade.rawOutDur.toFixed(2)}s — Anchored Hook)` : `Editorial exit dip (${resolvedHookFade.rawOutDur.toFixed(2)}s)`, fix: update ? () => update({ fadeOut: true, fadeOutPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
-            { ok: draft.aspectRatio !== '9:16' || getVideoHeadingPreset(draft, '9:16') !== 'center', label: draft.aspectRatio === '9:16' && getVideoHeadingPreset(draft, '9:16') === 'center' ? 'Optical Center: verify headline clears speaker eyes' : 'Headline placement clears TikTok native UI' },
+            { id: "hook-dur", ok: scene.duration >= 3 && scene.duration <= 5, label: `3–5s scroll-stop gate (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
+            { id: "hook-face", ok: faceDone ? Boolean(options?.faceDetected) : false, label: faceLabel },
+            { id: "hook-speech", ok: hasSubs ? instantSpeech : Boolean(scene.clipStartOffset && scene.clipStartOffset > 0), label: hasSubs ? (instantSpeech ? 'Zero dead air: speech starts < 0.6s' : 'Dead air at Hook start (> 0.6s silence)') : 'Juicy clip in-point trimmed (no dead air)' },
+            { id: "hook-title-words", ok: titleWords > 0 && titleWords <= 8, label: `2-second visual read (${titleWords}/8 words)` },
+            { id: "hook-open-loop", ok: hasOpenLoop, label: 'Open curiosity loop / stakes trigger (? " : — or #)' },
+            { id: "hook-sub-words", ok: subWords > 0 && subWords <= 14, label: `Deck adds context without clutter (${subWords}/14 words)` },
+            { id: "hook-non-redundant", ok: nonRedundant, label: 'Headline (hook) & deck (context) are non-redundant' },
+            { id: "hook-emphasis", ok: cleanEmphasis, label: highlightTokens > 3 ? `Over-highlighted (${highlightTokens} spans — keep ≤ 3)` : 'Selective focal emphasis (1–3 highlighted spans)' },
+            { id: "hook-pattern-interrupt", ok: hasMotionOrCut, label: 'Pattern interrupt in 5s (Re-Hook cut or camera beat)' },
+            { id: "hook-audio", ok: !draft.isMuted && (draft.volume ?? 1) > 0, label: 'Native voice / room audio active (> 0%)' },
+            { id: "hook-fade-out", ok: resolvedHookFade.outEnabled && (hasAnchorReHook ? resolvedHookFade.outMode === 'micro' : resolvedHookFade.outMode === 'editorial'), label: hasAnchorReHook ? `Micro-dip exit (${resolvedHookFade.rawOutDur.toFixed(2)}s — Anchored Hook)` : `Editorial exit dip (${resolvedHookFade.rawOutDur.toFixed(2)}s)`, fix: update ? () => update({ fadeOut: true, fadeOutPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
+            { id: "hook-heading-preset", ok: draft.aspectRatio !== '9:16' || getVideoHeadingPreset(draft, '9:16') !== 'center', label: draft.aspectRatio === '9:16' && getVideoHeadingPreset(draft, '9:16') === 'center' ? 'Optical Center: verify headline clears speaker eyes' : 'Headline placement clears TikTok native UI' },
         ];
     }
 
@@ -196,24 +198,24 @@ export function getSceneCheckItems(
         const instantSpeech = hasSubs && draft.subtitles!.some(s => s.end > rehookMediaStart && s.start <= rehookMediaStart + 0.65);
 
         return [
-            { ok: scene.duration >= 2 && scene.duration <= 5, label: `2–5s pattern-interrupt beat (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
-            { ok: hasVisualShift, label: hasVisualShift ? 'Visual cut / angle shift from Hook 01' : 'Set Re-Hook in-point or custom clip (mirrors Hook 01)' },
-            { ok: hasSubs ? instantSpeech : Boolean(scene.clipStartOffset && scene.clipStartOffset > 0), label: hasSubs ? (instantSpeech ? 'Zero dead air: speech starts < 0.6s' : 'Dead air at Re-Hook start (> 0.6s silence)') : 'Juicy Re-Hook in-point trimmed' },
-            { ok: isAnchored || (titleWords > 0 && titleWords <= 8), label: isAnchored ? 'Anchor Hook locked (zero headline flash)' : `Un-anchored headline concise (${titleWords}/8 words)`, fix: isAnchored || !update ? undefined : () => update({ shareHookText: true }), fixLabel: 'Lock' },
-            { ok: resolved.inEnabled && (isAnchored ? resolved.inMode === 'micro' : resolved.inMode === 'editorial'), label: isAnchored ? `Micro-dip entry (${resolved.rawInDur.toFixed(2)}s — Anchored)` : `Editorial entry dip (${resolved.rawInDur.toFixed(2)}s)`, fix: update ? () => update({ fadeIn: true, fadeInPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
-            { ok: resolved.outEnabled && resolved.outMode === 'editorial', label: `Editorial exit to Story (${resolved.rawOutDur.toFixed(2)}s)`, fix: update ? () => update({ fadeOut: true, fadeOutPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
+            { id: "rehook-dur", ok: scene.duration >= 2 && scene.duration <= 5, label: `2–5s pattern-interrupt beat (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
+            { id: "rehook-shift", ok: hasVisualShift, label: hasVisualShift ? 'Visual cut / angle shift from Hook 01' : 'Set Re-Hook in-point or custom clip (mirrors Hook 01)' },
+            { id: "rehook-speech", ok: hasSubs ? instantSpeech : Boolean(scene.clipStartOffset && scene.clipStartOffset > 0), label: hasSubs ? (instantSpeech ? 'Zero dead air: speech starts < 0.6s' : 'Dead air at Re-Hook start (> 0.6s silence)') : 'Juicy Re-Hook in-point trimmed' },
+            { id: "rehook-anchor", ok: isAnchored || (titleWords > 0 && titleWords <= 8), label: isAnchored ? 'Anchor Hook locked (zero headline flash)' : `Un-anchored headline concise (${titleWords}/8 words)`, fix: isAnchored || !update ? undefined : () => update({ shareHookText: true }), fixLabel: 'Lock' },
+            { id: "rehook-fade-in", ok: resolved.inEnabled && (isAnchored ? resolved.inMode === 'micro' : resolved.inMode === 'editorial'), label: isAnchored ? `Micro-dip entry (${resolved.rawInDur.toFixed(2)}s — Anchored)` : `Editorial entry dip (${resolved.rawInDur.toFixed(2)}s)`, fix: update ? () => update({ fadeIn: true, fadeInPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
+            { id: "rehook-fade-out", ok: resolved.outEnabled && resolved.outMode === 'editorial', label: `Editorial exit to Story (${resolved.rawOutDur.toFixed(2)}s)`, fix: update ? () => update({ fadeOut: true, fadeOutPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
         ];
     }
 
     const sceneBounds = options?.sceneBounds;
     const hasStoryBeat = Boolean(scene.mediaUrl) || Boolean(sceneBounds && (draft.keyframes || []).some(k => k.time > sceneBounds.start && k.time < sceneBounds.end));
     return [
-        { ok: titleWords > 0 && titleWords <= 10, label: `Concise Story headline (${titleWords}/10 words)` },
-        { ok: subWords >= 8 && subWords <= 24, label: `Context subheading depth (${subWords}/8–24 words)` },
-        { ok: scene.duration >= 12 && scene.duration <= 30, label: `Golden attention pacing (${scene.duration}s / 12–30s)`, fix: update ? () => update({ duration: 24 }) : undefined, fixLabel: 'Set 24s' },
-        { ok: scene.fadeIn !== false, label: 'Story fade-in from Hook enabled', fix: update ? () => update({ fadeIn: true }) : undefined, fixLabel: 'Enable' },
-        { ok: Boolean((scene.clipStartOffset !== undefined && scene.clipStartOffset > 0) || scene.mediaUrl), label: 'Story clip start trimmed / custom media' },
-        { ok: hasStoryBeat, label: 'Visual refresh / camera beat inside Story' },
+        { id: "story-title-words", ok: titleWords > 0 && titleWords <= 10, label: `Concise Story headline (${titleWords}/10 words)` },
+        { id: "story-sub-words", ok: subWords >= 8 && subWords <= 24, label: `Context subheading depth (${subWords}/8–24 words)` },
+        { id: "story-dur", ok: scene.duration >= 12 && scene.duration <= 30, label: `Golden attention pacing (${scene.duration}s / 12–30s)`, fix: update ? () => update({ duration: 24 }) : undefined, fixLabel: 'Set 24s' },
+        { id: "story-fade-in", ok: scene.fadeIn !== false, label: 'Story fade-in from Hook enabled', fix: update ? () => update({ fadeIn: true }) : undefined, fixLabel: 'Enable' },
+        { id: "story-trim", ok: Boolean((scene.clipStartOffset !== undefined && scene.clipStartOffset > 0) || scene.mediaUrl), label: 'Story clip start trimmed / custom media' },
+        { id: "story-beat", ok: hasStoryBeat, label: 'Visual refresh / camera beat inside Story' },
     ];
 }
 
@@ -262,14 +264,14 @@ export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = ({
                 {checklistTitle} ({checks.filter((c) => c.ok).length}/{checks.length})
             </div>
             {checks.map((c) => (
-                <div key={c.label} className="tpe-flex-row tpe-scene-checklist-row" data-ok={c.ok}>
-                    <span>{c.ok ? '✓' : '○'} {c.label}</span>
-                    {!c.ok && c.fix && (
-                        <button type="button" onClick={c.fix} className="tpe-asset-btn tpe-scene-checklist-fix">
-                            {c.fixLabel}
-                        </button>
-                    )}
-                </div>
+                <ChecklistRow
+                    key={c.id}
+                    compact
+                    label={c.label}
+                    passed={c.ok}
+                    fixLabel={c.fixLabel}
+                    onFix={c.fix}
+                />
             ))}
         </>
     );

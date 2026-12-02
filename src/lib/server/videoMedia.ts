@@ -1,8 +1,8 @@
-import { spawn } from "child_process";
-import fs from "fs";
-import os from "os";
-import path from "path";
-import { Readable } from "stream";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 import { clamp, type SourceMediaInfo } from "@/types/news";
 
@@ -281,8 +281,8 @@ let exportQueueTail: Promise<void> = Promise.resolve();
 export const withExportSlot = async <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     if (signal?.aborted) throw new Error("Export aborted before starting");
     const prev = exportQueueTail;
-    let release!: () => void;
-    exportQueueTail = new Promise<void>((resolve) => { release = resolve; });
+    const { promise: nextTail, resolve: release } = Promise.withResolvers<void>();
+    exportQueueTail = nextTail;
     let acquired = false;
     try {
         await new Promise<void>((resolve, reject) => {
@@ -441,7 +441,7 @@ export const spawnExec = (
             errSplitter?.push(text);
         });
         child.on("error", (err) => finishReject(killReason ? new Error(killReason) : err));
-        child.on("close", (code) => {
+        child.on("close", (code, sig) => {
             if (settled) return;
             if (killReason !== null) { finishReject(new Error(killReason)); return; }
             settled = true;
@@ -449,7 +449,7 @@ export const spawnExec = (
             outSplitter?.flush();
             errSplitter?.flush();
             if (code === 0) resolve({ stdout, stderr });
-            else reject(new Error(stderr.trim() || `${bin} exited with code ${code}`));
+            else reject(new Error(stderr.trim() || `${bin} exited with ${sig ? `signal ${sig}` : `code ${code}`}`));
         });
     });
 

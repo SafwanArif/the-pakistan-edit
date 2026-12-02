@@ -1,6 +1,6 @@
-import crypto from "crypto";
-import fs from "fs";
-import path from "path";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { SubtitleSegment } from "@/types/news";
 import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/utils/subtitleEditorial";
 import {
@@ -55,7 +55,7 @@ const runTranscriptionPipeline = async (
 ): Promise<SubtitleSegment[]> => {
     await fs.promises.mkdir(CACHE_DIR, { recursive: true });
     await assertDiskHeadroom();
-    const uid = crypto.randomUUID().slice(0, 8);
+    const uid = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
     const wavPath = path.join(CACHE_DIR, `audio-${uid}.wav`);
     const jsonPrefix = path.join(CACHE_DIR, `subs-${uid}`);
 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useId, useMemo, useRef, useState } from "react";
+import { ChecklistRow } from "./ChecklistRow";
 import {
     type VideoDraft,
     SUBTITLE_FONT_OPTIONS,
@@ -295,30 +296,17 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
                 aria-labelledby={`${uid}-tab-${activeTab}`}
                 className="tpe-flex-col tpe-checklist-list"
             >
-                {tabItems.map((item) => {
-                    const tone = item.tone ?? (item.passed ? "green" : "orange");
-                    return (
-                        <div key={item.id} className="tpe-flex-row tpe-checklist-row" data-tone={tone}>
-                            <div className="tpe-flex-col tpe-checklist-copy">
-                                <span className="tpe-checklist-label">
-                                    {item.passed ? "✓" : "•"} {item.label}
-                                </span>
-                                <span className="tpe-checklist-detail">
-                                    {item.detail}
-                                </span>
-                            </div>
-                            {!item.passed && item.onFix && item.fixLabel && (
-                                <button
-                                    type="button"
-                                    onClick={() => onChange(item.onFix!(draft))}
-                                    className="tpe-mode-btn tpe-checklist-fix"
-                                >
-                                    {item.fixLabel}
-                                </button>
-                            )}
-                        </div>
-                    );
-                })}
+                {tabItems.map((item) => (
+                    <ChecklistRow
+                        key={item.id}
+                        label={item.label}
+                        detail={item.detail}
+                        passed={item.passed}
+                        tone={item.tone}
+                        fixLabel={item.fixLabel}
+                        onFix={item.onFix ? () => onChange(item.onFix!(draft)) : undefined}
+                    />
+                ))}
             </div>
         </>
     );

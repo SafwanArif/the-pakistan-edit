@@ -15,7 +15,13 @@ export async function consumeNdjsonStream<T>(
     const emitLine = (line: string) => {
         const trimmed = line.trim();
         if (!trimmed || signal?.aborted) return;
-        onEvent(JSON.parse(trimmed) as T);
+        let parsed: T;
+        try {
+            parsed = JSON.parse(trimmed) as T;
+        } catch {
+            throw new Error(`Malformed telemetry event from server: ${trimmed.slice(0, 120)}`);
+        }
+        onEvent(parsed);
     };
 
     const onAbort = () => { void reader.cancel().catch(() => {}); };

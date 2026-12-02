@@ -12,7 +12,7 @@ import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { MasterChecklistControl } from "./MasterChecklistPopover";
 import { TimelineFooterCards, TimelineOutroCard } from "./TimelineFooterCards";
 import { SceneStoryboardCard } from "./SceneStoryboardCard";
-import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
+import { ChevronLeftIcon, ChevronRightIcon, LoopAngleIcon, PlayAllIcon } from "@/components/icons/TPEIcons";
 
 const EMPTY_SCENES: TimelineScene[] = [];
 
@@ -48,7 +48,7 @@ const PlaybackModeControl: React.FC<PlaybackModeControlProps> = ({ playbackMode,
             data-active={playbackMode === 'play-all'}
             title="Play All: play straight through all angle cards"
         >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4l10 8-10 8V4zm12 1h2v14h-2V5z" /></svg>
+            <PlayAllIcon />
         </button>
         <button
             type="button"
@@ -59,7 +59,7 @@ const PlaybackModeControl: React.FC<PlaybackModeControlProps> = ({ playbackMode,
             data-active={playbackMode === 'loop-angle'}
             title="Loop Angle: repeat only the active angle card"
         >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" /></svg>
+            <LoopAngleIcon />
         </button>
     </div>
 );

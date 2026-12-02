@@ -1,17 +1,13 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
-import { createDefaultVideoDraft } from "../../types/news";
-import { VideoDraftResolver } from "../../app/admin/utils/dataAccessors";
-import { buildGlobalMotionFilters, buildOutroMotionFilters, buildSceneFilterStages } from "../../lib/server/ffmpegSceneGraph";
-import { insertTextAtCursor, wrapSelectionWithSyntax } from "../../app/admin/utils/domUtils";
-import { GET as exportGet, POST as exportPost } from "../../app/api/video/export/route";
-import { SAFE_EXPORT_ID_RE } from "../../lib/server/videoMedia";
-import { POST as transcribePost } from "../../app/api/video/transcribe/route";
+import { describe, expect, it, vi } from "vitest";
+import { createDefaultVideoDraft } from "@/types/news";
+import { VideoDraftResolver } from "@/app/admin/utils/dataAccessors";
+import { buildGlobalMotionFilters, buildOutroMotionFilters, buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
+import { insertTextAtCursor, wrapSelectionWithSyntax } from "@/app/admin/utils/domUtils";
+import { GET as exportGet, POST as exportPost } from "@/app/api/video/export/route";
+import { SAFE_EXPORT_ID_RE } from "@/lib/server/videoMedia";
+import { POST as transcribePost } from "@/app/api/video/transcribe/route";
 
 describe("Round 5 regression tests", () => {
-    afterEach(() => {
-        vi.unstubAllEnvs();
-        vi.unstubAllGlobals();
-    });
 
     it("VideoDraftResolver updates global draft.sourceName and draft.creditName on Scene 02+ when no per-scene override exists", () => {
         const draft = createDefaultVideoDraft();
@@ -57,7 +53,7 @@ describe("Round 5 regression tests", () => {
             srcHeight: 1920,
             srcHasAudio: true,
             mediaIdx: 0,
-            overlayIdx: 1,
+            overlayLabel: "ov_u0_0",
             customLoopVideoSource: null,
             customLoopAudioSource: null,
             loopTrim: "",
@@ -68,9 +64,9 @@ describe("Round 5 regression tests", () => {
         expect(scene0.filters.some((f) => f.includes("fade=t=in:st=0:d=0.22:alpha=1"))).toBe(false);
         expect(scene0.filters.some((f) => f.includes("overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,scale=out_color_matrix=bt709:out_range=tv"))).toBe(true);
 
-        const scene1 = buildSceneFilterStages({ ...baseCtx, index: 1, start: 4 });
+        const scene1 = buildSceneFilterStages({ ...baseCtx, index: 1, start: 4, overlayLabel: "ov_u0_1" });
         expect(scene1.filters.some((f) => f.includes("fade=t=in:st=0:d=0.22:alpha=1"))).toBe(false);
-        expect(scene1.filters.some((f) => f.includes("overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,scale=out_color_matrix=bt709:out_range=tv"))).toBe(true);
+        expect(scene1.filters.some((f) => f.includes("[ov_u0_1]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,scale=out_color_matrix=bt709:out_range=tv"))).toBe(true);
 
         const globalMotion = buildGlobalMotionFilters("v_cat", {
             emblem: { inputIdx: 5, meta: { x: 107, y: 178, cellW: 64, cellH: 64, cols: 72, frameCount: 72, fps: 30, cueDuration: 2.35, cues: [0, 12] } },

@@ -18,19 +18,19 @@ interface EditorialStepConfig {
 const SOCIAL_LOGO_STYLE: CSSProperties = { objectFit: 'contain' };
 
 /** Canonical social token -> Brand Asset SVG lookup shared by EditorialTools and HighlightedText. */
-export const SOCIAL_LOGO_PATHS: Readonly<Record<string, string>> = {
+export const SOCIAL_LOGO_PATHS = {
     '[tt]': '/assets/social/icons-trimmed/tt.svg',
     '[yt]': '/assets/social/icons-trimmed/yt.svg',
     '[ig]': '/assets/social/icons-trimmed/ig.svg',
     '[x]': '/assets/social/icons-trimmed/x.svg',
     '[fb]': '/assets/social/icons-trimmed/fb.svg',
-};
+} as const satisfies Readonly<Record<string, string>>;
 
 const makeSocialIcon = (token: keyof typeof SOCIAL_LOGO_PATHS, label: string, color: string): SocialIconConfig => ({
     label,
     icon: `${token} `,
     color,
-    logo: <Image src={SOCIAL_LOGO_PATHS[token]!} alt="" aria-hidden="true" width={14} height={14} unoptimized style={SOCIAL_LOGO_STYLE} />,
+    logo: <Image src={SOCIAL_LOGO_PATHS[token]} alt="" aria-hidden="true" width={14} height={14} unoptimized style={SOCIAL_LOGO_STYLE} />,
 });
 
 /** Social network quick-insert options backed by official Brand Asset SVGs in public/assets/social/icons-trimmed/. */

@@ -27,7 +27,7 @@ export const makeSceneFilterCtx = (
     srcHeight: 1080,
     srcHasAudio: true,
     mediaIdx: 0,
-    overlayIdx: 1,
+    overlayLabel: "ov_u0_0",
     customLoopVideoSource: null,
     customLoopAudioSource: null,
     loopTrim: "",

@@ -5,8 +5,8 @@ import {
     findNearestKeyframe,
     inspectVideoBlob,
     parseMoovBuffer,
-} from "../../app/admin/utils/clientMediaInspector";
-import { extractAudioM4aBlob } from "../../app/admin/utils/m4aAudioRemuxer";
+} from "@/app/admin/utils/clientMediaInspector";
+import { extractAudioM4aBlob } from "@/app/admin/utils/m4aAudioRemuxer";
 import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeStss, makeStts, makeVideoTrak } from "@/test/fixtures";
 
 const makeElst = (mediaTime: number, duration: number): Uint8Array => {

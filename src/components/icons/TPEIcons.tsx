@@ -12,8 +12,8 @@ const FillSvg = ({ width = 14, height = 14, fill = "currentColor", children }: P
     <svg aria-hidden="true" focusable="false" width={width} height={height} viewBox="0 0 24 24" fill={fill}>{children}</svg>
 );
 
-const StrokeSvg = ({ width = 14, height = 14, fill = "none", stroke = "currentColor", strokeWidth = 2, children }: IconProps & { strokeWidth?: number; children: ReactNode }) => (
-    <svg aria-hidden="true" focusable="false" width={width} height={height} viewBox="0 0 24 24" fill={fill} stroke={stroke} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round">{children}</svg>
+const StrokeSvg = ({ width = 14, height = 14, fill = "none", stroke = "currentColor", strokeWidth = 2, strokeLinecap = "round", strokeLinejoin = "round", children }: IconProps & { strokeWidth?: number; strokeLinecap?: "round" | "butt" | "square"; strokeLinejoin?: "round" | "miter" | "bevel"; children: ReactNode }) => (
+    <svg aria-hidden="true" focusable="false" width={width} height={height} viewBox="0 0 24 24" fill={fill} stroke={stroke} strokeWidth={strokeWidth} strokeLinecap={strokeLinecap} strokeLinejoin={strokeLinejoin}>{children}</svg>
 );
 
 export const TikTokIcon = ({ width, height, fill }: IconProps) => (
@@ -81,4 +81,56 @@ export const SearchIcon = ({ width = 11, height = 11, stroke, className }: IconP
         <circle cx="7" cy="7" r="4.8" />
         <line x1="10.7" y1="10.7" x2="14.5" y2="14.5" />
     </svg>
+);
+
+export const UndoIcon = ({ width = 12, height = 12, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={3}>
+        <path d="M3 7v6h6" /><path d="M21 17a9 9 0 00-9-9 9 9 0 00-6 2.3L3 13" />
+    </StrokeSvg>
+);
+
+export const RedoIcon = ({ width = 12, height = 12, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={3}>
+        <path d="M21 7v6h-6" /><path d="M3 17a9 9 0 019-9 9 9 0 016 2.3l3 2.7" />
+    </StrokeSvg>
+);
+
+export const FitWidthIcon = ({ width = 18, height = 18, stroke = "#000" }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.5} strokeLinecap="butt" strokeLinejoin="miter">
+        <path d="M12 2v20M2 12h20" /><path d="M12 2l-3 3m6 0l-3-3M2 12l3-3m0 6l-3-3M12 22l-3-3m6 0l-3 3M22 12l-3-3m0 6l3-3" />
+    </StrokeSvg>
+);
+
+export const CoverGridIcon = ({ width = 16, height = 16, stroke = "#000" }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={3.5} strokeLinecap="butt" strokeLinejoin="miter">
+        <path d="M8 18L12 22L16 18" /><path d="M8 6L12 2L16 6" /><path d="M12 2V22" />
+    </StrokeSvg>
+);
+
+export const FitHeightIcon = ({ width = 16, height = 16, stroke = "#000" }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={3.5} strokeLinecap="butt" strokeLinejoin="miter">
+        <path d="M18 8L22 12L18 16" /><path d="M6 8L2 12L6 16" /><path d="M2 12H22" />
+    </StrokeSvg>
+);
+
+export const ChecklistIcon = ({ width = 11, height = 11, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.2}>
+        <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
+    </StrokeSvg>
+);
+
+export const MobileScenesIcon = ({ width = 12, height = 12, stroke, className }: IconProps & { className?: string }) => (
+    <svg aria-hidden="true" focusable="false" width={width} height={height} viewBox="0 0 24 24" fill="none" stroke={stroke ?? "currentColor"} strokeWidth="2" strokeLinecap="round" className={className}>
+        <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+);
+
+export const PlayAllIcon = ({ width = 11, height = 11, fill }: IconProps) => (
+    <FillSvg width={width} height={height} fill={fill}><path d="M5 4l10 8-10 8V4zm12 1h2v14h-2V5z" /></FillSvg>
+);
+
+export const LoopAngleIcon = ({ width = 11, height = 11, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.4}>
+        <path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" />
+    </StrokeSvg>
 );

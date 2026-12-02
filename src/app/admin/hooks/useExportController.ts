@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { clearExportStatusTimer, isAbortError, setExportStatus, type ExportProgressState, type ExportStatusCallback } from "../utils/exportStatus";
+import { isAbortError, setExportStatus, type ExportProgressState, type ExportStatusCallback } from "../utils/exportStatus";
 
 interface RunExportOptions {
     replaceActive?: boolean;
@@ -12,26 +12,45 @@ export const useExportController = () => {
     const [exportStatus, setExportStatusState] = useState<ExportProgressState | null>(null);
     const [isExporting, setIsExporting] = useState(false);
     const exportAbortRef = useRef<AbortController | null>(null);
+    const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const clearAutoTimer = () => {
+        if (clearTimerRef.current !== null) {
+            clearTimeout(clearTimerRef.current);
+            clearTimerRef.current = null;
+        }
+    };
+
+    const applyStatus: ExportStatusCallback = (next, autoClearMs) => {
+        clearAutoTimer();
+        setExportStatusState(next);
+        if (autoClearMs && next !== null) {
+            clearTimerRef.current = setTimeout(() => {
+                clearTimerRef.current = null;
+                setExportStatusState(null);
+            }, autoClearMs);
+        }
+    };
 
     useEffect(() => () => {
         exportAbortRef.current?.abort();
         exportAbortRef.current = null;
-        clearExportStatusTimer();
+        clearAutoTimer();
     }, []);
 
     const closeExport = () => {
-        setExportStatus(setExportStatusState, null);
+        setExportStatus(applyStatus, null);
     };
 
     const cancelExport = () => {
         exportAbortRef.current?.abort();
         exportAbortRef.current = null;
         setIsExporting(false);
-        setExportStatus(setExportStatusState, null);
+        setExportStatus(applyStatus, null);
     };
 
     const showStatus = (msg: string | ExportProgressState | null, autoClearMs?: number) => {
-        setExportStatus(setExportStatusState, msg, autoClearMs);
+        setExportStatus(applyStatus, msg, autoClearMs);
     };
 
     const runExport = async (
@@ -45,8 +64,8 @@ export const useExportController = () => {
         const controller = new AbortController();
         exportAbortRef.current = controller;
         setIsExporting(true);
-        const onStatus: ExportStatusCallback = (msg) => {
-            if (!controller.signal.aborted) setExportStatusState(msg);
+        const onStatus: ExportStatusCallback = (msg, autoClearMs) => {
+            if (!controller.signal.aborted) applyStatus(msg, autoClearMs);
         };
         try {
             await task(onStatus, controller.signal);

@@ -116,6 +116,63 @@ const MotionCuePills: React.FC<{
     </div>
 );
 
+interface MotionCueActionBarProps {
+    label?: string;
+    glyph: string;
+    cueNoun: string;
+    parkedCue?: StarSpinCue;
+    isPlaying: boolean;
+    activeDisplayTime: number;
+    addButtonRef: React.RefObject<HTMLButtonElement | null>;
+    addTitle: string;
+    hasQuick0: boolean;
+    quick0Time: number;
+    quick0Label: string;
+    quick0Title: string;
+    storyStart: number;
+    hasStoryCue: boolean;
+    storyTitle: string;
+    defaultDirection?: "ltr" | "rtl";
+    previewLabel: string;
+    previewTitle: string;
+    leading?: React.ReactNode;
+    trailing?: React.ReactNode;
+    onAddCue: () => void;
+    onQuickAdd: (t: number) => void;
+    onRemoveCue: (id: string) => void;
+    onToggleDirection?: (id: string) => void;
+    onPreview: () => void;
+}
+
+const MotionCueActionBar: React.FC<MotionCueActionBarProps> = ({
+    label, glyph, cueNoun, parkedCue, activeDisplayTime, addButtonRef, addTitle,
+    hasQuick0, quick0Time, quick0Label, quick0Title, storyStart, hasStoryCue, storyTitle,
+    defaultDirection = "ltr", previewLabel, previewTitle, leading, trailing,
+    onAddCue, onQuickAdd, onRemoveCue, onToggleDirection, onPreview,
+}) => (
+    <div className="tpe-flex-row tpe-motion-cue-bar">
+        {label && <span className="tpe-motion-cues-label">{label}</span>}
+        {leading}
+        {parkedCue ? (
+            <div className="tpe-flex-row tpe-tabular-nums tpe-motion-parked-pill">
+                <span>{glyph} AT {formatTimecode(parkedCue.time)}</span>
+                {onToggleDirection && (
+                    <button type="button" onClick={() => onToggleDirection(parkedCue.id)} className="tpe-motion-cue-dir" title="Flip this cue's sheen direction">
+                        {(parkedCue.direction ?? defaultDirection) === "rtl" ? "R→L" : "L→R"}
+                    </button>
+                )}
+                <button type="button" aria-label={`Remove ${cueNoun} cue at ${formatTimecode(parkedCue.time)}`} onClick={() => onRemoveCue(parkedCue.id)} className="tpe-motion-parked-remove" title={`Remove ${cueNoun} cue at playhead`}>✕</button>
+            </div>
+        ) : (
+            <button ref={addButtonRef} type="button" onClick={onAddCue} className="tpe-mode-btn tpe-tabular-nums tpe-motion-add-cue" title={addTitle}>{`+ ${glyph} AT ${formatTimecode(activeDisplayTime)}`}</button>
+        )}
+        {!hasQuick0 && <button type="button" onClick={() => onQuickAdd(quick0Time)} className="tpe-mode-btn tpe-motion-quick-cue" title={quick0Title}>{quick0Label}</button>}
+        {storyStart > 0.2 && !hasStoryCue && <button type="button" onClick={() => onQuickAdd(storyStart)} className="tpe-mode-btn tpe-tabular-nums tpe-motion-quick-cue" title={storyTitle}>+ STORY</button>}
+        {trailing}
+        <button type="button" onClick={onPreview} className="tpe-mode-btn tpe-motion-preview-btn" title={previewTitle}>{previewLabel}</button>
+    </div>
+);
+
 /**
  * On-demand Motion & Flag-Star Control Deck allowing exact placement of P. dot -> 5-point star cues,
  * live preview testing, spin style/speed/hold/size tuning, and independent motion channel switches.
@@ -324,33 +381,43 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                         <>
                             <div className="tpe-flex-col tpe-motion-channel-stack">
                                 <ChannelHeader title="INTRO WIPE" subtitle="0.62s PAKISTAN / EDIT type-reveal on entry" active={wordmarkOn} onToggle={() => toggleChannel('wordmark')} />
-                                <div className="tpe-flex-row tpe-motion-cue-bar">
-                                    <span className="tpe-motion-cues-label">GOLD SHEEN:</span>
-                                    {parkedSheenCue ? (
-                                        <div className="tpe-flex-row tpe-tabular-nums tpe-motion-parked-pill">
-                                            <span>✦ AT {formatTimecode(parkedSheenCue.time)}</span>
-                                            <button type="button" onClick={() => toggleSheenCueDirection(parkedSheenCue.id)} className="tpe-motion-cue-dir" title="Flip this cue's sheen direction">
-                                                {(parkedSheenCue.direction ?? draft.sheenDirection ?? "ltr") === "rtl" ? "R→L" : "L→R"}
-                                            </button>
-                                            <button type="button" aria-label={`Remove gold sheen cue at ${formatTimecode(parkedSheenCue.time)}`} onClick={() => removeSheenCue(parkedSheenCue.id)} className="tpe-motion-parked-remove" title="Remove gold sheen cue at playhead">✕</button>
-                                        </div>
-                                    ) : (
-                                        <button ref={addSheenBtnRef} type="button" onClick={() => addCue('sheen', liveTime())} className="tpe-mode-btn tpe-tabular-nums tpe-motion-add-cue" title="Trigger a gold specular sheen sweep across PAKISTAN EDIT at the current playhead timestamp">{`+ ✦ AT ${formatTimecode(activeDisplayTime)}`}</button>
-                                    )}
-                                    {!hasHookSheen && <button type="button" onClick={() => addCue('sheen', 0.7)} className="tpe-mode-btn tpe-motion-quick-cue" title="Add gold sheen cue right after intro (00:00.7)">+ 0.7s</button>}
-                                    {storyStart > 0.2 && !hasStorySheen && <button type="button" onClick={() => addCue('sheen', storyStart)} className="tpe-mode-btn tpe-tabular-nums tpe-motion-quick-cue" title={`Add gold sheen cue at Story start (${formatTimecode(storyStart)})`}>+ STORY</button>}
-                                    <button
-                                        type="button"
-                                        aria-pressed={draft.sheenDirection === 'rtl'}
-                                        onClick={() => onUpdateDraft({ ...draft, sheenDirection: draft.sheenDirection === 'rtl' ? 'ltr' : 'rtl' })}
-                                        className="tpe-mode-btn tpe-motion-quick-cue"
-                                        data-active={draft.sheenDirection === 'rtl'}
-                                        title="Default direction for new sheen cues & Test Sheen (Left → Right vs 180° Right → Left)"
-                                    >
-                                        {draft.sheenDirection === 'rtl' ? 'R → L' : 'L → R'}
-                                    </button>
-                                    <button type="button" onClick={onPreviewSheen} className="tpe-mode-btn tpe-motion-preview-btn" title="Preview gold specular sheen sweep live on the monitor">▶ TEST SHEEN</button>
-                                </div>
+                                <MotionCueActionBar
+                                    label="GOLD SHEEN:"
+                                    glyph="✦"
+                                    cueNoun="gold sheen"
+                                    parkedCue={parkedSheenCue}
+                                    isPlaying={isPlaying}
+                                    activeDisplayTime={activeDisplayTime}
+                                    addButtonRef={addSheenBtnRef}
+                                    addTitle="Trigger a gold specular sheen sweep across PAKISTAN EDIT at the current playhead timestamp"
+                                    hasQuick0={hasHookSheen}
+                                    quick0Time={0.7}
+                                    quick0Label="+ 0.7s"
+                                    quick0Title="Add gold sheen cue right after intro (00:00.7)"
+                                    storyStart={storyStart}
+                                    hasStoryCue={hasStorySheen}
+                                    storyTitle={`Add gold sheen cue at Story start (${formatTimecode(storyStart)})`}
+                                    defaultDirection={draft.sheenDirection ?? "ltr"}
+                                    previewLabel="▶ TEST SHEEN"
+                                    previewTitle="Preview gold specular sheen sweep live on the monitor"
+                                    onAddCue={() => addCue('sheen', liveTime())}
+                                    onQuickAdd={(t) => addCue('sheen', t)}
+                                    onRemoveCue={removeSheenCue}
+                                    onToggleDirection={toggleSheenCueDirection}
+                                    onPreview={onPreviewSheen}
+                                    trailing={
+                                        <button
+                                            type="button"
+                                            aria-pressed={draft.sheenDirection === 'rtl'}
+                                            onClick={() => onUpdateDraft({ ...draft, sheenDirection: draft.sheenDirection === 'rtl' ? 'ltr' : 'rtl' })}
+                                            className="tpe-mode-btn tpe-motion-quick-cue"
+                                            data-active={draft.sheenDirection === 'rtl'}
+                                            title="Default direction for new sheen cues & Test Sheen (Left → Right vs 180° Right → Left)"
+                                        >
+                                            {draft.sheenDirection === 'rtl' ? 'R → L' : 'L → R'}
+                                        </button>
+                                    }
+                                />
                             </div>
 
                             {sortedSheenCues.length > 0 && (
@@ -364,25 +431,34 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                             <div className="tpe-flex-col tpe-motion-channel-stack">
                                 <ChannelHeader title="P. LOGO MOTION" subtitle="Dot → 5-point star / crescent cues" active={logoOn} onToggle={() => toggleChannel('logo')} />
                                 {logoOn && (
-                                    <div className="tpe-flex-row tpe-motion-cue-bar">
-                                        {sortedCues.length > 1 && (
+                                    <MotionCueActionBar
+                                        glyph="★"
+                                        cueNoun="star spin"
+                                        parkedCue={parkedCue}
+                                        isPlaying={isPlaying}
+                                        activeDisplayTime={activeDisplayTime}
+                                        addButtonRef={addCueBtnRef}
+                                        addTitle="Trigger P. dot → 5-point star → dot animation at the current playhead timestamp"
+                                        hasQuick0={hasHookCue}
+                                        quick0Time={0}
+                                        quick0Label="+ 0s"
+                                        quick0Title="Add star spin cue at 01. Hook start (00:00.0)"
+                                        storyStart={storyStart}
+                                        hasStoryCue={hasStoryCue}
+                                        storyTitle={`Add star spin cue right at 03. The Story start (${formatTimecode(storyStart)})`}
+                                        previewLabel="▶ TEST SPIN"
+                                        previewTitle="Preview the P. dot → 5-point star → dot animation live right now on the monitor"
+                                        onAddCue={() => addCue('star', liveTime())}
+                                        onQuickAdd={(t) => addCue('star', t)}
+                                        onRemoveCue={removeCue}
+                                        onPreview={onPreviewStar}
+                                        leading={sortedCues.length > 1 ? (
                                             <div className="tpe-mode-cluster" role="group" aria-label="Navigate star cues">
                                                 <button type="button" aria-label="Jump to previous star cue" onClick={() => onJumpCue('prev')} className="tpe-cycle-arrow" title="Previous star cue"><ChevronLeftIcon /></button>
                                                 <button type="button" aria-label="Jump to next star cue" onClick={() => onJumpCue('next')} className="tpe-cycle-arrow" title="Next star cue"><ChevronRightIcon /></button>
                                             </div>
-                                        )}
-                                        {parkedCue ? (
-                                            <div className="tpe-flex-row tpe-tabular-nums tpe-motion-parked-pill">
-                                                <span>★ AT {formatTimecode(parkedCue.time)}</span>
-                                                <button type="button" aria-label={`Remove star spin cue at ${formatTimecode(parkedCue.time)}`} onClick={() => removeCue(parkedCue.id)} className="tpe-motion-parked-remove" title="Remove star spin cue at playhead">✕</button>
-                                            </div>
-                                        ) : (
-                                            <button ref={addCueBtnRef} type="button" onClick={() => addCue('star', liveTime())} className="tpe-mode-btn tpe-tabular-nums tpe-motion-add-cue" title="Trigger P. dot → 5-point star → dot animation at the current playhead timestamp">{`+ ★ AT ${formatTimecode(activeDisplayTime)}`}</button>
-                                        )}
-                                        {!hasHookCue && <button type="button" onClick={() => addCue('star', 0)} className="tpe-mode-btn tpe-motion-quick-cue" title="Add star spin cue at 01. Hook start (00:00.0)">+ 0s</button>}
-                                        {storyStart > 0.2 && !hasStoryCue && <button type="button" onClick={() => addCue('star', storyStart)} className="tpe-mode-btn tpe-tabular-nums tpe-motion-quick-cue" title={`Add star spin cue right at 03. The Story start (${formatTimecode(storyStart)})`}>+ STORY</button>}
-                                        <button type="button" onClick={onPreviewStar} className="tpe-mode-btn tpe-motion-preview-btn" title="Preview the P. dot → 5-point star → dot animation live right now on the monitor">▶ TEST SPIN</button>
-                                    </div>
+                                        ) : undefined}
+                                    />
                                 )}
                             </div>
 

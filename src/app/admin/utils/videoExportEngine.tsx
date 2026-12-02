@@ -167,36 +167,37 @@ export const runVideoMP4Export = async (
     const scenes = draft.scenes?.length ? draft.scenes : [];
     const headingPreset = getVideoHeadingPreset(draft, draft.aspectRatio);
     const motionFlags = resolveExportMotionFlags(draft);
-    const targetFps = Math.round(draft.sourceMediaInfo?.nominalFps || draft.sourceFps || 30);
+    const rawFps = draft.sourceMediaInfo?.nominalFps ?? draft.sourceFps;
+    const targetFps = Math.round(typeof rawFps === "number" && Number.isFinite(rawFps) && rawFps > 0 ? rawFps : 30);
 
     assertNotAborted(signal);
-        setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
-        if (!draft.videoUrl?.includes("/api/video/ingest")) {
-            throw new Error(
-                draft.videoUrl?.startsWith("blob:")
-                    ? "Final MP4 compositing requires the local FFmpeg studio server — use PNG Overlays (.ZIP) or run locally for MP4 export."
-                    : "Please upload a video clip first so FFmpeg can composite the stream."
-            );
-        }
-        if (scenes.length === 0 && !draft.enableOutro) throw new Error("Add at least one scene before exporting.");
+    setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
+    if (!draft.videoUrl?.includes("/api/video/ingest")) {
+        throw new Error(
+            draft.videoUrl?.startsWith("blob:")
+                ? "Final MP4 compositing requires the local FFmpeg studio server — use PNG Overlays (.ZIP) or run locally for MP4 export."
+                : "Please upload a video clip first so FFmpeg can composite the stream."
+        );
+    }
+    if (scenes.length === 0 && !draft.enableOutro) throw new Error("Add at least one scene before exporting.");
 
-        const sceneBounds = getSceneBoundaries(scenes);
-        const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
-        const formData = new FormData();
-        const exportDraft = { ...draft, sourceFrameIndex: undefined, sourceKeyframeTimes: undefined };
-        formData.append("draft", JSON.stringify(exportDraft));
+    const sceneBounds = getSceneBoundaries(scenes);
+    const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
+    const formData = new FormData();
+    const exportDraft = { ...draft, sourceFrameIndex: undefined, sourceKeyframeTimes: undefined };
+    formData.append("draft", JSON.stringify(exportDraft));
 
-        const mainMask: VideoExportMotionMask | undefined =
-            motionFlags.animateEmblem || motionFlags.animateWordmark || motionFlags.animateSlashes
-                ? { hideDot: motionFlags.animateEmblem, hideWordmark: motionFlags.animateWordmark, hideSlashes: motionFlags.animateSlashes }
-                : undefined;
-        const outroMask: VideoExportMotionMask | undefined =
-            motionFlags.animateOutroEmblem || motionFlags.animateOutroWordmark
-                ? { hideDot: motionFlags.animateOutroEmblem, hideWordmark: motionFlags.animateOutroWordmark }
-                : undefined;
+    const mainMask: VideoExportMotionMask | undefined =
+        motionFlags.animateEmblem || motionFlags.animateWordmark || motionFlags.animateSlashes
+            ? { hideDot: motionFlags.animateEmblem, hideWordmark: motionFlags.animateWordmark, hideSlashes: motionFlags.animateSlashes }
+            : undefined;
+    const outroMask: VideoExportMotionMask | undefined =
+        motionFlags.animateOutroEmblem || motionFlags.animateOutroWordmark
+            ? { hideDot: motionFlags.animateOutroEmblem, hideWordmark: motionFlags.animateOutroWordmark }
+            : undefined;
 
-        let mainAnchors: MeasuredMotionAnchors | null = null;
-        let outroAnchors: MeasuredMotionAnchors | null = null;
+    let mainAnchors: MeasuredMotionAnchors | null = null;
+    let outroAnchors: MeasuredMotionAnchors | null = null;
 
         const session = await createDomCaptureSession({ fallbackToBody: true, transparent: true, signal });
         const captureOverlay = async (

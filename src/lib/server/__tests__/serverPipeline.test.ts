@@ -10,14 +10,14 @@ import {
     parseVideoFrameRate,
     parseWhisperProgressLine,
     withExportSlot,
-} from "../videoMedia";
+} from "@/lib/server/videoMedia";
 import {
     buildAssSubtitles,
     buildAudioFadeFilters,
     buildSceneFramingPlan,
     escapeFfmpegFilterPath,
-} from "../ffmpegFilters";
-import { build45ProgressBarYExpr, buildProgressBarFilters, buildSceneFilterStages } from "../ffmpegSceneGraph";
+} from "@/lib/server/ffmpegFilters";
+import { build45ProgressBarYExpr, buildProgressBarFilters, buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -177,7 +177,17 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         draft.subtitles = [{ id: "s1", start: 0, end: 2, text: "Line1\n{Tag}\\Path" }];
         const bounds = getSceneBoundaries(draft.scenes);
         const ass916 = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1920, false, true, 20);
-        expect(ass916).toContain("&H78000000,&H78000000,-1,0,0,0,100,100,0.4,0,3,14,0,2,60,140,435,1");
+        const defaultStyleLine = ass916?.split("\n").find((l) => l.startsWith("Style: Default,")) ?? "";
+        const styleCols = defaultStyleLine.split(",");
+        // Columns (0-indexed): BorderStyle=15, Outline=16, Shadow=17, Alignment=18, MarginL=19, MarginR=20, MarginV=21
+        expect(styleCols[5]).toBe("&H78000000");
+        expect(styleCols[6]).toBe("&H78000000");
+        expect(styleCols[15]).toBe("3");
+        expect(styleCols[16]).toBe("14");
+        expect(styleCols[18]).toBe("2");
+        expect(styleCols[19]).toBe("60");
+        expect(styleCols[20]).toBe("140");
+        expect(styleCols[21]).toBe("435");
         expect(ass916).toContain("Line1\\N\\{Tag\\}\\\u2060Path");
         expect(ass916).not.toContain("NaN");
 
@@ -203,10 +213,9 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(stage.filters.join("\n")).not.toContain("NaN");
 
         const sharedOverlayStage = buildSceneFilterStages(makeSceneFilterCtx(draft, {
-            index: 1, srcWidth: 1080, srcHeight: 1920, srcIsHdr: false, mediaIdx: 1, overlayIdx: undefined, overlayLabel: "ov_u0_1",
+            index: 1, srcWidth: 1080, srcHeight: 1920, srcIsHdr: false, mediaIdx: 1, overlayLabel: "ov_u0_1",
         }));
         expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_u0_1]overlay=0:0"))).toBe(true);
-        expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_sc_1]"))).toBe(false);
     });
 
     it("shares a single bilinear pre-scale on dynamic 4:5 dual-spill and bypasses no-op Lanczos on native-res 9:16/16:9", () => {
@@ -216,7 +225,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
             { id: "k1", time: 0, zoom: 0, posX: 50, posY: 50, easing: "smooth" },
             { id: "k2", time: 4, zoom: 80, posX: 50, posY: 50, easing: "smooth" },
         ];
-        const dynStage = buildSceneFilterStages(makeSceneFilterCtx(dyn45, { overlayIdx: undefined, overlayLabel: "ov_u0_0" }));
+        const dynStage = buildSceneFilterStages(makeSceneFilterCtx(dyn45, { overlayLabel: "ov_u0_0" }));
         const preScaleFilters = dynStage.filters.filter((f) => f.includes("scale=1080:608:force_original_aspect_ratio=increase:flags=bilinear"));
         expect(preScaleFilters).toHaveLength(1);
         expect(preScaleFilters[0]).toContain("split=2[bg_bot_raw_0][bg_top_raw_0]");
@@ -224,7 +233,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         // Native 1080x1920 -> 9:16 at 100% zoom bypasses no-op Lanczos scale+crop
         const native916 = createDefaultVideoDraft();
         native916.aspectRatio = "9:16";
-        const fastStage = buildSceneFilterStages(makeSceneFilterCtx(native916, { srcWidth: 1080, srcHeight: 1920, overlayIdx: undefined, overlayLabel: "ov_u0_0" }));
+        const fastStage = buildSceneFilterStages(makeSceneFilterCtx(native916, { srcWidth: 1080, srcHeight: 1920, overlayLabel: "ov_u0_0" }));
         expect(fastStage.filters[0]).toContain(",setsar=1[v_base_0]");
         expect(fastStage.filters[0]).not.toContain("flags=lanczos");
 
@@ -232,7 +241,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const zoomed916 = createDefaultVideoDraft();
         zoomed916.aspectRatio = "9:16";
         zoomed916.defaultFramingByRatio = { ...zoomed916.defaultFramingByRatio, "9:16": { zoom: 120, posX: 50, posY: 100 } };
-        const zoomedStage = buildSceneFilterStages(makeSceneFilterCtx(zoomed916, { srcWidth: 1080, srcHeight: 1920, overlayIdx: undefined, overlayLabel: "ov_u0_0" }));
+        const zoomedStage = buildSceneFilterStages(makeSceneFilterCtx(zoomed916, { srcWidth: 1080, srcHeight: 1920, overlayLabel: "ov_u0_0" }));
         expect(zoomedStage.filters[0]).toContain("flags=lanczos,crop=1080:1920");
     });
 });

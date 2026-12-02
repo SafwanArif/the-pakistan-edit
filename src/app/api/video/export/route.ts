@@ -1,6 +1,6 @@
-import crypto from "crypto";
-import fs from "fs";
-import path from "path";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { VideoDraft } from "@/types/news";
 import { clamp, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, wrapMediaTime } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
@@ -359,7 +359,7 @@ export async function POST(request: Request) {
                     index: i, scenes: quantizedScenes, draft: exportDraft, start: b.start, duration: dur,
                     width: W, height: H, targetFps, is45, isImage,
                     srcWidth: srcInfo.width, srcHeight: srcInfo.height, srcHasAudio: srcInfo.hasAudio, srcIsHdr: !isImage && srcInfo.isHdr,
-                    mediaIdx, overlayLabel: sceneOverlayLabels[i], customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
+                    mediaIdx, overlayLabel: sceneOverlayLabels[i]!, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
                 });
                 filters.push(...stage.filters);
                 concatInputs.push(`${stage.vMap}${stage.aMap}`);

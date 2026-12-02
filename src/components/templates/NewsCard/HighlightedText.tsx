@@ -57,7 +57,7 @@ export const tokenize = (text: string): Token[] => {
         }
         if (!matched) {
             if (FLAGS[m]) tokens.push({ type: 'flag', value: m });
-            else if (SOCIAL_LOGO_PATHS[m]) tokens.push({ type: 'social', value: m });
+            else if (Object.hasOwn(SOCIAL_LOGO_PATHS, m)) tokens.push({ type: 'social', value: m });
             else pushText(tokens, m);
         }
         lastIndex = idx + m.length;
@@ -113,7 +113,12 @@ const renderTokens = (text: string, depth = 0): React.ReactNode => {
     return tokens.map((token, i) => {
         const key = `${depth}-${token.type}-${i}`;
         if (token.type === 'flag') return renderInlineBadge(key, FLAGS[token.value], FLAG_IMG_STYLE);
-        if (token.type === 'social') return renderInlineBadge(key, SOCIAL_LOGO_PATHS[token.value], SOCIAL_IMG_STYLE);
+        if (token.type === 'social') {
+            const socialSrc = Object.hasOwn(SOCIAL_LOGO_PATHS, token.value)
+                ? SOCIAL_LOGO_PATHS[token.value as keyof typeof SOCIAL_LOGO_PATHS]
+                : undefined;
+            return renderInlineBadge(key, socialSrc, SOCIAL_IMG_STYLE);
+        }
         if (token.type === 'text') return <span key={key} style={TEXT_SPAN_STYLE}>{renderTextContent(token.value)}</span>;
         return <span key={key} style={TOKEN_STYLES[token.type]}>{renderTokens(token.value, depth + 1)}</span>;
     });

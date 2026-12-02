@@ -20,7 +20,7 @@ import { FadePresetControl, SceneChecklistPopover } from "./SceneChecklistPopove
 import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { useNativePopover } from "./EditorialTools";
-import { CloseIcon } from "@/components/icons/TPEIcons";
+import { ChecklistIcon, CloseIcon } from "@/components/icons/TPEIcons";
 
 const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = ({ value, sceneId, onCommit }) => {
     const buffered = useBufferedInput({
@@ -233,9 +233,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                                 style={checklistPop.triggerStyle}
                                 title={checklistTitle}
                             >
-                                <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
-                                </svg>
+                                <ChecklistIcon />
                             </button>
                             <div
                                 id={checklistPop.popoverId}

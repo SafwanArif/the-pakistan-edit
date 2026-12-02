@@ -9,7 +9,7 @@ import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSync
 import { VideoCard } from "@/components/templates/VideoCard/index";
 import { getInitialMediaAspect, hasHorizontalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { PlayIcon, PauseIcon } from "@/components/icons/TPEIcons";
+import { PlayIcon, PauseIcon, MobileScenesIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useFitScale } from "../hooks/useContainerScale";
@@ -506,9 +506,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         className="tpe-mode-btn tpe-mobile-scenes-trigger"
                         title={isMobileScenesOpen ? "Close scene drawer" : "Browse scenes"}
                     >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" className="tpe-monitor-mobile-icon">
-                            <path d="M4 6h16M4 12h16M4 18h16" />
-                        </svg>
+                        <MobileScenesIcon className="tpe-monitor-mobile-icon" />
                         SCENES
                     </button>
                 </div>

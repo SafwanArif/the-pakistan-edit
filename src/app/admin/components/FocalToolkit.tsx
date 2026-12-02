@@ -5,6 +5,7 @@ import { type Draft, clamp } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { FocalSlider } from "./FocalSlider";
 import { hidePopover, useNativePopover } from "./EditorialTools";
+import { UndoIcon, RedoIcon, FitWidthIcon, CoverGridIcon, FitHeightIcon } from "@/components/icons/TPEIcons";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
 const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
@@ -103,7 +104,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                     className="tpe-hud-toggle tpe-focal-hud-icon-btn"
                     aria-label="Undo"
                 >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7v6h6" /><path d="M21 17a9 9 0 00-9-9 9 9 0 00-6 2.3L3 13" /></svg>
+                    <UndoIcon />
                 </button>
 
                 {currentStep >= 3 && (
@@ -146,7 +147,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                     disabled={!canRedo}
                     className="tpe-hud-toggle tpe-focal-hud-icon-btn"
                 >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 7v6h-6" /><path d="M3 17a9 9 0 019-9 9 9 0 016 2.3l3 2.7" /></svg>
+                    <RedoIcon />
                 </button>
             </div>
 
@@ -176,13 +177,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                                 aria-label={`Snap mode: ${SNAP_MODE_LABELS[currentSnapMode]} — click to cycle and reset focal controls`}
                                 title={`Snap mode: ${SNAP_MODE_LABELS[currentSnapMode]} (click to cycle & reset)`}
                             >
-                                {currentSnapMode === 'width' ? (
-                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="2.5" aria-hidden="true"><path d="M12 2v20M2 12h20" /><path d="M12 2l-3 3m6 0l-3-3M2 12l3-3m0 6l-3-3M12 22l-3-3m6 0l-3 3M22 12l-3-3m0 6l3-3" /></svg>
-                                ) : currentSnapMode === 'grid' ? (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="3.5" aria-hidden="true"><path d="M8 18L12 22L16 18" /><path d="M8 6L12 2L16 6" /><path d="M12 2V22" /></svg>
-                                ) : (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="3.5" aria-hidden="true"><path d="M18 8L22 12L18 16" /><path d="M6 8L2 12L6 16" /><path d="M2 12H22" /></svg>
-                                )}
+                                {currentSnapMode === 'width' ? <FitWidthIcon /> : currentSnapMode === 'grid' ? <CoverGridIcon /> : <FitHeightIcon />}
                             </button>
                             <span className="focal-slider-label">{SNAP_MODE_LABELS[currentSnapMode]}</span>
                         </div>

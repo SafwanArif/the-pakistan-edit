@@ -19,8 +19,7 @@ interface SceneFilterContext {
     srcHasAudio: boolean;
     srcIsHdr?: boolean;
     mediaIdx: number;
-    overlayIdx?: number;
-    overlayLabel?: string;
+    overlayLabel: string;
     customLoopVideoSource: string | null;
     customLoopAudioSource: string | null;
     loopTrim: string;
@@ -41,14 +40,16 @@ const resolve45ContainGeometry = (srcW: number, srcH: number, canvasW: number, c
 };
 
 const buildScaledCropExpr = (
-    W: number, H: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, kenBurnsExpr: string
+    W: number, H: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, kbMulExpr = ""
 ): string => {
     const scalePart = zoomExpr
-        ? `scale=w='ceil(${W}*${zoomExpr}/2)*2':h='ceil(${H}*${zoomExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
-        : staticZFactor > 1.005
-            ? `scale=${snapEven(W * staticZFactor)}:${snapEven(H * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
-            : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos`;
-    return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'${kenBurnsExpr}`;
+        ? `scale=w='ceil(${W}*(${zoomExpr})${kbMulExpr}/2)*2':h='ceil(${H}*(${zoomExpr})${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
+        : kbMulExpr
+            ? `scale=w='ceil(${W}*${staticZFactor > 1.005 ? staticZFactor.toFixed(4) : "1"}${kbMulExpr}/2)*2':h='ceil(${H}*${staticZFactor > 1.005 ? staticZFactor.toFixed(4) : "1"}${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
+            : staticZFactor > 1.005
+                ? `scale=${snapEven(W * staticZFactor)}:${snapEven(H * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
+                : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos`;
+    return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'`;
 };
 
 const buildAmbientSpillFilter = (
@@ -264,7 +265,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const {
         index: i, scenes, draft, start, duration, width: W, height: H, targetFps,
         is45, isImage, srcWidth, srcHeight, srcHasAudio, srcIsHdr,
-        mediaIdx, overlayIdx: ovIdx, overlayLabel, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
+        mediaIdx, overlayLabel, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
     } = ctx;
 
     const dur = Math.max(0.05, Number.isFinite(duration) ? duration : 0.05);
@@ -287,9 +288,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const mediaPrep = isImage
         ? `fps=${targetFps},setpts=PTS-STARTPTS`
         : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${srcIsHdr ? HDR_TONEMAP : ""}`;
-    const kenBurns = (cropH: number) => isImage
-        ? `,scale=w='ceil(iw*(1+0.04*min(1,t/${durStr}))/2)*2':h='ceil(ih*(1+0.04*min(1,t/${durStr}))/2)*2':eval=frame:flags=lanczos,crop=${W}:${cropH}:x='(iw-${W})/2':y='(ih-${cropH})/2'`
-        : "";
+    const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {
         const scale45Info = framingPlan.scale45Info!;
@@ -300,14 +299,19 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         const blurW = snapEven(Math.max(32, W / 4));
 
         if (!boxHInfo.isConstant) {
-            const kb = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
-            const fgScale = `scale=w='ceil(${W}*(${scale45Info.expr})${kb}/2)*2':h='ceil(${hContain}*(${scale45Info.expr})${kb}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`;
+            const fgScale = `scale=w='ceil(${W}*(${scale45Info.expr})${kbMulExpr}/2)*2':h='ceil(${hContain}*(${scale45Info.expr})${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`;
             const fgOverlay = `overlay=x='-(w-${W})*(${posXExpr})':y='(${topYInfo.expr})-(h-(${boxHInfo.expr}))/2'`;
 
             if (draft.enableAmbientBlur === false) {
-                filters.push(`${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`, `${matte}[canvas_${i}]`, `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`);
-                filters.push(`${matte}[bot_bar_${i}]`, `[fg_placed_${i}][bot_bar_${i}]overlay=0:'(${topYInfo.expr})+(${boxHInfo.expr})'[${needsTopSpill ? `bot_masked_${i}` : vLabel}]`);
-                if (needsTopSpill) filters.push(`${matte}[top_bar_${i}]`, `[bot_masked_${i}][top_bar_${i}]overlay=0:'(${topYInfo.expr})-${H}'[${vLabel}]`);
+                const matteSplitCount = needsTopSpill ? 3 : 2;
+                const matteOuts = needsTopSpill ? `[canvas_${i}][bot_bar_${i}][top_bar_${i}]` : `[canvas_${i}][bot_bar_${i}]`;
+                filters.push(
+                    `${matte},split=${matteSplitCount}${matteOuts}`,
+                    `${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`,
+                    `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
+                    `[fg_placed_${i}][bot_bar_${i}]overlay=0:'(${topYInfo.expr})+(${boxHInfo.expr})'[${needsTopSpill ? `bot_masked_${i}` : vLabel}]`,
+                );
+                if (needsTopSpill) filters.push(`[bot_masked_${i}][top_bar_${i}]overlay=0:'(${topYInfo.expr})-${H}'[${vLabel}]`);
             } else {
                 const spillSrcH = Math.min(hContain, snapEven(hContain * 0.45));
                 const bottomSpillH = snapEven(Math.max(2, H - Math.floor(topYInfo.minY) - Math.floor(boxHInfo.minH) + 2));
@@ -339,7 +343,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
             }
         } else {
             const boxH = Math.min(H, snapEven(boxHInfo.minH));
-            const fgBox = buildScaledCropExpr(W, boxH, zoomExpr, staticZoomFactor, posXExpr, kenBurns(boxH));
+            const fgBox = buildScaledCropExpr(W, boxH, zoomExpr, staticZoomFactor, posXExpr, kbMulExpr);
 
             if (boxH < H - 2) {
                 const fgOverlayY = topYInfo.isConstant ? String(staticTopY) : `'${topYInfo.expr}'`;
@@ -375,7 +379,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         // Fast-path: native-resolution video at 100% zoom skips no-op Lanczos scale+crop (20-35% faster + zero resample loss)
         filters.push(`${vInputPad}${mediaPrep},setsar=1[${vLabel}]`);
     } else {
-        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, zoomExpr, staticZoomFactor, posXExpr, kenBurns(H))}[${vLabel}]`);
+        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, zoomExpr, staticZoomFactor, posXExpr, kbMulExpr)}[${vLabel}]`);
     }
 
     const { inDur, outDur } = resolveSceneFade(scenes, i);
@@ -387,16 +391,9 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     if (fadeParts.length) filters.push(`[${vLabel}]${fadeParts.join(",")}[${vFaded}]`);
 
     // Lock all scene branding & editorial overlays at 100% opacity from Frame 0 (zero whole-overlay fade-in)
-    if (overlayLabel) {
-        filters.push(
-            `[${vFaded}][${overlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
-        );
-    } else {
-        filters.push(
-            `[${ovIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba[ov_sc_${i}]`,
-            `[${vFaded}][ov_sc_${i}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
-        );
-    }
+    filters.push(
+        `[${vFaded}][${overlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
+    );
 
     const aLabel = `a_sc_${i}`;
     const aInputPad = customLoopAudioSource ? `[${customLoopAudioSource}]` : `[${mediaIdx}:a]`;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tokenize } from "@/components/templates/NewsCard/HighlightedText";
+import { resolveFlagSrc, tokenize } from "@/components/templates/NewsCard/HighlightedText";
 
 describe("HighlightedText tokenize — editorial syntax, multiline, flags & social badges", () => {
     it("tokenizes bold, italic, gold, green, black-box, white-box, and legacy <gold> spans", () => {
@@ -20,16 +20,29 @@ describe("HighlightedText tokenize — editorial syntax, multiline, flags & soci
         ]);
     });
 
-    it("supports multiline highlights, flag emojis, and social badges cleanly", () => {
-        expect(tokenize("==LINE 1\nLINE 2== 🇵🇰 [tt] [x]")).toEqual([
+    it("supports multiline highlights, universal country/subdivision flags, and social badges", () => {
+        expect(tokenize("==LINE 1\nLINE 2== 🇵🇰 🇹🇷 🇯🇵 🏴󠁧󠁢󠁥󠁮󠁧󠁿 [tt] [x]")).toEqual([
             { type: "gold", value: "LINE 1\nLINE 2" },
             { type: "text", value: " " },
             { type: "flag", value: "🇵🇰" },
+            { type: "text", value: " " },
+            { type: "flag", value: "🇹🇷" },
+            { type: "text", value: " " },
+            { type: "flag", value: "🇯🇵" },
+            { type: "text", value: " " },
+            { type: "flag", value: "🏴󠁧󠁢󠁥󠁮󠁧󠁿" },
             { type: "text", value: " " },
             { type: "social", value: "[tt]" },
             { type: "text", value: " " },
             { type: "social", value: "[x]" },
         ]);
+    });
+
+    it("resolves local Apple flag PNGs first and falls back to emoji-datasource-apple CDN URLs", () => {
+        expect(resolveFlagSrc("🇵🇰")).toBe("/assets/flags/pk.png");
+        expect(resolveFlagSrc("🇹🇷")).toBe("https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64/1f1f9-1f1f7.png");
+        expect(resolveFlagSrc("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe("https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64/1f3f4-e0067-e0062-e0065-e006e-e0067-e007f.png");
+        expect(resolveFlagSrc("🔥")).toBeUndefined();
     });
 
     it("preserves empty delimiters, repeated runs, and unclosed tags as coalesced plain text (P234, P251)", () => {

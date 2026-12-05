@@ -4,12 +4,24 @@ import React from "react";
 import Image from "next/image";
 import { SOCIAL_LOGO_PATHS } from "@/config/editorial";
 
-/** Local high-resolution flag image paths keyed by Unicode flag emoji. */
-const FLAGS: Readonly<Record<string, string>> = {
+/** Local high-resolution Apple flag PNGs keyed by Unicode flag emoji (offline Priority 1). */
+const LOCAL_FLAGS: Readonly<Record<string, string>> = {
     "🇵🇰": "/assets/flags/pk.png", "🇵🇸": "/assets/flags/ps.png",
     "🇬🇧": "/assets/flags/gb.png", "🇺🇸": "/assets/flags/us.png",
     "🇮🇳": "/assets/flags/in.png", "🇮🇶": "/assets/flags/iq.png",
     "🇬🇷": "/assets/flags/gr.png", "🇺🇳": "/assets/flags/un.png",
+};
+
+const APPLE_EMOJI_CDN = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64";
+const FLAG_RE = /^(?:[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,}\u{E007F})$/u;
+
+/** Resolves a Unicode country or subdivision flag to a local PNG first, else Apple CDN PNG. */
+export const resolveFlagSrc = (flag: string): string | undefined => {
+    const local = LOCAL_FLAGS[flag];
+    if (local) return local;
+    if (!FLAG_RE.test(flag)) return undefined;
+    const unified = Array.from(flag, (ch) => (ch.codePointAt(0) ?? 0).toString(16)).join("-");
+    return `${APPLE_EMOJI_CDN}/${unified}.png`;
 };
 
 type StyledTokenType = 'bold' | 'italic' | 'gold' | 'green' | 'highlight' | 'whiteHighlight';
@@ -26,7 +38,7 @@ const DELIMITERS: readonly (readonly [open: string, close: string, type: StyledT
     ['*', '*', 'italic'],
 ];
 
-const TOKEN_RE = /(\*\*[\s\S]+?\*\*(?!\*)|(?<!=)==(?!=)[\s\S]+?(?<!=)==(?!=)|<gold>[\s\S]+?<\/gold>|(?<!~)~~(?!~)[\s\S]+?(?<!~)~~(?!~)|(?<!\^)\^\^(?!\^)[\s\S]+?(?<!\^)\^\^(?!\^)|(?<!&)&&(?!&)[\s\S]+?(?<!&)&&(?!&)|\*(?!\*)[\s\S]+?(?<!\*)\*|\[tt\]|\[yt\]|\[ig\]|\[x\]|\[fb\]|🇵🇰|🇵🇸|🇬🇧|🇺🇸|🇮🇳|🇮🇶|🇬🇷|🇺🇳)/g;
+const TOKEN_RE = /(\*\*[\s\S]+?\*\*(?!\*)|(?<!=)==(?!=)[\s\S]+?(?<!=)==(?!=)|<gold>[\s\S]+?<\/gold>|(?<!~)~~(?!~)[\s\S]+?(?<!~)~~(?!~)|(?<!\^)\^\^(?!\^)[\s\S]+?(?<!\^)\^\^(?!\^)|(?<!&)&&(?!&)[\s\S]+?(?<!&)&&(?!&)|\*(?!\*)[\s\S]+?(?<!\*)\*|\[tt\]|\[yt\]|\[ig\]|\[x\]|\[fb\]|[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,}\u{E007F})/gu;
 const MAX_NEST_DEPTH = 4;
 
 const pushText = (tokens: Token[], value: string) => {
@@ -56,7 +68,7 @@ export const tokenize = (text: string): Token[] => {
             }
         }
         if (!matched) {
-            if (FLAGS[m]) tokens.push({ type: 'flag', value: m });
+            if (FLAG_RE.test(m)) tokens.push({ type: 'flag', value: m });
             else if (Object.hasOwn(SOCIAL_LOGO_PATHS, m)) tokens.push({ type: 'social', value: m });
             else pushText(tokens, m);
         }
@@ -82,6 +94,7 @@ const TOKEN_STYLES: Record<StyledTokenType, React.CSSProperties> = {
 };
 
 const FLAG_IMG_STYLE: React.CSSProperties = { blockSize: '1.05em', inlineSize: 'auto', verticalAlign: '-0.18em', display: 'inline-block', marginInline: '4px' };
+const CDN_FLAG_IMG_STYLE: React.CSSProperties = { ...FLAG_IMG_STYLE, blockSize: '1.36em', verticalAlign: '-0.28em' };
 const SOCIAL_IMG_STYLE: React.CSSProperties = { blockSize: '1em', inlineSize: 'auto', verticalAlign: '-0.15em', display: 'inline-block', marginInlineEnd: '4px' };
 const TEXT_SPAN_STYLE: React.CSSProperties = { position: 'relative', zIndex: 2 };
 const AT_GLYPH_STYLE: React.CSSProperties = { position: 'relative', insetBlockStart: '-0.07em' };
@@ -112,7 +125,9 @@ const renderTokens = (text: string, depth = 0): React.ReactNode => {
 
     return tokens.map((token, i) => {
         const key = `${depth}-${token.type}-${i}`;
-        if (token.type === 'flag') return renderInlineBadge(key, FLAGS[token.value], FLAG_IMG_STYLE);
+        if (token.type === 'flag') {
+            return renderInlineBadge(key, resolveFlagSrc(token.value), LOCAL_FLAGS[token.value] ? FLAG_IMG_STYLE : CDN_FLAG_IMG_STYLE);
+        }
         if (token.type === 'social') {
             const socialSrc = Object.hasOwn(SOCIAL_LOGO_PATHS, token.value)
                 ? SOCIAL_LOGO_PATHS[token.value as keyof typeof SOCIAL_LOGO_PATHS]

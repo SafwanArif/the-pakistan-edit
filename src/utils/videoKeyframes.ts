@@ -1,7 +1,7 @@
 import { is45LetterboxZoom, type VideoDraft, type VideoFraming, type VideoKeyframe } from "../types/news";
 import { generateShortId } from "./idUtils";
 import { clamp, finiteOr } from "./sceneTimeline";
-import { interpolateKeyframe, snapTimeToSourceFrame } from "./videoTimeline";
+import { interpolateKeyframe, snapTimelineToNativeFrame } from "./videoTimeline";
 
 /** Shared playhead proximity tolerance (seconds) for keyframe parking and timeline diamond focus. */
 export const KEYFRAME_PARK_TOLERANCE_SEC = 0.05;
@@ -40,7 +40,7 @@ export const upsertKeyframe = (
 ): { keyframes: VideoKeyframe[]; nextEditSide?: "pre" | "post" } => {
     const kind = opts.kind ?? "snap";
     const keyframes: VideoKeyframe[] = draft.keyframes ? [...draft.keyframes] : [];
-    const roundedTime = snapTimeToSourceFrame(opts.activeDisplayTime, draft.sourceFps ?? 30, draft.sourceFrameIndex);
+    const roundedTime = snapTimelineToNativeFrame(draft, opts.activeDisplayTime);
     const zoom = finiteOr(opts.activeFraming.zoom, 100);
     const posX = finiteOr(opts.activeFraming.posX, 50);
     const nextPosY = opts.isLetterboxActive ? finiteOr(opts.activeFraming.posY, 100) : undefined;
@@ -73,7 +73,7 @@ export const updateKeyframeTime = (
     const maxT = Number.isFinite(opts.duration) && opts.duration > 0 ? opts.duration : Math.max(opts.nextRawTime, 60);
     const hasVfrPts = Boolean(draft.sourceFrameIndex && !draft.sourceFrameIndex.cfr && draft.sourceFrameIndex.pts.length > 0);
     const clamped = opts.quantizeToFrame
-        ? (hasVfrPts ? clamp(opts.nextRawTime, 0, maxT) : clamp(snapTimeToSourceFrame(opts.nextRawTime, draft.sourceFps ?? 30, draft.sourceFrameIndex), 0, maxT))
+        ? (hasVfrPts ? clamp(opts.nextRawTime, 0, maxT) : clamp(snapTimelineToNativeFrame(draft, opts.nextRawTime), 0, maxT))
         : clamp(Math.round(opts.nextRawTime * 10000) / 10000, 0, maxT);
 
     const keyframes = [...draft.keyframes];

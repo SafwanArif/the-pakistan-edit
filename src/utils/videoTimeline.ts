@@ -1,5 +1,5 @@
-import type { SourceFrameIndex, VideoDraft, VideoKeyframe } from "../types/news";
-import { clamp, findSceneSpanAtTime, finiteOr, getSceneMediaSpans, getTimelineStructure } from "./sceneTimeline";
+import type { SceneMediaSpan, SourceFrameIndex, VideoDraft, VideoKeyframe } from "../types/news";
+import { clamp, findSceneSpanAtTime, finiteOr, getActiveSceneAtTime, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
 
 /** Parses `HH:MM:SS(.frac)`, `MM:SS(.frac)`, or raw seconds into a non-negative number of seconds. */
 export const parseTimeInput = (raw: string): number | null => {
@@ -244,6 +244,109 @@ export const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number,
     const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
     const scaled = safeTime * safeFps;
     return Math.max(0, (safeDelta > 0 ? Math.floor(scaled + 1e-7) + safeDelta : Math.ceil(scaled - 1e-7) + safeDelta) / safeFps);
+};
+
+export interface NativeFrameInfo {
+    frameNumber: number;
+    mediaTime: number;
+    fps: number;
+    isVfr: boolean;
+}
+
+/** Resolves the exact native frame rate of the ingested master video (preferring container/probe FPS over fallback 30). */
+export const resolveNativeFrameFps = (
+    draft: Pick<VideoDraft, "sourceFrameIndex" | "sourceMediaInfo" | "sourceFps">
+): number => {
+    const raw = draft.sourceFrameIndex?.fps || draft.sourceMediaInfo?.exactFps || draft.sourceFps;
+    return Number.isFinite(raw) && (raw ?? 0) > 0 ? raw! : 30;
+};
+
+const stepMediaClock = (
+    curMedia: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex
+): NativeFrameInfo => {
+    if (sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0) {
+        const pts = sourceFrameIndex.pts;
+        if (deltaFrames === 0) {
+            let lo = 0, hi = pts.length - 1;
+            while (lo < hi) { const mid = (lo + hi) >> 1; if (pts[mid]! < curMedia) lo = mid + 1; else hi = mid; }
+            const bestIdx = lo > 0 && Math.abs(pts[lo - 1]! - curMedia) <= Math.abs(pts[lo]! - curMedia) ? lo - 1 : lo;
+            return { frameNumber: bestIdx, mediaTime: pts[bestIdx]!, fps, isVfr: true };
+        }
+        let lo = 0, hi = pts.length - 1, anchor = deltaFrames > 0 ? -1 : pts.length;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (deltaFrames > 0) { if (pts[mid]! <= curMedia + 1e-4) { anchor = mid; lo = mid + 1; } else hi = mid - 1; }
+            else { if (pts[mid]! >= curMedia - 1e-4) { anchor = mid; hi = mid - 1; } else lo = mid + 1; }
+        }
+        const targetIdx = clamp(anchor + deltaFrames, 0, pts.length - 1);
+        return { frameNumber: targetIdx, mediaTime: pts[targetIdx]!, fps, isVfr: true };
+    }
+
+    const frameNumber = deltaFrames === 0
+        ? Math.max(0, Math.round(curMedia * fps))
+        : Math.max(0, deltaFrames > 0 ? Math.floor(curMedia * fps + 1e-4) + deltaFrames : Math.ceil(curMedia * fps - 1e-4) + deltaFrames);
+    return { frameNumber, mediaTime: frameNumber / fps, fps, isVfr: false };
+};
+
+const stepMasterSceneFrame = (
+    draft: VideoDraft, spans: readonly SceneMediaSpan[], sp: SceneMediaSpan, safeTime: number,
+    deltaFrames: number, fps: number, clipDur: number, maxT: number, allowCrossPrev = true
+): number => {
+    if (deltaFrames < 0 && safeTime <= sp.start + 1e-5) {
+        if (allowCrossPrev && sp.idx > 0) {
+            const prev = spans[sp.idx - 1]!;
+            const prevSc = draft.scenes?.[prev.idx];
+            if (!prevSc?.mediaUrl && prevSc?.mediaType !== "image") {
+                return stepMasterSceneFrame(draft, spans, prev, Math.max(prev.start, prev.end - 1e-5), deltaFrames, fps, clipDur, maxT, false);
+            }
+            return clamp(nudgeTimeToFrame(sp.start, deltaFrames, fps), prev.start, prev.end);
+        }
+        return sp.start;
+    }
+
+    const curMedia = wrapMediaTime(draft, safeTime, clipDur);
+    const { mediaTime: nextMedia } = stepMediaClock(curMedia, deltaFrames, fps, draft.sourceFrameIndex);
+    const nextTime = safeTime + (nextMedia - curMedia);
+
+    if (deltaFrames > 0 && nextTime >= sp.end - 1e-6) return clamp(sp.end, 0, maxT);
+    if (deltaFrames < 0 && nextTime < sp.start - 1e-6) return sp.start;
+    return clamp(nextTime, 0, maxT);
+};
+
+/** Steps `timelineTime` by `deltaFrames` aligned to the active master video's true native frame PTS/FPS grid (even across Hook/Story offsets). */
+export const stepTimelineToNativeFrame = (draft: VideoDraft, timelineTime: number, deltaFrames: number): number => {
+    const maxT = Math.max(0, getTotalVideoDuration(draft));
+    const safeTime = clamp(finiteOr(timelineTime, 0), 0, maxT);
+    const delta = Number.isFinite(deltaFrames) ? Math.trunc(deltaFrames) : 0;
+    const fps = resolveNativeFrameFps(draft);
+
+    const { scene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, safeTime);
+    if (!isOutro && scene && !scene.mediaUrl && scene.mediaType !== "image") {
+        const spans = getSceneMediaSpans(draft.scenes || []);
+        const sp = spans[sceneIndex];
+        if (sp) {
+            const clipDur = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
+            return stepMasterSceneFrame(draft, spans, sp, safeTime, delta, fps, clipDur, maxT);
+        }
+    }
+    return clamp(nudgeTimeToFrame(safeTime, delta, fps), 0, maxT);
+};
+
+/** Snaps `timelineTime` to the nearest native source video frame (or uniform FPS grid on Photo/Outro). */
+export const snapTimelineToNativeFrame = (draft: VideoDraft, timelineTime: number): number =>
+    stepTimelineToNativeFrame(draft, timelineTime, 0);
+
+/** Returns native source frame index and exact FPS info at `timelineTime` when parked on master video. */
+export const getNativeFrameInfo = (draft: VideoDraft, timelineTime: number): NativeFrameInfo | null => {
+    if (!draft.videoUrl) return null;
+    const maxT = Math.max(0, getTotalVideoDuration(draft));
+    const safeTime = clamp(finiteOr(timelineTime, 0), 0, maxT);
+    const { scene, isOutro } = getActiveSceneAtTime(draft, safeTime);
+    if (isOutro || !scene || scene.mediaType === "image" || scene.mediaUrl) return null;
+    const fps = resolveNativeFrameFps(draft);
+    const clipDur = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
+    const curMedia = wrapMediaTime(draft, safeTime, clipDur);
+    return stepMediaClock(curMedia, 0, fps, draft.sourceFrameIndex);
 };
 
 /** Maps timeline timecode (seconds) to the underlying video clip timestamp across Hook, Re-Hook, Story, and custom-offset Angles. */

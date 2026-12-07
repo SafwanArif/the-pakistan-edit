@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Activity, useRef, useState } from "react";
-import { getVideoHeadingPreset, is45LetterboxZoom, type SourceFrameIndex, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
+import { getVideoHeadingPreset, is45LetterboxZoom, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -36,8 +36,6 @@ interface ToolTabItem {
 
 interface StudioFramingControlsProps {
     draft: VideoDraft;
-    sourceFps: number;
-    sourceFrameIndex?: SourceFrameIndex;
     duration: number;
     isPlaying?: boolean;
     liveClock?: LivePlaybackClock;
@@ -82,7 +80,7 @@ interface StudioFramingControlsProps {
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
 export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
-    draft, sourceFps, sourceFrameIndex, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
+    draft, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
@@ -374,8 +372,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             {/* Nested Keyframes Editor Drawer */}
             {isExpanded && (
                 <KeyframeEditorCapsule
-                    sourceFps={sourceFps}
-                    sourceFrameIndex={sourceFrameIndex}
+                    draft={draft}
                     duration={duration}
                     isParked={isParked}
                     kfCount={kfCount}

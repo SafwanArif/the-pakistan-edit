@@ -137,4 +137,37 @@ describe("videoKeyframes pure mutation engine", () => {
         expect(interpolateKeyframe(unsplitFirst, 0, fb).zoom).toBeCloseTo(140, 4);
         expect(interpolateKeyframe(unsplitFirst, 6, fb).zoom).toBeCloseTo(140, 4);
     });
+
+    it("snaps inserted and quantized keyframes onto native media frames across clip offsets", () => {
+        const offsetDraft: VideoDraft = {
+            ...createDefaultVideoDraft(),
+            sourceFps: 25,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 10.02 },
+                { id: "scene-2", title: "Story", duration: 20 },
+            ],
+            keyframes: [],
+        };
+        // Timeline t=0.01 -> media 10.03s -> snaps to 25fps media frame 10.04s -> timeline 0.02s
+        const inserted = upsertKeyframe(offsetDraft, {
+            activeDisplayTime: 0.01,
+            existingIndex: -1,
+            effectiveEditSide: "post",
+            activeFraming: { zoom: 120, posX: 50, posY: 100 },
+            isLetterboxActive: false,
+            kind: "smooth",
+        });
+        expect(inserted.keyframes[0]?.time).toBeCloseTo(0.02, 6);
+
+        const nudged = updateKeyframeTime({ ...offsetDraft, keyframes: inserted.keyframes }, {
+            existingIndex: 0,
+            nextRawTime: 0.055,
+            side: "post",
+            quantizeToFrame: true,
+            duration: 24,
+            defaultFraming: { zoom: 100, posX: 50, posY: 100 },
+        });
+        // Timeline 0.055 -> media 10.075s -> snaps to media 10.08s -> timeline 0.06s
+        expect(nudged?.seekTime).toBeCloseTo(0.06, 6);
+    });
 });

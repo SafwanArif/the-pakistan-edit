@@ -20,6 +20,7 @@ import {
     setSceneClipStartOffset,
 } from "../sceneTimeline";
 import {
+    getNativeFrameInfo,
     interpolateKeyframe,
     mediaTimeToTimelineTime,
     parseTimeInput,
@@ -28,6 +29,7 @@ import {
     resolveKeyframeSpan,
     snapTimeToSourceFrame,
     nudgeTimeToFrame,
+    stepTimelineToNativeFrame,
     timelineTimeToMediaTime,
     wrapMediaTime,
 } from "../videoTimeline";
@@ -1235,5 +1237,54 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         expect(mapBodyTimelineToSourceOffset(slices, 73, 116, 4)).toBe(80);
         // Dragging past end of 04 Angle caps flush so 4s highlight finishes at 95s (91..95)
         expect(mapBodyTimelineToSourceOffset(slices, 88, 116, 4)).toBe(91);
+    });
+
+    it("steps and inspects exact native source frames across Hook/Re-Hook/Story offsets for CFR and VFR clips", () => {
+        const cfrDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=media-25fps.mp4",
+            videoDuration: 200,
+            sourceFps: 25,
+            sourceMediaInfo: { width: 1920, height: 1080, exactFps: 25, nominalFps: 25, isHdr: false },
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 19.62 },
+                { id: "rehook-1", title: "Re-Hook", duration: 6, clipStartOffset: 161.8 },
+                { id: "scene-2", title: "Story", duration: 169 },
+            ],
+        });
+        // Timeline 0s -> media 19.62s lies between 25fps frame 490 (19.60s) and frame 491 (19.64s)
+        expect(stepTimelineToNativeFrame(cfrDraft, 0, 1)).toBeCloseTo(0.02, 6);
+        expect(getNativeFrameInfo(cfrDraft, 0.02)).toEqual({ frameNumber: 491, mediaTime: 19.64, fps: 25, isVfr: false });
+        // Story starts at timeline 10s (media 0s) -> timeline 15s = media 5.0s = frame 125
+        expect(getNativeFrameInfo(cfrDraft, 15)).toEqual({ frameNumber: 125, mediaTime: 5, fps: 25, isVfr: false });
+        expect(stepTimelineToNativeFrame(cfrDraft, 15, 1)).toBeCloseTo(15.04, 6);
+        expect(stepTimelineToNativeFrame(cfrDraft, 15, -1)).toBeCloseTo(14.96, 6);
+        // Stepping back from Story boundary (10s) steps cleanly onto Re-Hook's final frame (9.96s)
+        expect(stepTimelineToNativeFrame(cfrDraft, 10, -1)).toBeCloseTo(9.96, 6);
+
+        // VFR clip uses exact sourceFrameIndex.pts in media space
+        const vfrDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=media-vfr.mp4",
+            videoDuration: 30,
+            sourceFps: 30,
+            sourceFrameIndex: {
+                mediaUrl: "/api/video/ingest?id=media-vfr.mp4",
+                fps: 30,
+                nominalFps: 30,
+                startTime: 0,
+                duration: 30,
+                frameCount: 5,
+                cfr: false,
+                keyframes: [0],
+                pts: [10.0, 10.041, 10.095, 10.132, 10.18],
+            },
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 10.0 },
+                { id: "scene-2", title: "Story", duration: 10 },
+            ],
+        });
+        expect(stepTimelineToNativeFrame(vfrDraft, 0, 1)).toBeCloseTo(0.041, 6);
+        expect(stepTimelineToNativeFrame(vfrDraft, 0.041, 1)).toBeCloseTo(0.095, 6);
+        expect(stepTimelineToNativeFrame(vfrDraft, 0.095, -1)).toBeCloseTo(0.041, 6);
+        expect(getNativeFrameInfo(vfrDraft, 0.095)?.frameNumber).toBe(2);
     });
 });

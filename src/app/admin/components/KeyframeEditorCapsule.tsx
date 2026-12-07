@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useId, useRef, useState } from "react";
-import { nudgeTimeToFrame, type SourceFrameIndex } from "@/types/news";
+import { stepTimelineToNativeFrame, type VideoDraft } from "@/types/news";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
 const SNAP_MODE_OPTIONS = [
@@ -10,8 +10,7 @@ const SNAP_MODE_OPTIONS = [
 ];
 
 interface KeyframeEditorCapsuleProps {
-    sourceFps: number;
-    sourceFrameIndex?: SourceFrameIndex;
+    draft: VideoDraft;
     duration: number;
     isParked: boolean;
     kfCount: number;
@@ -36,8 +35,7 @@ interface KeyframeEditorCapsuleProps {
 
 /** Nested keyframe creation bar and active PRE/POST framing editor capsule. */
 export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
-    sourceFps,
-    sourceFrameIndex,
+    draft,
     duration,
     isParked,
     kfCount,
@@ -80,7 +78,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     const commitPost = (t: number) => onUpdateKeyframeTime?.(t, 'post');
     const nudgeSide = (side: 'pre' | 'post', frames: number) => {
         const base = side === 'pre' ? (activePreTime ?? activePostTime ?? 0) : (activePostTime ?? 0);
-        onUpdateKeyframeTime?.(nudgeTimeToFrame(base, frames, sourceFps, sourceFrameIndex), side, true);
+        onUpdateKeyframeTime?.(stepTimelineToNativeFrame(draft, base, frames), side, true);
     };
     const nudgePre = (frames: number) => nudgeSide('pre', frames);
     const nudgePost = (frames: number) => nudgeSide('post', frames);

@@ -320,7 +320,7 @@ export const useVideoElementSync = ({
             } else {
                 clearTimerRef(scrubThrottleTimerRef);
                 pendingScrubTargetRef.current = null;
-                if (Math.abs(video.currentTime - pending) > 0.045) safeSetMediaTime(video, pending);
+                if (Math.abs(video.currentTime - pending) > 0.001) safeSetMediaTime(video, pending);
                 if (isDecoupledActive()) syncCompanionAudioToTime(pending, true);
             }
         }
@@ -335,12 +335,17 @@ export const useVideoElementSync = ({
     };
 
     /** Single linear `AbortSignal`-scoped seek & playback orchestrator (`A7`). */
-    const seekAndSync = (video: HTMLVideoElement, targetMediaTime: number, shouldPlay: boolean) => {
+    const seekAndSync = (video: HTMLVideoElement, targetMediaTime: number, shouldPlay: boolean, toleranceSec?: number) => {
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
         if (video.readyState < 1 || vDur === null) return;
 
         const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
-        const needsSeek = Math.abs(video.currentTime - clampedTarget) > (shouldPlay ? 0.08 : 0.045);
+        const tol = toleranceSec ?? (shouldPlay ? 0.08 : 0.045);
+        const needsSeek = Math.abs(video.currentTime - clampedTarget) > tol;
+        // Bias sub-frame paused seeks slightly (+2ms) into the frame presentation window so the decoder paints frame k, not k-1
+        const pausedTarget = !shouldPlay && tol <= 0.005
+            ? Math.min(Math.max(0, vDur - 0.005), clampedTarget + 0.002)
+            : clampedTarget;
         const decoupled = isDecoupledActive();
 
         video.playbackRate = 1;
@@ -352,10 +357,10 @@ export const useVideoElementSync = ({
         if (!shouldPlay) {
             cancelActiveOp();
             if (!video.paused) video.pause();
-            if (video.seeking) pendingScrubTargetRef.current = clampedTarget;
+            if (video.seeking) pendingScrubTargetRef.current = pausedTarget;
             else {
                 pendingScrubTargetRef.current = null;
-                if (needsSeek) safeSetMediaTime(video, clampedTarget);
+                if (needsSeek) safeSetMediaTime(video, pausedTarget);
             }
             return;
         }
@@ -559,8 +564,8 @@ export const useVideoElementSync = ({
             if (video.readyState < 1 || vDur === null) return;
             const targetMediaTime = wrapMediaTime(ctxRef.current.draft, currentTimeRef.current, vDur);
             const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
-            const pauseTol = wasPlaying && !isExplicitSeek && !wasScrubbing ? 0.25 : 0.045;
-            if (Math.abs(video.currentTime - clampedTarget) > pauseTol || video.seeking) seekAndSync(video, targetMediaTime, false);
+            const pauseTol = wasPlaying && !isExplicitSeek && !wasScrubbing ? 0.25 : (isExplicitSeek && !wasScrubbing ? 0.001 : 0.045);
+            if (Math.abs(video.currentTime - clampedTarget) > pauseTol || video.seeking) seekAndSync(video, targetMediaTime, false, pauseTol);
             else if (isDecoupledActive()) syncCompanionAudioToTime(video.currentTime, true);
             return;
         }

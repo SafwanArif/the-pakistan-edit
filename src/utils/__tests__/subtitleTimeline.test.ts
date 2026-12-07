@@ -332,4 +332,37 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         expect(hydrated.subtitles?.map((s) => s.text)).toEqual(["Earlier", "Later", "Existing suffix"]);
         expect(new Set(hydrated.subtitles?.map((s) => s.id)).size).toBe(3);
     });
+
+    it("uses Whisper -ojf word-level tokens (merging BPE subwords, skipping [_...] control tokens, supporting Urdu) with -oj fallback", () => {
+        const chunks = rechunkWhisperTranscript([
+            {
+                offsets: { from: 1000, to: 4200 },
+                text: "Pakistan economy grew fast",
+                tokens: [
+                    { text: "[_BEG_]", offsets: { from: 1000, to: 1000 } },
+                    { text: " Pak", offsets: { from: 1020, to: 1300 } },
+                    { text: "istan", offsets: { from: 1300, to: 1620 } },
+                    { text: " econ", offsets: { from: 1700, to: 2000 } },
+                    { text: "omy", offsets: { from: 2000, to: 2350 } },
+                    { text: " grew", offsets: { from: 2950, to: 3300 } },
+                    { text: " fast.", offsets: { from: 3320, to: 3750 } },
+                    { text: "[_TT_100]", offsets: { from: 4200, to: 4200 } },
+                ],
+            },
+            {
+                offsets: { from: 4300, to: 5500 },
+                text: "پاکستان زندہ باد۔",
+                tokens: [
+                    { text: " پاکستان", offsets: { from: 4320, to: 4750 } },
+                    { text: " زندہ", offsets: { from: 4760, to: 5100 } },
+                    { text: " باد۔", offsets: { from: 5120, to: 5480 } },
+                ],
+            },
+        ]);
+        expect(chunks).toEqual([
+            { id: "sub-1", start: 1.02, end: 2.35, text: "Pakistan economy" },
+            { id: "sub-2", start: 2.95, end: 3.75, text: "grew fast." },
+            { id: "sub-3", start: 4.32, end: 5.48, text: "پاکستان زندہ باد۔" },
+        ]);
+    });
 });

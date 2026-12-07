@@ -103,7 +103,7 @@ const runTranscriptionPipeline = async (
             };
 
             await spawnExec(whisper.bin, [
-                "-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(), "-l", "auto", "-sns", "-pp", "-oj", "-of", jsonPrefix,
+                "-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(), "-l", "auto", "-sns", "-pp", "-ojf", "-of", jsonPrefix,
             ], { signal, timeoutMs: 300_000, onStdoutLine: handleWhisperLine, onStderrLine: handleWhisperLine });
 
             onProgress?.("BUILDING SUBTITLE TIMELINE...", 98);

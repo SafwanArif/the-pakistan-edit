@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Image from "next/image";
-import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
+import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, nudgeTimeToFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
@@ -47,6 +47,10 @@ interface StudioVideoMonitorProps {
     draft: VideoDraft;
     companionAudioUrl?: string;
     updateDraft: (draft: VideoDraft) => void;
+    onUndo?: () => void;
+    onRedo?: () => void;
+    canUndo?: boolean;
+    canRedo?: boolean;
     isPlaying: boolean;
     togglePlay: () => void;
     currentTime: number;
@@ -68,7 +72,7 @@ interface StudioVideoMonitorProps {
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
 export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
-    draft, companionAudioUrl, updateDraft, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
+    draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
     const effectiveIsScrubbing = isScrubbing || externalIsScrubbing;
@@ -78,6 +82,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const [starPreviewNonce, setStarPreviewNonce] = useState(0);
     const [sheenPreviewNonce, setSheenPreviewNonce] = useState(0);
     const [showAvDiag, setShowAvDiag] = useState(false);
+    const [showSafeZones, setShowSafeZones] = useState(false);
     const [avDiagText, setAvDiagText] = useState<string>("");
     const [liveMediaAspect, setLiveMediaAspect] = useState<number | null>(null);
     const [prevMediaKey, setPrevMediaKey] = useState(draft.videoUrl);
@@ -369,7 +374,34 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const getLiveShortcutTime = () => (isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime);
 
-    useStudioShortcuts({ togglePlay: handleTogglePlay, seekTo, onToggleToolTab: handleToggleToolTab, sceneStarts, outroStart, enableOutro: Boolean(draft.enableOutro), activeDisplayTime, getLiveTime: getLiveShortcutTime, duration });
+    const handleFrameStep = (direction: -1 | 1) => {
+        if (isPlaying) {
+            optimisticPlayingRef.current = false;
+            togglePlay();
+        }
+        const curT = getLiveShortcutTime();
+        const stepped = clamp(
+            nudgeTimeToFrame(curT, direction, draft.sourceFps ?? 30, draft.sourceFrameIndex),
+            0,
+            Math.max(0, duration)
+        );
+        if (Math.abs(stepped - curT) > 0.0001) seekTo(stepped);
+    };
+
+    useStudioShortcuts({
+        togglePlay: handleTogglePlay,
+        seekTo,
+        onFrameStep: handleFrameStep,
+        onUndo,
+        onRedo,
+        onToggleToolTab: handleToggleToolTab,
+        sceneStarts,
+        outroStart,
+        enableOutro: Boolean(draft.enableOutro),
+        activeDisplayTime,
+        getLiveTime: getLiveShortcutTime,
+        duration,
+    });
 
     const handleChangeHookOffset = (v: number) => updateSceneOffset(0, v);
     const handlePreviewHook = () => seekTo(0);
@@ -433,6 +465,18 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     >
                         {showAvDiag ? (avDiagText || "DIAG...") : `${dimensions.width}×${dimensions.height}`}
                     </button>
+                    <button
+                        type="button"
+                        aria-pressed={showSafeZones}
+                        aria-label={showSafeZones ? "Hide platform safe-zone guides" : "Show platform safe-zone guides"}
+                        onClick={() => setShowSafeZones((v) => !v)}
+                        className="tpe-monitor-status-pill"
+                        data-tone="safe"
+                        data-active={showSafeZones}
+                        title="Toggle platform UI safe-zone wireframe overlay"
+                    >
+                        SAFE
+                    </button>
                     <div className="tpe-monitor-status-pill tpe-tabular-nums" data-tone="mode">
                         {isTopBox45
                             ? (Math.round(activeFraming.zoom) === 0 ? '📺 CONTAIN (0%)' : Math.round(activeFraming.zoom) === 100 ? '📱 FILL (100%)' : `🔍 ZOOM ${Math.round(activeFraming.zoom)}%`)
@@ -490,7 +534,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     }}
                 >
                     <div className="tpe-monitor-scaler" style={{ width: `${dimensions.width}px`, height: `${dimensions.height}px`, transform: `scale(${scale})` }}>
-                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
+                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
                     </div>
                 </div>
 
@@ -575,6 +619,32 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                                 {formatTelemetryLabel(activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive)}
                             </button>
                         </div>
+                        {(onUndo || onRedo) && (
+                            <div className="tpe-flex-row tpe-mode-cluster tpe-transport-history" role="group" aria-label="Video undo and redo">
+                                <button
+                                    type="button"
+                                    aria-label="Undo edit"
+                                    aria-keyshortcuts="Control+Z"
+                                    disabled={!canUndo}
+                                    onClick={onUndo}
+                                    className="tpe-mode-btn tpe-transport-hist-btn"
+                                    title="Undo (Ctrl+Z)"
+                                >
+                                    ↶
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Redo edit"
+                                    aria-keyshortcuts="Control+Shift+Z"
+                                    disabled={!canRedo}
+                                    onClick={onRedo}
+                                    className="tpe-mode-btn tpe-transport-hist-btn"
+                                    title="Redo (Ctrl+Shift+Z)"
+                                >
+                                    ↷
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </div>
 

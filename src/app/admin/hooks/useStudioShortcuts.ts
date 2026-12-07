@@ -6,6 +6,9 @@ import { clamp } from "@/types/news";
 interface StudioShortcutContext {
     togglePlay: () => void;
     seekTo: (time: number) => void;
+    onFrameStep?: (direction: -1 | 1) => void;
+    onUndo?: () => void;
+    onRedo?: () => void;
     onToggleToolTab: (tab: "keyframes" | "subtitles" | "motion") => void;
     sceneStarts: number[];
     outroStart: number;
@@ -20,6 +23,17 @@ const CODE_TO_TAB: Record<string, "keyframes" | "subtitles" | "motion"> = {
     KeyC: "subtitles",
     KeyM: "motion",
 };
+
+/** Resolves modifier-based history shortcuts (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`, `Ctrl/Cmd+Y`). */
+export const resolveHistoryShortcutAction = (code: string, shiftKey: boolean): "undo" | "redo" | null => {
+    if (code === "KeyZ" && !shiftKey) return "undo";
+    if ((code === "KeyZ" && shiftKey) || (code === "KeyY" && !shiftKey)) return "redo";
+    return null;
+};
+
+/** Resolves single-frame stepping shortcuts (`,` back, `.` forward). */
+export const resolveFrameStepDirection = (code: string, shiftKey: boolean): -1 | 1 | null =>
+    !shiftKey && code === "Comma" ? -1 : !shiftKey && code === "Period" ? 1 : null;
 
 /** Maps physical digit `e.code` (`Digit0`–`Digit9` / NumLock-ON `Numpad0`–`Numpad9`) for Urdu layouts (`۰`–`۹`), falling back to `e.key`. */
 export const resolvePhysicalShortcutKey = (key: string, code: string, shiftKey: boolean): string => {
@@ -54,15 +68,33 @@ export const resolveStudioShortcutSeek = (
 /** Attaches global NLE studio keyboard shortcuts once (zero listener churn during 120Hz playback). */
 export const useStudioShortcuts = (ctx: StudioShortcutContext) => {
     const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
-        if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.defaultPrevented || e.isComposing || e.altKey) return;
         if (document.querySelector("dialog[open], [popover]:not([popover='manual']):popover-open")) return;
         const target = e.target instanceof HTMLElement ? e.target : null;
         if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+
+        if (e.ctrlKey || e.metaKey) {
+            const histAction = resolveHistoryShortcutAction(e.code, e.shiftKey);
+            if (histAction === "undo" && ctx.onUndo) {
+                e.preventDefault();
+                if (!e.repeat) ctx.onUndo();
+            } else if (histAction === "redo" && ctx.onRedo) {
+                e.preventDefault();
+                if (!e.repeat) ctx.onRedo();
+            }
+            return;
+        }
 
         if (e.code === "Space") {
             if (target?.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="checkbox"], [role="switch"]')) return;
             e.preventDefault();
             if (!e.repeat) ctx.togglePlay();
+            return;
+        }
+        const frameDir = resolveFrameStepDirection(e.code, e.shiftKey);
+        if (frameDir && ctx.onFrameStep) {
+            e.preventDefault();
+            ctx.onFrameStep(frameDir);
             return;
         }
         const tab = CODE_TO_TAB[e.code];

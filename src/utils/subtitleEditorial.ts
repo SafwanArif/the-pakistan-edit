@@ -22,10 +22,17 @@ const NO_TRAILING_WORDS = new Set([
 ]);
 
 const NON_SPEECH_BRACKET_RE = /(?:\[[^\]]*\]|\([^)]*\)|[♪♫]+)/g;
+const WHISPER_SPECIAL_TOKEN_RE = /^\[_[^\]]*\]$/;
+
+export interface WhisperJsonToken {
+    text?: string;
+    offsets?: { from?: number; to?: number };
+}
 
 export interface WhisperJsonSegment {
     offsets?: { from?: number; to?: number };
     text?: string;
+    tokens?: readonly WhisperJsonToken[];
 }
 
 interface TimedWord {
@@ -43,29 +50,77 @@ const CLAUSE_END_RE = /[,;:—–،؛]["'”’)\]]*$/;
 const cleanRawText = (raw: string): string =>
     raw.replace(NON_SPEECH_BRACKET_RE, " ").replace(/\s+/g, " ").trim();
 
-const extractWordsFromWhisper = (items: readonly WhisperJsonSegment[]): TimedWord[] => {
+const appendProportionalWords = (words: TimedWord[], text: string, spanFrom: number, spanTo: number) => {
+    const parts = text.split(" ");
+    const totalWeight = parts.reduce((sum, p) => sum + Math.max(1, p.length), 0);
+    let cursor = spanFrom;
+    const span = spanTo - spanFrom;
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i]!;
+        const dur = (Math.max(1, part.length) / totalWeight) * span;
+        const end = i === parts.length - 1 ? spanTo : cursor + dur;
+        words.push({ word: part, start: cursor, end });
+        cursor = end;
+    }
+};
+
+const extractTimedWordsFromTokens = (
+    tokens: readonly WhisperJsonToken[],
+    segFrom: number,
+    segTo: number
+): TimedWord[] => {
     const words: TimedWord[] = [];
-    for (const seg of items) {
-        const segFrom = Number(seg.offsets?.from) / 1000;
-        const segTo = Number(seg.offsets?.to) / 1000;
-        const cleaned = cleanRawText(typeof seg.text === "string" ? seg.text : "");
-        if (!cleaned || !Number.isFinite(segFrom) || !Number.isFinite(segTo) || segTo <= segFrom) continue;
-        const parts = cleaned.split(" ");
-        const totalWeight = parts.reduce((sum, p) => sum + Math.max(1, p.length), 0);
-        let cursor = segFrom;
-        const span = segTo - segFrom;
-        for (let i = 0; i < parts.length; i++) {
-            const part = parts[i]!;
-            const dur = (Math.max(1, part.length) / totalWeight) * span;
-            const end = i === parts.length - 1 ? segTo : cursor + dur;
-            words.push({ word: part, start: cursor, end });
-            cursor = end;
+    for (const tok of tokens) {
+        const rawText = typeof tok.text === "string" ? tok.text : "";
+        if (!rawText || WHISPER_SPECIAL_TOKEN_RE.test(rawText.trim())) continue;
+        const cleaned = cleanRawText(rawText);
+        if (!cleaned) continue;
+
+        const rawFrom = Number(tok.offsets?.from) / 1000;
+        const rawTo = Number(tok.offsets?.to) / 1000;
+        const prevEnd = words.length > 0 ? words[words.length - 1]!.end : segFrom;
+        const tokFrom = Number.isFinite(rawFrom) ? Math.min(Math.max(segFrom, rawFrom), segTo) : prevEnd;
+        const tokTo = Number.isFinite(rawTo) ? Math.min(segTo, Math.max(tokFrom, rawTo)) : tokFrom;
+        const startsWithSpace = /^\s/.test(rawText);
+
+        if (cleaned.includes(" ")) {
+            appendProportionalWords(words, cleaned, tokFrom, tokTo);
+            continue;
+        }
+        const prev = words[words.length - 1];
+        if (!startsWithSpace && prev) {
+            prev.word += cleaned;
+            prev.end = Math.max(prev.end, tokTo);
+        } else {
+            words.push({ word: cleaned, start: tokFrom, end: tokTo });
         }
     }
     return words;
 };
 
-/** Re-chunks Whisper `-oj` JSON segments into TikTok-ready 3-5 word grammatical phrases with zero-flicker gap bridging. */
+const extractWordsFromWhisper = (items: readonly WhisperJsonSegment[]): TimedWord[] => {
+    const words: TimedWord[] = [];
+    for (const seg of items) {
+        const segFrom = Number(seg.offsets?.from) / 1000;
+        const segTo = Number(seg.offsets?.to) / 1000;
+        if (!Number.isFinite(segFrom) || !Number.isFinite(segTo) || segTo <= segFrom) continue;
+
+        if (Array.isArray(seg.tokens) && seg.tokens.length > 0) {
+            const tokenWords = extractTimedWordsFromTokens(seg.tokens, segFrom, segTo);
+            if (tokenWords.length > 0) {
+                words.push(...tokenWords);
+                continue;
+            }
+        }
+
+        const cleaned = cleanRawText(typeof seg.text === "string" ? seg.text : "");
+        if (!cleaned) continue;
+        appendProportionalWords(words, cleaned, segFrom, segTo);
+    }
+    return words;
+};
+
+/** Re-chunks Whisper `-ojf`/`-oj` JSON segments into TikTok-ready 3-5 word grammatical phrases with zero-flicker gap bridging. */
 export const rechunkWhisperTranscript = (
     items: readonly WhisperJsonSegment[],
     rhythm = TIKTOK_SUBTITLE_RHYTHM

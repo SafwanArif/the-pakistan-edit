@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { resolvePhysicalShortcutKey, resolveStudioShortcutSeek } from "../useStudioShortcuts";
+import {
+    resolveFrameStepDirection,
+    resolveHistoryShortcutAction,
+    resolvePhysicalShortcutKey,
+    resolveStudioShortcutSeek,
+} from "../useStudioShortcuts";
 
 describe("useStudioShortcuts pure resolvers", () => {
     const baseCtx = {
@@ -32,5 +37,17 @@ describe("useStudioShortcuts pure resolvers", () => {
         expect(resolveStudioShortcutSeek("ArrowLeft", true, baseCtx)).toBe(5);
         expect(resolveStudioShortcutSeek("ArrowRight", false, { ...baseCtx, activeDisplayTime: Number.NaN, duration: 20 })).toBe(1);
         expect(resolveStudioShortcutSeek("ArrowLeft", false, { ...baseCtx, activeDisplayTime: 0, duration: Number.NaN })).toBe(0);
+    });
+
+    it("resolves undo/redo modifier actions and single-frame comma/period stepping", () => {
+        expect(resolveHistoryShortcutAction("KeyZ", false)).toBe("undo");
+        expect(resolveHistoryShortcutAction("KeyZ", true)).toBe("redo");
+        expect(resolveHistoryShortcutAction("KeyY", false)).toBe("redo");
+        expect(resolveHistoryShortcutAction("KeyY", true)).toBeNull();
+
+        expect(resolveFrameStepDirection("Comma", false)).toBe(-1);
+        expect(resolveFrameStepDirection("Period", false)).toBe(1);
+        expect(resolveFrameStepDirection("Comma", true)).toBeNull();
+        expect(resolveFrameStepDirection("Period", true)).toBeNull();
     });
 });

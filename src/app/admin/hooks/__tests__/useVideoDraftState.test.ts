@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields } from "../../utils/videoIngestHelpers";
+import { VIDEO_HISTORY_LIMIT, pushVideoHistoryEntry, toVideoHistorySnapshot, type VideoHistoryState } from "../useVideoDraftState";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getVideoHeadingPreset } from "@/types/news";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as ingestPost } from "@/app/api/video/ingest/route";
@@ -134,5 +135,46 @@ describe("video aspect ratio presets", () => {
             if (prevVercel === undefined) delete process.env.VERCEL;
             else process.env.VERCEL = prevVercel;
         }
+    });
+
+    it("strips transient frame indices in Video history snapshots, dedups, truncates redo branch, and caps at 20 entries", () => {
+        const base = createDefaultVideoDraft();
+        const withHeavyIndex = {
+            ...base,
+            headline: "Step 1",
+            sourceKeyframeTimes: [0, 2, 4],
+            sourceFrameIndex: {
+                mediaUrl: "/api/video/ingest?id=media-1.mp4",
+                fps: 30,
+                nominalFps: 30,
+                startTime: 0,
+                duration: 60,
+                frameCount: 1800,
+                cfr: true,
+                keyframes: [0, 60],
+                pts: [0, 0.033],
+            },
+        };
+        const snap = toVideoHistorySnapshot(withHeavyIndex);
+        expect(snap.sourceFrameIndex).toBeUndefined();
+        expect(snap.sourceKeyframeTimes).toBeUndefined();
+        expect(snap.headline).toBe("Step 1");
+
+        let state: VideoHistoryState = { stack: [toVideoHistorySnapshot(base)], index: 0 };
+        state = pushVideoHistoryEntry(state, withHeavyIndex);
+        expect(state.index).toBe(1);
+        // Equivalent transient update deduplicates cleanly
+        expect(pushVideoHistoryEntry(state, { ...withHeavyIndex, sourceKeyframeTimes: [0] })).toBe(state);
+
+        // Truncates redo tail when branching from earlier index
+        const branched = pushVideoHistoryEntry({ stack: state.stack, index: 0 }, { ...base, headline: "Branched" });
+        expect(branched.stack.map((d) => d.headline)).toEqual([base.headline, "Branched"]);
+
+        // Caps strictly at VIDEO_HISTORY_LIMIT (20)
+        for (let i = 0; i < VIDEO_HISTORY_LIMIT + 5; i++) {
+            state = pushVideoHistoryEntry(state, { ...base, headline: `Edit ${i}` });
+        }
+        expect(state.stack).toHaveLength(VIDEO_HISTORY_LIMIT);
+        expect(state.index).toBe(VIDEO_HISTORY_LIMIT - 1);
     });
 });

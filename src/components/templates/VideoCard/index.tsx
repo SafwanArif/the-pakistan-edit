@@ -92,6 +92,7 @@ interface VideoCardProps {
     companionAudioUrl?: string;
     overlayOnly?: boolean;
     exportMotionMask?: VideoExportMotionMask;
+    showSafeZones?: boolean;
     pausedFramingOverride?: { zoom: number; posX: number; posY: number };
     starPreviewNonce?: number;
     sheenPreviewNonce?: number;
@@ -306,7 +307,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
 const VideoCardInteractive: React.FC<VideoCardProps> = ({
     draft, isPlaying = false, isScrubbing = false, playbackMode = 'play-all', currentTime = 0, seekNonce = 0,
     isMuted = false, isLoadingStream = false, ingestStatus = null, onTimeUpdate, onTogglePlay,
-    onRegisterAudioUnlock, onMediaAspectChange, companionAudioUrl, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
+    onRegisterAudioUnlock, onMediaAspectChange, companionAudioUrl, showSafeZones = false, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
 }) => {
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
@@ -568,6 +569,13 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                     logoMotionConfig={logoMotionConfig} logoWordmarkDriveRef={logoWordmarkDriveRef}
                 />
             </div>
+            {showSafeZones && (
+                <div aria-hidden="true" className="tpe-video-safe-guides" data-ratio={draft.aspectRatio}>
+                    <div className="tpe-safe-frame" />
+                    <div className="tpe-safe-rail" />
+                    <div className="tpe-safe-bottom" />
+                </div>
+            )}
         </div>
     );
 };

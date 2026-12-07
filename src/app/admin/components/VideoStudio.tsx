@@ -35,6 +35,10 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         videoDraft,
         companionAudioUrl,
         updateVideoDraft,
+        undo,
+        redo,
+        canUndo,
+        canRedo,
         clearVideo,
         resetVideoDraft,
         isOptimisingVideo,
@@ -195,6 +199,10 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         draft={videoDraft}
                         companionAudioUrl={activeCompanionAudioUrl}
                         updateDraft={updateVideoDraft}
+                        onUndo={undo}
+                        onRedo={redo}
+                        canUndo={canUndo}
+                        canRedo={canRedo}
                         isPlaying={isPlaying}
                         togglePlay={handleTogglePlay}
                         onRegisterAudioUnlock={handleRegisterAudioUnlock}

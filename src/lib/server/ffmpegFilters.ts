@@ -357,3 +357,7 @@ export const buildAudioFadeFilters = (
     appendFade("out", outDur, outMode);
     return filters;
 };
+
+/** Single-pass broadcast limiter + EBU R128 loudnorm (`-14 LUFS / -1.5 dBTP` @ 48kHz). */
+export const buildBroadcastAudioMasterFilter = (inputLabel = "a_cat", outputLabel = "anorm"): string =>
+    `[${inputLabel}]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000[${outputLabel}]`;

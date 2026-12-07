@@ -10,7 +10,7 @@ import {
     handleRouteError, HttpRouteError, jsonNoStore, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE,
     spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
-import { buildAssSubtitles, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
+import { buildAssSubtitles, buildBroadcastAudioMasterFilter, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
 import { build45ProgressBarYExpr, buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages, OV_SCALE_FLAGS, OVERLAY_OUTPUT_TAIL } from "@/lib/server/ffmpegSceneGraph";
 import type { EmblemSpriteMeta, ExportMotionManifest, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
@@ -432,7 +432,7 @@ export async function POST(request: Request) {
             }
 
             if (draft.normalizeAudio !== false && hasAnyRealAudio) {
-                filters.push(`[a_cat]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000[anorm]`);
+                filters.push(buildBroadcastAudioMasterFilter("a_cat", "anorm"));
                 finalAudioMap = "[anorm]";
             }
 

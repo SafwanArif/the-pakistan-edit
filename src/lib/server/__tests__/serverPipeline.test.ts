@@ -14,6 +14,7 @@ import {
 import {
     buildAssSubtitles,
     buildAudioFadeFilters,
+    buildBroadcastAudioMasterFilter,
     buildSceneFramingPlan,
     escapeFfmpegFilterPath,
 } from "@/lib/server/ffmpegFilters";
@@ -322,5 +323,12 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         ];
         const glideY = build45ProgressBarYExpr(glide45, [{ start: 0, dur: 4, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 4, false);
         expect(glideY).toContain("round(min(1346,max(0,");
+    });
+
+    it("enforces single-pass broadcast alimiter -> loudnorm -14 LUFS / -1.5 dBTP @ 48kHz without highpass=f=80", () => {
+        const master = buildBroadcastAudioMasterFilter();
+        expect(master).toBe("[a_cat]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000[anorm]");
+        expect(master).not.toContain("TP=-1.0");
+        expect(master).not.toContain("highpass=f=80");
     });
 });

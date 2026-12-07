@@ -150,6 +150,16 @@
     color: var(--ui-text-dim);
     text-transform: uppercase;
   }
+  &[data-tone="safe"] {
+    background: oklch(from var(--ui-text) l c h / 0.04);
+    border: 1px solid var(--ui-border);
+    color: var(--ui-text-dim);
+    &[data-active="true"] {
+      background: var(--ui-accent-subtle);
+      border-color: var(--ui-accent);
+      color: var(--ui-accent);
+    }
+  }
 }
 
 .tpe-storyboard-hud {

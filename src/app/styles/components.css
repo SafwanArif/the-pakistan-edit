@@ -966,6 +966,8 @@
 .tpe-transport-dur { font-size: 10px; font-weight: 900; color: var(--ui-accent); &[data-met="true"] { color: var(--ui-indicator); } }
 .tpe-transport-divider { inline-size: 1px; block-size: 12px; background: var(--ui-border); margin-inline: 2px; }
 .tpe-transport-telemetry { font-family: monospace; font-size: 9px; font-weight: 800; letter-spacing: 0.04em; padding: 0 2px; white-space: nowrap; transition: color 0.15s ease; &[data-playing="true"] { transition: none; } }
+.tpe-transport-history { padding: 1px; gap: 1px; }
+.tpe-transport-hist-btn { padding: 2px 6px; font-size: 11px; line-height: 1; &:disabled { opacity: 0.32; } }
 
 /* Subtitles Tray & Rows */
 .tpe-sub-tray { gap: 6px; inline-size: 100%; contain: layout style; }

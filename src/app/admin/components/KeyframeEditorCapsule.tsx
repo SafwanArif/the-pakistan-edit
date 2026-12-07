@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useId, useRef, useState } from "react";
-import { stepTimelineToNativeFrame, type VideoDraft } from "@/types/news";
+import { getNativeFrameInfo, stepTimelineToNativeFrame, type VideoDraft } from "@/types/news";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
 const SNAP_MODE_OPTIONS = [
@@ -110,6 +110,10 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     const preTime = activePreTime ?? postTime;
     const canNudgePreNext = preTime < postTime - 0.0005;
     const canNudgePostNext = !(duration > 0) || postTime < duration - 0.0005;
+    const formatFrameHint = (time: number): string => {
+        const info = getNativeFrameInfo(draft, time);
+        return info ? ` · Frame ${info.frameNumber} @ ${Number(info.fps.toFixed(3))}fps (${info.isVfr ? "VFR" : "CFR"})` : "";
+    };
 
     return (
         <div className="tpe-flex-row tpe-kf-capsule" data-mode={isPreMode ? 'pre' : 'post'}>
@@ -127,7 +131,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                             time={preTime}
                             active={isPreMode}
                             accentColor="var(--ui-pre)"
-                            title="Select & preview incoming PRE framing"
+                            title={`Select & preview incoming PRE framing${formatFrameHint(preTime)}`}
                             canNudgeNext={canNudgePreNext}
                             onSelect={selectPre}
                             onCommitTime={canUpdateTime ? commitPre : undefined}
@@ -138,7 +142,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                             time={postTime}
                             active={!isPreMode}
                             accentColor="var(--ui-accent)"
-                            title="Select & preview outgoing POST framing"
+                            title={`Select & preview outgoing POST framing${formatFrameHint(postTime)}`}
                             canNudgeNext={canNudgePostNext}
                             onSelect={selectPost}
                             onCommitTime={canUpdateTime ? commitPost : undefined}
@@ -151,7 +155,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                         time={postTime}
                         active={true}
                         accentColor="var(--ui-accent)"
-                        title="Smooth glide keyframe"
+                        title={`Smooth glide keyframe${formatFrameHint(postTime)}`}
                         canNudgeNext={canNudgePostNext}
                         onCommitTime={canUpdateTime ? commitPost : undefined}
                         onNudgeTime={canUpdateTime ? nudgePost : undefined}

@@ -264,28 +264,33 @@ export const resolveNativeFrameFps = (
 const stepMediaClock = (
     curMedia: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex
 ): NativeFrameInfo => {
+    const origin = sourceFrameIndex && Number.isFinite(sourceFrameIndex.startTime) && sourceFrameIndex.startTime > 0 && sourceFrameIndex.startTime < 1
+        ? sourceFrameIndex.startTime
+        : 0;
+    const relMedia = Math.max(0, curMedia - origin);
+
     if (sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0) {
         const pts = sourceFrameIndex.pts;
         if (deltaFrames === 0) {
             let lo = 0, hi = pts.length - 1;
-            while (lo < hi) { const mid = (lo + hi) >> 1; if (pts[mid]! < curMedia) lo = mid + 1; else hi = mid; }
-            const bestIdx = lo > 0 && Math.abs(pts[lo - 1]! - curMedia) <= Math.abs(pts[lo]! - curMedia) ? lo - 1 : lo;
-            return { frameNumber: bestIdx, mediaTime: pts[bestIdx]!, fps, isVfr: true };
+            while (lo < hi) { const mid = (lo + hi) >> 1; if (pts[mid]! < relMedia) lo = mid + 1; else hi = mid; }
+            const bestIdx = lo > 0 && Math.abs(pts[lo - 1]! - relMedia) <= Math.abs(pts[lo]! - relMedia) ? lo - 1 : lo;
+            return { frameNumber: bestIdx, mediaTime: origin + pts[bestIdx]!, fps, isVfr: true };
         }
         let lo = 0, hi = pts.length - 1, anchor = deltaFrames > 0 ? -1 : pts.length;
         while (lo <= hi) {
             const mid = (lo + hi) >> 1;
-            if (deltaFrames > 0) { if (pts[mid]! <= curMedia + 1e-4) { anchor = mid; lo = mid + 1; } else hi = mid - 1; }
-            else { if (pts[mid]! >= curMedia - 1e-4) { anchor = mid; hi = mid - 1; } else lo = mid + 1; }
+            if (deltaFrames > 0) { if (pts[mid]! <= relMedia + 1e-4) { anchor = mid; lo = mid + 1; } else hi = mid - 1; }
+            else { if (pts[mid]! >= relMedia - 1e-4) { anchor = mid; hi = mid - 1; } else lo = mid + 1; }
         }
         const targetIdx = clamp(anchor + deltaFrames, 0, pts.length - 1);
-        return { frameNumber: targetIdx, mediaTime: pts[targetIdx]!, fps, isVfr: true };
+        return { frameNumber: targetIdx, mediaTime: Math.round((origin + pts[targetIdx]!) * 1_000_000) / 1_000_000, fps, isVfr: true };
     }
 
     const frameNumber = deltaFrames === 0
-        ? Math.max(0, Math.round(curMedia * fps))
-        : Math.max(0, deltaFrames > 0 ? Math.floor(curMedia * fps + 1e-4) + deltaFrames : Math.ceil(curMedia * fps - 1e-4) + deltaFrames);
-    return { frameNumber, mediaTime: frameNumber / fps, fps, isVfr: false };
+        ? Math.max(0, Math.round(relMedia * fps))
+        : Math.max(0, deltaFrames > 0 ? Math.floor(relMedia * fps + 1e-4) + deltaFrames : Math.ceil(relMedia * fps - 1e-4) + deltaFrames);
+    return { frameNumber, mediaTime: Math.round((origin + frameNumber / fps) * 1_000_000) / 1_000_000, fps, isVfr: false };
 };
 
 const stepMasterSceneFrame = (

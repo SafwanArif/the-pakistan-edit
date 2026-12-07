@@ -1286,5 +1286,48 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         expect(stepTimelineToNativeFrame(vfrDraft, 0.041, 1)).toBeCloseTo(0.095, 6);
         expect(stepTimelineToNativeFrame(vfrDraft, 0.095, -1)).toBeCloseTo(0.041, 6);
         expect(getNativeFrameInfo(vfrDraft, 0.095)?.frameNumber).toBe(2);
+
+        // yt-dlp trimmed clips can carry a sub-second non-zero first video packet PTS (startTime)
+        const ytdlpCfrDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=media-ytdlp-cfr.mp4",
+            videoDuration: 30,
+            sourceFps: 25,
+            sourceFrameIndex: {
+                mediaUrl: "/api/video/ingest?id=media-ytdlp-cfr.mp4",
+                fps: 25,
+                nominalFps: 25,
+                startTime: 0.018,
+                duration: 30,
+                frameCount: 750,
+                cfr: true,
+                keyframes: [0],
+                pts: [],
+            },
+            scenes: [{ id: "scene-1", title: "Story", duration: 30 }],
+        });
+        expect(stepTimelineToNativeFrame(ytdlpCfrDraft, 0.0548, 1)).toBeCloseTo(0.058, 6);
+        expect(stepTimelineToNativeFrame(ytdlpCfrDraft, 0.0548, -1)).toBeCloseTo(0.018, 6);
+        expect(getNativeFrameInfo(ytdlpCfrDraft, 0.058)).toEqual({ frameNumber: 1, mediaTime: 0.058, fps: 25, isVfr: false });
+
+        const ytdlpVfrDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=media-ytdlp-vfr.mp4",
+            videoDuration: 30,
+            sourceFps: 25,
+            sourceFrameIndex: {
+                mediaUrl: "/api/video/ingest?id=media-ytdlp-vfr.mp4",
+                fps: 25,
+                nominalFps: 25,
+                startTime: 0.018,
+                duration: 30,
+                frameCount: 4,
+                cfr: false,
+                keyframes: [0],
+                pts: [0, 0.04, 0.08, 0.125],
+            },
+            scenes: [{ id: "scene-1", title: "Story", duration: 30 }],
+        });
+        expect(stepTimelineToNativeFrame(ytdlpVfrDraft, 0.0548, 1)).toBeCloseTo(0.058, 6);
+        expect(stepTimelineToNativeFrame(ytdlpVfrDraft, 0.0548, -1)).toBeCloseTo(0.018, 6);
+        expect(getNativeFrameInfo(ytdlpVfrDraft, 0.098)).toEqual({ frameNumber: 2, mediaTime: 0.098, fps: 25, isVfr: true });
     });
 });

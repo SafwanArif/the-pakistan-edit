@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Image from "next/image";
-import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, getNativeFrameInfo, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
+import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
@@ -102,9 +102,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         draftRef.current = draft;
     }, [isPlaying, draft]);
     const timeInputRef = useRef<HTMLInputElement>(null);
-    const frameReadoutRef = useRef<HTMLSpanElement>(null);
     const telemetryBtnRef = useRef<HTMLButtonElement>(null);
-    const lastClockRef = useRef({ tenths: -1, frameNum: -2, z: -1, x: -1, y: -1, lb: -1 });
+    const lastClockRef = useRef({ tenths: -1, z: -1, x: -1, y: -1, lb: -1 });
 
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio];
     const { containerRef, scale } = useFitScale(dimensions.width, dimensions.height);
@@ -244,15 +243,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                 input.value = formatTimecode(t);
             }
         }
-        const frameEl = frameReadoutRef.current;
-        if (frameEl) {
-            const info = getNativeFrameInfo(draftRef.current, t);
-            const nextNum = info ? info.frameNumber : -1;
-            if (force || nextNum !== last.frameNum) {
-                last.frameNum = nextNum;
-                setTextFast(frameEl, info ? `F ${info.frameNumber}` : "F —");
-            }
-        }
         const btn = telemetryBtnRef.current;
         if (btn && zoom !== undefined && posX !== undefined) {
             const rz = Math.round(zoom);
@@ -271,7 +261,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         liveClock,
         (frame) => paintClockDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox),
         () => {
-            lastClockRef.current = { tenths: -1, frameNum: -2, z: -1, x: -1, y: -1, lb: -1 };
+            lastClockRef.current = { tenths: -1, z: -1, x: -1, y: -1, lb: -1 };
             paintClockDom(activeDisplayTime, activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive, true);
         }
     );
@@ -433,7 +423,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     }, [showAvDiag]);
 
     const telemetryColor = getKeyframeTelemetryTint(sortedKeyframes, activeDisplayTime, effectiveEditSide, isCutKeyframe, true);
-    const nativeFrameInfo = getNativeFrameInfo(draft, activeDisplayTime);
 
     return (
         <section aria-label="Video Monitor" aria-busy={Boolean(isLoadingStream)} className="tpe-flex-col tpe-monitor-shell">
@@ -587,42 +576,18 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                 {/* Row 2: Play + Editable Timecode */}
                 <div role="toolbar" aria-label="Playback transport" className="tpe-flex-row tpe-transport-row">
                     <div className="tpe-flex-row tpe-transport-left">
-                        <div className="tpe-flex-row tpe-transport-nav">
-                            <button
-                                type="button"
-                                data-keep-tool-tab="true"
-                                aria-keyshortcuts=","
-                                aria-label="Previous native frame"
-                                onClick={() => handleFrameStep(-1)}
-                                className="tpe-mode-btn tpe-transport-step-btn"
-                                title="Step back 1 native frame (,)"
-                            >
-                                ‹
-                            </button>
-                            <button
-                                type="button"
-                                data-keep-tool-tab="true"
-                                aria-keyshortcuts="Space"
-                                aria-label={isPlaying ? "Pause Video" : "Play Video"}
-                                onClick={handleTogglePlay}
-                                className="tpe-asset-btn tpe-transport-play"
-                                data-playing={isPlaying}
-                                title={isPlaying ? "Pause Video (Spacebar)" : "Play Video (Spacebar)"}
-                            >
-                                {isPlaying ? <PauseIcon width={11} height={11} fill="currentColor" aria-hidden="true" /> : <PlayIcon width={11} height={11} fill="currentColor" aria-hidden="true" />}
-                            </button>
-                            <button
-                                type="button"
-                                data-keep-tool-tab="true"
-                                aria-keyshortcuts="."
-                                aria-label="Next native frame"
-                                onClick={() => handleFrameStep(1)}
-                                className="tpe-mode-btn tpe-transport-step-btn"
-                                title="Step forward 1 native frame (.)"
-                            >
-                                ›
-                            </button>
-                        </div>
+                        <button
+                            type="button"
+                            data-keep-tool-tab="true"
+                            aria-keyshortcuts="Space"
+                            aria-label={isPlaying ? "Pause Video" : "Play Video"}
+                            onClick={handleTogglePlay}
+                            className="tpe-asset-btn tpe-transport-play"
+                            data-playing={isPlaying}
+                            title={isPlaying ? "Pause Video (Spacebar)" : "Play Video (Spacebar)"}
+                        >
+                            {isPlaying ? <PauseIcon width={11} height={11} fill="currentColor" aria-hidden="true" /> : <PlayIcon width={11} height={11} fill="currentColor" aria-hidden="true" />}
+                        </button>
                         <div aria-live="off" translate="no" className="tpe-flex-row tpe-tabular-nums tpe-transport-readout">
                             <input
                                 ref={timeInputRef}
@@ -637,18 +602,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                             <span className="tpe-transport-dur" data-met={duration >= 60} title={duration >= 60 ? "60s+ Monetisation & SEO runtime met" : "Under 60s target runtime"}>
                                 {formatTimecode(duration)}
                             </span>
-                            {draft.videoUrl && (
-                                <>
-                                    <span aria-hidden="true" className="tpe-transport-divider" />
-                                    <span
-                                        ref={frameReadoutRef}
-                                        className="tpe-transport-frame"
-                                        title={nativeFrameInfo ? `Native frame @ ${nativeFrameInfo.fps}fps (${nativeFrameInfo.isVfr ? 'VFR' : 'CFR'})` : "Native source frame (use , / . or ‹ / › to step)"}
-                                    >
-                                        {nativeFrameInfo ? `F ${nativeFrameInfo.frameNumber}` : "F —"}
-                                    </span>
-                                </>
-                            )}
                             <span aria-hidden="true" className="tpe-transport-divider" />
                             <button
                                 ref={telemetryBtnRef}

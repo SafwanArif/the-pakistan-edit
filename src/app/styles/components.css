@@ -959,14 +959,11 @@
   .tpe-transport-row { gap: 6px; }
 }
 .tpe-transport-left { gap: 8px; }
-.tpe-transport-nav { gap: 3px; }
-.tpe-transport-step-btn { inline-size: 20px; block-size: 24px; padding: 0; font-size: 13px; line-height: 1; background: var(--ui-surface-subtle); border: 1px solid var(--ui-border); border-radius: 5px; color: var(--ui-text-secondary); &:hover:not(:disabled) { border-color: var(--ui-accent-border); color: var(--ui-accent); } }
 .tpe-transport-play { inline-size: 26px; block-size: 26px; border-radius: 50%; background: var(--ui-accent); color: #000; border: 1px solid var(--ui-accent); flex-shrink: 0; &[data-playing="true"] { background: var(--ui-accent-subtle); color: var(--ui-accent); } }
 .tpe-transport-readout { font-family: monospace; font-size: 11px; font-weight: 800; gap: 5px; background: var(--ui-surface-subtle); border: 1px solid var(--ui-border); border-radius: 6px; padding: 2px 7px; }
 .tpe-transport-time-input { inline-size: 48px; font-family: monospace; font-size: 11px; font-weight: 800; color: var(--ui-accent); text-align: center; }
 .tpe-transport-slash { color: var(--ui-text-dim); font-size: 10px; }
 .tpe-transport-dur { font-size: 10px; font-weight: 900; color: var(--ui-accent); &[data-met="true"] { color: var(--ui-indicator); } }
-.tpe-transport-frame { font-size: 9.5px; font-weight: 800; color: var(--ui-text-secondary); white-space: nowrap; }
 .tpe-transport-divider { inline-size: 1px; block-size: 12px; background: var(--ui-border); margin-inline: 2px; }
 .tpe-transport-telemetry { font-family: monospace; font-size: 9px; font-weight: 800; letter-spacing: 0.04em; padding: 0 2px; white-space: nowrap; transition: color 0.15s ease; &[data-playing="true"] { transition: none; } }
 .tpe-transport-history { padding: 1px; gap: 1px; }

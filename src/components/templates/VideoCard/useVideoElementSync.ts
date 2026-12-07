@@ -274,9 +274,11 @@ export const useVideoElementSync = ({
         if (standby) standby.muted = true;
     });
 
+    const scenesMuteKey = (draft.scenes || []).map((s) => (s.muteAudio ? '1' : '0')).join('');
+
     useEffect(() => {
         onSyncAudioLevels();
-    }, [effectiveMuted, draft.volume, isPlaying, playbackProfile, isCompanionFallback, hasVideoElement, videoSrc, useStandbyDeck]);
+    }, [effectiveMuted, draft.volume, scenesMuteKey, isPlaying, playbackProfile, isCompanionFallback, hasVideoElement, videoSrc, useStandbyDeck]);
 
     const scheduleTrailingScrubFlush = (waitMs: number) => {
         clearTimerRef(scrubThrottleTimerRef);

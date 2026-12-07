@@ -1330,4 +1330,17 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         expect(stepTimelineToNativeFrame(ytdlpVfrDraft, 0.0548, -1)).toBeCloseTo(0.018, 6);
         expect(getNativeFrameInfo(ytdlpVfrDraft, 0.098)).toEqual({ frameNumber: 2, mediaTime: 0.098, fps: 25, isVfr: true });
     });
+
+    it("forces audioGain === 0 mid-scene and across fade edges when scene.muteAudio is enabled", () => {
+        const mutedDraft = makeDraft({
+            scenes: [
+                { id: "s1", title: "Hook", duration: 4 },
+                { id: "s2", title: "Muted B-Roll", duration: 6, mediaUrl: "/broll.mp4", fadeIn: true, fadeOut: true, muteAudio: true },
+            ],
+        });
+        expect(evaluateSceneTransition(mutedDraft, 4.05).audioGain).toBe(0);
+        expect(evaluateSceneTransition(mutedDraft, 7.0).audioGain).toBe(0);
+        expect(evaluateSceneTransition(mutedDraft, 9.95).audioGain).toBe(0);
+        expect(evaluateSceneTransition(mutedDraft, 2.0).audioGain).toBe(1);
+    });
 });

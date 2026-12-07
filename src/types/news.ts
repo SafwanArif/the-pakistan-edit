@@ -55,6 +55,7 @@ export type VideoKeyframe = SmoothVideoKeyframe | CutVideoKeyframe;
 export interface SourceFrameIndex {
     mediaUrl: string; fps: number; nominalFps: number; startTime: number; duration: number;
     frameCount: number; cfr: boolean; keyframes: number[]; pts: number[];
+    audioPeaks?: number[];
 }
 
 export interface SourceMediaInfo {
@@ -71,7 +72,7 @@ export interface TimelineScene {
     mediaType?: "video" | "image"; mediaUrl?: string; mediaName?: string;
     sourceName?: string; creditName?: string; clipStartOffset?: number;
     fadeOut?: boolean; fadeOutPreset?: FadePresetMode; fadeIn?: boolean; fadeInPreset?: FadePresetMode;
-    showSubtitles?: boolean; shareHookText?: boolean;
+    showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean;
 }
 
 export const DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";

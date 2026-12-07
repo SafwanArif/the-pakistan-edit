@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { DEFAULT_OUTRO_CTA } from "@/types/news";
+import { clamp, DEFAULT_OUTRO_CTA } from "@/types/news";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 
@@ -20,6 +20,7 @@ interface TimelineOutroCardProps {
     outroStart: number;
     isOutroActive: boolean;
     onSeekOutro: (t: number) => void;
+    onChangeOutroDuration?: (nextDur: number) => void;
     onToggleOutroSheen?: () => void;
     onToggleOutroSheenDirection?: () => void;
     onRemoveOutro: () => void;
@@ -60,6 +61,7 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     outroStart,
     isOutroActive,
     onSeekOutro,
+    onChangeOutroDuration,
     onToggleOutroSheen,
     onToggleOutroSheenDirection,
     onRemoveOutro,
@@ -78,7 +80,33 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                 {isOutroActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
             </div>
             <div className="tpe-flex-row tpe-scene-card-head-left" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
-                <span className="tpe-tabular-nums tpe-outro-dur">{outroDuration}s</span>
+                {onChangeOutroDuration ? (
+                    <div className="tpe-flex-row tpe-scene-dur-group" role="group" aria-label="Outro duration">
+                        <button
+                            type="button"
+                            disabled={outroDuration <= 2}
+                            aria-label="Decrease Outro duration 1s"
+                            onClick={() => onChangeOutroDuration(clamp(Math.round(outroDuration - 1), 2, 10))}
+                            className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step"
+                            title="Decrease Outro 1s"
+                        >
+                            -
+                        </button>
+                        <span className="tpe-tabular-nums tpe-outro-dur">{outroDuration}s</span>
+                        <button
+                            type="button"
+                            disabled={outroDuration >= 10}
+                            aria-label="Increase Outro duration 1s"
+                            onClick={() => onChangeOutroDuration(clamp(Math.round(outroDuration + 1), 2, 10))}
+                            className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step"
+                            title="Increase Outro 1s"
+                        >
+                            +
+                        </button>
+                    </div>
+                ) : (
+                    <span className="tpe-tabular-nums tpe-outro-dur">{outroDuration}s</span>
+                )}
                 <button
                     type="button"
                     aria-label="Remove Outro"

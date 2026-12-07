@@ -12,16 +12,16 @@ const LOCAL_FLAGS: Readonly<Record<string, string>> = {
     "🇬🇷": "/assets/flags/gr.png", "🇺🇳": "/assets/flags/un.png",
 };
 
-const APPLE_EMOJI_CDN = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64";
+const FLAG_PROXY_BASE = "/api/assets/flag";
 const FLAG_RE = /^(?:[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,}\u{E007F})$/u;
 
-/** Resolves a Unicode country or subdivision flag to a local PNG first, else Apple CDN PNG. */
+/** Resolves a Unicode country or subdivision flag to a local PNG first, else same-origin cached Apple proxy PNG. */
 export const resolveFlagSrc = (flag: string): string | undefined => {
     const local = LOCAL_FLAGS[flag];
     if (local) return local;
     if (!FLAG_RE.test(flag)) return undefined;
     const unified = Array.from(flag, (ch) => (ch.codePointAt(0) ?? 0).toString(16)).join("-");
-    return `${APPLE_EMOJI_CDN}/${unified}.png`;
+    return `${FLAG_PROXY_BASE}/${unified}`;
 };
 
 type StyledTokenType = 'bold' | 'italic' | 'gold' | 'green' | 'highlight' | 'whiteHighlight';

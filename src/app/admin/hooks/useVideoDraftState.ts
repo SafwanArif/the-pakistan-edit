@@ -468,11 +468,30 @@ export const useVideoDraftState = () => {
                 })();
             }
 
-            // Lazily rehydrate sourceFrameIndex in memory without bloating IndexedDB
+            // Lazily rehydrate sourceFrameIndex (and backfill audioPeaks on older cached clips) without bloating IndexedDB
             if (draft.sourceFrameLogUrl && !draft.sourceFrameIndex) {
                 const frameUrl = draft.sourceFrameLogUrl;
-                void fetchSourceFrameIndex(frameUrl, ac.signal).then((idx) => {
-                    if (!cancelled && idx) setVideoDraft((curr) => (curr.sourceFrameLogUrl === frameUrl ? { ...curr, sourceFrameIndex: idx } : curr));
+                void fetchSourceFrameIndex(frameUrl, ac.signal).then(async (idx) => {
+                    if (cancelled || !idx) return;
+                    setVideoDraft((curr) => (curr.sourceFrameLogUrl === frameUrl ? { ...curr, sourceFrameIndex: idx } : curr));
+                    if (!idx.audioPeaks?.length && draft.videoUrl?.startsWith("/api/video/ingest")) {
+                        const mediaId = URL.canParse(draft.videoUrl, "http://localhost")
+                            ? new URL(draft.videoUrl, "http://localhost").searchParams.get("id")
+                            : null;
+                        if (!mediaId) return;
+                        try {
+                            const res = await fetch(`/api/video/ingest?waveform=${encodeURIComponent(mediaId)}`, { signal: ac.signal });
+                            if (!res.ok || cancelled) return;
+                            const body = await res.json() as { peaks?: number[] };
+                            const peaks = Array.isArray(body.peaks) && body.peaks.length ? body.peaks : undefined;
+                            if (!peaks) return;
+                            setVideoDraft((curr) => (
+                                curr.sourceFrameLogUrl === frameUrl && curr.sourceFrameIndex
+                                    ? { ...curr, sourceFrameIndex: { ...curr.sourceFrameIndex, audioPeaks: peaks } }
+                                    : curr
+                            ));
+                        } catch { /* non-fatal waveform backfill */ }
+                    }
                 }).catch(() => {});
             }
 

@@ -38,10 +38,10 @@ describe("HighlightedText tokenize — editorial syntax, multiline, flags & soci
         ]);
     });
 
-    it("resolves local Apple flag PNGs first and falls back to emoji-datasource-apple CDN URLs", () => {
+    it("resolves local Apple flag PNGs first and falls back to same-origin Apple proxy URLs", () => {
         expect(resolveFlagSrc("🇵🇰")).toBe("/assets/flags/pk.png");
-        expect(resolveFlagSrc("🇹🇷")).toBe("https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64/1f1f9-1f1f7.png");
-        expect(resolveFlagSrc("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe("https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64/1f3f4-e0067-e0062-e0065-e006e-e0067-e007f.png");
+        expect(resolveFlagSrc("🇹🇷")).toBe("/api/assets/flag/1f1f9-1f1f7");
+        expect(resolveFlagSrc("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe("/api/assets/flag/1f3f4-e0067-e0062-e0065-e006e-e0067-e007f");
         expect(resolveFlagSrc("🔥")).toBeUndefined();
     });
 

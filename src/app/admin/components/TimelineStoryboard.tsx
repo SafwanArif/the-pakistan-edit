@@ -119,6 +119,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const carouselItemCount = scenes.length + (draft.enableOutro ? 1 : 0);
 
     const sceneBoundaries = getSceneBoundaries(scenes);
+    const sceneSpans = getSceneMediaSpans(scenes);
+    const clipDuration = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
     const { hasReHook, storyIdx, preStoryDur, storyOffset } = getTimelineStructure(scenes);
     const sceneSubtitlesList = (() => {
         if (!draft.subtitles?.length) return sceneBoundaries.map(() => []);
@@ -312,6 +314,10 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const handleRemoveOutro = () => {
         onChange({ ...draftRef.current, enableOutro: false });
+    };
+
+    const handleChangeOutroDuration = (nextDur: number) => {
+        onChange({ ...draftRef.current, outroDuration: clamp(Math.round(nextDur), 2, 10) });
     };
 
     const handleAddReHook = () => {
@@ -532,6 +538,9 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 reHookAnchored={reHookAnchored}
                                 hasVideo={hasVideo}
                                 videoDuration={draft.videoDuration}
+                                clipDuration={clipDuration}
+                                mediaStart={sceneSpans[idx]?.mediaStart ?? 0}
+                                audioPeaks={draft.sourceFrameIndex?.audioPeaks}
                                 hasSubtitles={hasSubtitles}
                                 globalShowSubtitles={globalShowSubtitles}
                                 keyframes={draft.keyframes}
@@ -578,6 +587,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 outroStart={outroStart}
                                 isOutroActive={isOutroActive}
                                 onSeekOutro={seekTo}
+                                onChangeOutroDuration={handleChangeOutroDuration}
                                 onToggleOutroSheen={handleToggleOutroSheen}
                                 onToggleOutroSheenDirection={handleToggleOutroSheenDirection}
                                 onRemoveOutro={handleRemoveOutro}

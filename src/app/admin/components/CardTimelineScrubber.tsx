@@ -3,6 +3,8 @@
 import React, { useRef } from "react";
 import { type VideoKeyframe, formatTimecode, clamp, round1, round2 } from "@/types/news";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
+import { TimelineWaveformCanvas } from "./TimelineWaveformCanvas";
+import { sampleSceneTimelineWaveform } from "../utils/waveformPeaks";
 import { resolveSliderKeyValue, setTextFast, stopEventPropagation } from "../utils/domUtils";
 import { useLiveClockEffect, useTimelineTrackScrub } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
@@ -19,6 +21,10 @@ interface CardTimelineScrubberProps {
     keyframes?: VideoKeyframe[];
     fadeInDur?: number;
     fadeOutDur?: number;
+    audioPeaks?: readonly number[];
+    clipDuration?: number;
+    mediaStart?: number;
+    isWaveformMuted?: boolean;
     onSeek: (time: number) => void;
     onScrubStart?: () => void;
     onScrubMove?: (time: number) => void;
@@ -28,7 +34,7 @@ interface CardTimelineScrubberProps {
 /** Full-width per-card timeline scrubber with playhead, fade cues, keyframe diamonds, and 120Hz active timecode. */
 export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = ({
     sceneLabel, start, end, duration, localTime, liveClock, isSceneActive,
-    isPlaying = false, keyframes = [], fadeInDur = 0, fadeOutDur = 0, onSeek, onScrubStart, onScrubMove, onScrubEnd,
+    isPlaying = false, keyframes = [], fadeInDur = 0, fadeOutDur = 0, audioPeaks, clipDuration = 0, mediaStart = 0, isWaveformMuted = false, onSeek, onScrubStart, onScrubMove, onScrubEnd,
 }) => {
     const trackRef = useRef<HTMLDivElement>(null);
     const fillRef = useRef<HTMLDivElement>(null);
@@ -127,6 +133,14 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = ({
                     title={`Scrub inside ${sceneLabel} (${formatTimecode(safeStart)} – ${formatTimecode(resolvedEnd)})`}
                 >
                     <div className="tpe-card-scrubber-rail">
+                        {!isWaveformMuted && audioPeaks?.length && clipDuration > 0 ? (
+                            <TimelineWaveformCanvas
+                                peaks={audioPeaks}
+                                waveformKey={`${clipDuration}:${mediaStart}:${safeDuration}:${isWaveformMuted ? 1 : 0}`}
+                                color="rgba(255, 255, 255, 0.24)"
+                                sampleBars={(barCount) => sampleSceneTimelineWaveform(audioPeaks, clipDuration, mediaStart, safeDuration, barCount, isWaveformMuted)}
+                            />
+                        ) : null}
                         {fadeInPct > 0 && <div className="tpe-card-scrubber-fade" data-side="left" style={{ inlineSize: `${fadeInPct}%` }} />}
                         {fadeOutPct > 0 && <div className="tpe-card-scrubber-fade" data-side="right" style={{ inlineSize: `${fadeOutPct}%` }} />}
                         <div

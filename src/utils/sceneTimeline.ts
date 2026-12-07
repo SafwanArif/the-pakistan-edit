@@ -338,6 +338,8 @@ export const evaluateSceneTransitionInto = (
     if (!lastSpan || currentTime > lastSpan.end) return out;
 
     const sp = findSceneSpanAtTime(spans, currentTime)!;
+    const sceneMuted = Boolean(scenes[sp.idx]?.muteAudio);
+    if (sceneMuted) out.audioGain = 0;
     const nearStart = currentTime - sp.start <= MAX_FADE_WINDOW_SEC;
     const nearEnd = sp.end - currentTime <= MAX_FADE_WINDOW_SEC;
     if (!nearStart && !nearEnd) return out;
@@ -358,7 +360,7 @@ export const evaluateSceneTransitionInto = (
     const { inAudioMode, outAudioMode } = resolveAudioModesWithStruct(scenes, sp.idx, Boolean(draft.enableOutro), struct, anchored, curFade);
     const mode = isInEdge ? inAudioMode : outAudioMode;
     out.fade = fade;
-    out.audioGain = mode === "full" ? getBreathDipAudioGain(fade, true) : (mode === "breath" ? getBreathDipAudioGain(fade, false) : 1);
+    out.audioGain = sceneMuted ? 0 : (mode === "full" ? getBreathDipAudioGain(fade, true) : (mode === "breath" ? getBreathDipAudioGain(fade, false) : 1));
     return out;
 };
 

@@ -82,6 +82,9 @@ interface SceneStoryboardCardProps {
     reHookAnchored: boolean;
     hasVideo: boolean;
     videoDuration?: number;
+    clipDuration?: number;
+    mediaStart?: number;
+    audioPeaks?: readonly number[];
     hasSubtitles: boolean;
     globalShowSubtitles: boolean;
     keyframes?: VideoKeyframe[];
@@ -147,6 +150,9 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     reHookAnchored,
     hasVideo,
     videoDuration,
+    clipDuration,
+    mediaStart,
+    audioPeaks,
     hasSubtitles,
     globalShowSubtitles,
     keyframes,
@@ -365,6 +371,10 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     keyframes={keyframes}
                     fadeInDur={rf.inDur}
                     fadeOutDur={rf.outDur}
+                    audioPeaks={audioPeaks}
+                    clipDuration={clipDuration ?? videoDuration}
+                    mediaStart={mediaStart}
+                    isWaveformMuted={!isVideoMode || Boolean(scene.mediaUrl) || Boolean(scene.muteAudio)}
                     onSeek={onSeekTo}
                     onScrubStart={onScrubStart}
                     onScrubMove={onScrubMove}
@@ -424,11 +434,23 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         UPLOAD
                         <input type="file" className="tpe-sr-only" accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp" onChange={(e) => { const f = e.target.files?.[0]; if (f) onSceneMediaUpload(idx, f); e.target.value = ''; }} />
                     </label>
+                    {isVideoMode && Boolean(scene.mediaUrl) && (
+                        <button
+                            type="button"
+                            aria-pressed={Boolean(scene.muteAudio)}
+                            onClick={() => onUpdateScene(idx, { muteAudio: !scene.muteAudio })}
+                            className="tpe-mode-btn tpe-scene-pill-btn"
+                            data-active={Boolean(scene.muteAudio)}
+                            title="Mute or unmute custom B-roll clip audio for this scene"
+                        >
+                            {scene.muteAudio ? "🔇 MUTED" : "🔊 AUDIO"}
+                        </button>
+                    )}
                     {scene.mediaUrl && (
                         <button
                             type="button"
                             aria-label="Revert to master clip"
-                            onClick={() => onUpdateScene(idx, { mediaUrl: undefined, mediaName: undefined, ...(hasVideo ? { mediaType: 'video' } : {}) })}
+                            onClick={() => onUpdateScene(idx, { mediaUrl: undefined, mediaName: undefined, muteAudio: undefined, ...(hasVideo ? { mediaType: 'video' } : {}) })}
                             className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn"
                             data-size="xs"
                             title="Revert to master clip"
@@ -456,6 +478,9 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.reHookAnchored === next.reHookAnchored
     && prev.hasVideo === next.hasVideo
     && prev.videoDuration === next.videoDuration
+    && prev.clipDuration === next.clipDuration
+    && prev.mediaStart === next.mediaStart
+    && prev.audioPeaks === next.audioPeaks
     && prev.hasSubtitles === next.hasSubtitles
     && prev.globalShowSubtitles === next.globalShowSubtitles
     && prev.keyframes === next.keyframes

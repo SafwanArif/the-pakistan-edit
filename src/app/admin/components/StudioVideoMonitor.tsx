@@ -562,6 +562,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         duration={duration} currentTime={activeDisplayTime} liveClock={liveClock} isPlaying={isPlaying} sceneMarkers={sceneMarkers}
                         keyframes={draft.keyframes} outroDuration={draft.outroDuration} enableOutro={draft.enableOutro}
                         showKeyframesLane={activeToolTab === 'keyframes'}
+                        waveformDraft={draft} audioPeaks={draft.sourceFrameIndex?.audioPeaks}
                         clipDuration={draft.videoDuration} bodyMediaSlices={bodyMediaSlices} bodyStartSec={bodyStartSec}
                         hookDuration={timelineStruct.hookDur} hookOffset={timelineStruct.hookOffset}
                         rehookDuration={timelineStruct.rehookDur} rehookOffset={timelineStruct.rehookOffset}

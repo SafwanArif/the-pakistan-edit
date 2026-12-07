@@ -331,4 +331,13 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(master).not.toContain("TP=-1.0");
         expect(master).not.toContain("highpass=f=80");
     });
+
+    it("emits anullsrc silence when scenes[i].muteAudio is true even on unmuted audio sources", () => {
+        const draft = createDefaultVideoDraft();
+        draft.scenes = [{ id: "s0", title: "Muted B-Roll", duration: 4, mediaUrl: "/broll.mp4", muteAudio: true }];
+        const ctx = makeSceneFilterCtx(draft);
+        ctx.srcHasAudio = true;
+        const stage = buildSceneFilterStages(ctx);
+        expect(stage.filters.some((f) => f.includes("anullsrc=r=48000:cl=stereo:d=4.000"))).toBe(true);
+    });
 });

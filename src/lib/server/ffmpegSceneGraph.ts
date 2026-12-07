@@ -397,7 +397,8 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
 
     const aLabel = `a_sc_${i}`;
     const aInputPad = customLoopAudioSource ? `[${customLoopAudioSource}]` : `[${mediaIdx}:a]`;
-    const vol = draft.isMuted ? 0 : clamp(Number.isFinite(draft.volume) ? draft.volume! : 1, 0, 1);
+    const sceneMuted = Boolean(scenes[i]?.muteAudio);
+    const vol = (draft.isMuted || sceneMuted) ? 0 : clamp(Number.isFinite(draft.volume) ? draft.volume! : 1, 0, 1);
     if (isImage || !srcHasAudio || vol === 0) {
         filters.push(`anullsrc=r=48000:cl=stereo:d=${durStr}[${aLabel}]`);
     } else {

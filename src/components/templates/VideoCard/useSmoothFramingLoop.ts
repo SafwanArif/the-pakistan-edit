@@ -301,7 +301,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             const audioEl = o.audioOutputRef?.current ?? video;
             if (audioEl && !o.isImage && !audioEl.muted) {
                 const nextVol = clamp((o.draft.volume ?? 1) * audioGain, 0, 1);
-                if (audioEl !== lastAudioEl || Number.isNaN(lastWrittenVol) || Math.abs(lastWrittenVol - nextVol) > 0.015 || (nextVol === 1 && lastWrittenVol < 0.999)) {
+                if (audioEl !== lastAudioEl || Number.isNaN(lastWrittenVol) || Math.abs(lastWrittenVol - nextVol) > 0.015 || (nextVol === 1 && lastWrittenVol < 0.999) || (nextVol === 0 && lastWrittenVol > 0.001)) {
                     lastAudioEl = audioEl;
                     lastWrittenVol = nextVol;
                     audioEl.volume = nextVol;

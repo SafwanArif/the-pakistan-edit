@@ -341,6 +341,7 @@ interface SpawnExecOptions {
     timeoutMs?: number;
     maxStdoutBytes?: number;
     onStdoutLine?: (line: string) => void;
+    onStdoutBuffer?: (chunk: Buffer) => void;
     onStderrLine?: (line: string) => void;
 }
 
@@ -371,7 +372,7 @@ export const spawnExec = (
         if (options.signal?.aborted) { reject(new Error(`${bin} aborted`)); return; }
 
         const child = spawn(bin, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-        child.stdout.setEncoding("utf8");
+        if (!options.onStdoutBuffer) child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         let stdout = "";
         let stderr = "";
@@ -422,8 +423,13 @@ export const spawnExec = (
         const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES;
         let stdoutBytes = 0;
 
-        child.stdout.on("data", (text: string) => {
+        child.stdout.on("data", (chunk: Buffer | string) => {
             if (settled || killReason !== null) return;
+            if (options.onStdoutBuffer) {
+                options.onStdoutBuffer(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+                return;
+            }
+            const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
             if (outSplitter) {
                 outSplitter.push(text);
                 return;

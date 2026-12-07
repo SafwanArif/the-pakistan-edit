@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { type VideoKeyframe, type BodyMediaSlice, formatTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
+import { type VideoDraft, type VideoKeyframe, type BodyMediaSlice, formatTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
+import { TimelineWaveformCanvas } from "./TimelineWaveformCanvas";
+import { sampleMasterTimelineWaveform } from "../utils/waveformPeaks";
 import { isActivationKey, isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture, setTextFast } from "../utils/domUtils";
 import { useLiveClockEffect, useTimelineTrackScrub } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
@@ -85,6 +87,8 @@ interface MainTimelineScrubberProps {
     outroDuration?: number;
     enableOutro?: boolean;
     showKeyframesLane?: boolean;
+    waveformDraft?: VideoDraft;
+    audioPeaks?: readonly number[];
     clipDuration?: number;
     bodyMediaSlices?: readonly BodyMediaSlice[];
     bodyStartSec?: number;
@@ -116,6 +120,8 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     outroDuration = 5,
     enableOutro = false,
     showKeyframesLane = true,
+    waveformDraft,
+    audioPeaks,
     clipDuration = 0,
     bodyMediaSlices = [],
     bodyStartSec = 0,
@@ -368,6 +374,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         : [];
 
     const hasHandles = handleItems.length > 0;
+    const waveformKey = waveformDraft
+        ? `${(waveformDraft.scenes || []).map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.mediaType ?? ''}:${s.mediaUrl ? 1 : 0}:${s.muteAudio ? 1 : 0}`).join('|')}|${waveformDraft.videoDuration ?? ''}|${waveformDraft.enableOutro ? waveformDraft.outroDuration : 0}`
+        : "";
 
     return (
         <div dir="ltr" className="tpe-main-scrubber-wrap" data-handles={hasHandles}>
@@ -404,6 +413,15 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                 {/* Main Lane: Segmented Angle-Card Blocks */}
                 <div className="tpe-main-scrubber-rail">
                     <MainTimelineSegments sceneMarkers={sceneMarkers} outroPct={outroPct} activeSegIdx={activeSegIdx} isOutroActive={isOutroActive} />
+
+                    {waveformDraft && audioPeaks?.length ? (
+                        <TimelineWaveformCanvas
+                            peaks={audioPeaks}
+                            waveformKey={waveformKey}
+                            color="rgba(209, 168, 75, 0.28)"
+                            sampleBars={(barCount) => sampleMasterTimelineWaveform(waveformDraft, audioPeaks, barCount)}
+                        />
+                    ) : null}
 
                     {/* Hook / Re-Hook Source Clip Span Highlights (GPU translate3d + scaleX) */}
                     {handleItems.map((h) => h.widthPct > 0 && (

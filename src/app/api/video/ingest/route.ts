@@ -77,6 +77,90 @@ const computeGopStats = (frameIndex: SourceFrameIndex | null, durationSec: numbe
     };
 };
 
+const WAVEFORM_SAMPLE_RATE = 2000;
+const WAVEFORM_DEFAULT_BINS = 480;
+
+/** Extracts normalized mono peak amplitudes (`0..1`) via streaming 2kHz Float32 PCM pipe without buffering full audio. */
+const extractAudioWaveformPeaks = async (
+    mp4Path: string,
+    durationSec: number,
+    signal?: AbortSignal,
+    bins = WAVEFORM_DEFAULT_BINS
+): Promise<number[] | undefined> => {
+    const targetBins = Math.max(16, Math.trunc(bins));
+    const fixedBins = durationSec > 0 && Number.isFinite(durationSec);
+    const fixedArr = fixedBins ? new Float32Array(targetBins) : null;
+    const samplesPerBin = fixedBins ? Math.max(1, (durationSec * WAVEFORM_SAMPLE_RATE) / targetBins) : 100;
+    const blockPeaks: number[] = [];
+    let blockPeak = 0;
+    let blockSamples = 0;
+    let sampleIdx = 0;
+    let carry: Buffer = Buffer.alloc(0);
+
+    try {
+        await spawnExec("ffmpeg", [
+            "-v", "error", "-i", mp4Path, "-vn", "-sn", "-dn",
+            "-ac", "1", "-ar", String(WAVEFORM_SAMPLE_RATE), "-f", "f32le", "pipe:1",
+        ], {
+            signal,
+            timeoutMs: 20_000,
+            onStdoutBuffer: (chunk) => {
+                const buf = carry.length > 0 ? Buffer.concat([carry, chunk]) : chunk;
+                const alignedLen = buf.length - (buf.length % 4);
+                carry = alignedLen < buf.length ? Buffer.from(buf.subarray(alignedLen)) : Buffer.alloc(0);
+                if (alignedLen <= 0) return;
+                const view = new DataView(buf.buffer, buf.byteOffset, alignedLen);
+                for (let off = 0; off < alignedLen; off += 4) {
+                    const sample = view.getFloat32(off, true);
+                    const abs = Number.isFinite(sample) ? Math.abs(sample) : 0;
+                    if (fixedArr) {
+                        const binIdx = Math.min(targetBins - 1, Math.floor(sampleIdx / samplesPerBin));
+                        if (abs > fixedArr[binIdx]!) fixedArr[binIdx] = abs;
+                        sampleIdx++;
+                    } else {
+                        if (abs > blockPeak) blockPeak = abs;
+                        blockSamples++;
+                        if (blockSamples >= samplesPerBin) {
+                            blockPeaks.push(blockPeak);
+                            blockPeak = 0;
+                            blockSamples = 0;
+                        }
+                    }
+                }
+            },
+        });
+    } catch (err) {
+        if (signal?.aborted) throw err;
+        return undefined;
+    }
+
+    if (!fixedArr && blockSamples > 0) blockPeaks.push(blockPeak);
+
+    const rawBins = fixedArr
+        ? fixedArr
+        : (() => {
+            if (!blockPeaks.length) return null;
+            const out = new Float32Array(targetBins);
+            for (let b = 0; b < targetBins; b++) {
+                const start = Math.floor((b / targetBins) * blockPeaks.length);
+                const end = Math.max(start + 1, Math.floor(((b + 1) / targetBins) * blockPeaks.length));
+                let peak = 0;
+                for (let j = start; j < end; j++) if ((blockPeaks[j] ?? 0) > peak) peak = blockPeaks[j]!;
+                out[b] = peak;
+            }
+            return out;
+        })();
+
+    if (!rawBins) return undefined;
+    let maxPeak = 0;
+    for (let i = 0; i < rawBins.length; i++) if (rawBins[i]! > maxPeak) maxPeak = rawBins[i]!;
+    if (maxPeak <= 1e-6) return undefined;
+
+    const peaks = new Array<number>(rawBins.length);
+    for (let i = 0; i < rawBins.length; i++) peaks[i] = Math.round((rawBins[i]! / maxPeak) * 1000) / 1000;
+    return peaks;
+};
+
 const extractAudioSidecar = async (mp4Path: string, signal?: AbortSignal): Promise<void> => {
     const sidecarPath = `${mp4Path}${AUDIO_SIDECAR_SUFFIX}`;
     try {
@@ -180,20 +264,22 @@ const runLosslessVideoIngest = async (
         await withExportSlot(runEncode, signal);
     }
 
-    onStage?.(inlineAudioSidecar ? "INDEXING SOURCE FRAMES..." : "INDEXING SOURCE FRAMES & AUDIO RAIL...");
-    const [frameIndex] = await Promise.all([
+    onStage?.(inlineAudioSidecar ? "INDEXING SOURCE FRAMES & WAVEFORM..." : "INDEXING SOURCE FRAMES, WAVEFORM & AUDIO RAIL...");
+    const [frameIndex, audioPeaks] = await Promise.all([
         probeSourceFrameIndex(outputPath, "", fps, mediaInfo.exactFps, signal),
+        mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, durationSec, signal) : Promise.resolve(undefined),
         mediaInfo.hasAudio && !inlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
     ]);
-    const resolvedDuration = durationSec > 0 ? durationSec : (frameIndex?.duration ?? 0);
+    const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
+    const resolvedDuration = durationSec > 0 ? durationSec : (enrichedFrameIndex?.duration ?? 0);
     return {
         fps,
         duration: resolvedDuration,
-        frameIndex,
+        frameIndex: enrichedFrameIndex,
         mediaInfo: {
             ...mediaInfo,
             ...(canCopyVideo ? {} : { videoCodec: "h264" }),
-            ...computeGopStats(frameIndex, resolvedDuration),
+            ...computeGopStats(enrichedFrameIndex, resolvedDuration),
             moovBeforeMdat: true,
             container: "mp4",
         },
@@ -382,6 +468,46 @@ const serveFrameIndexRequest = async (request: Request, frameIndexName: string, 
     }
 };
 
+const serveWaveformRequest = async (request: Request, mediaId: string): Promise<Response> => {
+    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
+    const unpin = pinCachedMedia([mediaId]);
+    try {
+        const baseName = path.basename(mediaId);
+        const mp4Path = path.join(CACHE_DIR, baseName);
+        const frameIndexPath = path.join(CACHE_DIR, `${baseName}${FRAME_LOG_SUFFIX}`);
+        let parsedFrameIndex: (SourceFrameIndex & Record<string, unknown>) | null = null;
+        try {
+            const rawJson = await fs.promises.readFile(frameIndexPath, "utf8");
+            parsedFrameIndex = JSON.parse(rawJson) as SourceFrameIndex & Record<string, unknown>;
+            if (Array.isArray(parsedFrameIndex.audioPeaks) && parsedFrameIndex.audioPeaks.length > 0) {
+                return NextResponse.json({ peaks: parsedFrameIndex.audioPeaks }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+            }
+        } catch { /* no cached frame index yet */ }
+
+        const stat = await fs.promises.stat(mp4Path).catch(() => null);
+        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
+
+        const knownDur = parsedFrameIndex && Number.isFinite(parsedFrameIndex.duration) && parsedFrameIndex.duration > 0
+            ? parsedFrameIndex.duration
+            : (await probeMediaFile(mp4Path, { signal: request.signal })).durationSec;
+        const peaks = await extractAudioWaveformPeaks(mp4Path, knownDur, request.signal);
+        if (peaks?.length && parsedFrameIndex) {
+            const tmpPath = `${frameIndexPath}.tmp-${crypto.randomUUID()}`;
+            try {
+                await fs.promises.writeFile(tmpPath, JSON.stringify({ ...parsedFrameIndex, audioPeaks: peaks }), "utf8");
+                await fs.promises.rename(tmpPath, frameIndexPath);
+            } catch {
+                await fs.promises.unlink(tmpPath).catch(() => {});
+            }
+        }
+        return NextResponse.json({ peaks: peaks ?? [] }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+    } catch (error) {
+        return handleRouteError(request, error, "WAVEFORM_EXTRACT_ERROR", "Waveform extraction failed");
+    } finally {
+        unpin();
+    }
+};
+
 /** Handles metadata preflight probes without allocating a file stream. */
 export async function HEAD(request: Request) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
@@ -399,8 +525,11 @@ export async function HEAD(request: Request) {
 /** Streams stored studio videos with cancellation-safe HTTP 206 Partial Content byte ranges. */
 export async function GET(request: Request) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
-    const frameIndexName = new URL(request.url).searchParams.get("frameIndex") || "";
+    const reqUrl = new URL(request.url);
+    const frameIndexName = reqUrl.searchParams.get("frameIndex") || "";
     if (frameIndexName) return serveFrameIndexRequest(request, frameIndexName, false);
+    const waveformId = reqUrl.searchParams.get("waveform") || "";
+    if (waveformId) return serveWaveformRequest(request, waveformId);
 
     const resolved = await resolveMediaFile(request);
     if (resolved instanceof NextResponse) return resolved;

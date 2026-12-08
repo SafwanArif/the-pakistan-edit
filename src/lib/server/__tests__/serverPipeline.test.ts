@@ -3,13 +3,16 @@ import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, in
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
+    buildCropFfmpegArgs,
     buildIngestFfmpegArgs,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
+    parseCropdetectBoxes,
     parseFfmpegProgressPercent,
     parseVideoFrameRate,
     parseWhisperProgressLine,
+    resolveDetectedLetterboxCrop,
     withExportSlot,
 } from "@/lib/server/videoMedia";
 import {
@@ -371,5 +374,74 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(fallbackMkv.join(" ")).toContain("-c:v libx264 -crf 14 -preset fast -pix_fmt yuv420p");
         expect(fallbackMkv.join(" ")).not.toContain("nvenc");
         expect(fallbackMkv.join(" ")).not.toContain("videotoolbox");
+    });
+
+    it("parses cropdetect lines and skips malformed or negative boxes", () => {
+        const stderr = [
+            "[Parsed_cropdetect_0 @ 000001] x1:0 x2:1919 y1:138 y2:941 w:1920 h:804 x:0 y:138 pts:12000 crop=1920:804:0:138",
+            "[Parsed_cropdetect_0 @ 000001] x1:1920 x2:0 y1:1080 y2:0 w:-16 h:-16 x:1920 y:1080 pts:0 crop=-16:-16:1920:1080",
+            "[Parsed_cropdetect_0 @ 000001] w:16 h:16 x:952 y:532 crop=16:16:952:532",
+        ].join("\n");
+        expect(parseCropdetectBoxes(stderr)).toEqual([
+            { x: 0, y: 138, width: 1920, height: 804 },
+            { x: 952, y: 532, width: 16, height: 16 },
+        ]);
+    });
+
+    it("resolves symmetric widescreen letterbox & pillarbox bars while rejecting dark-sky or noise false positives", () => {
+        // 2.39:1 scope inside 1920x1080 with one blank black probe frame and one slightly darker top/bottom frame
+        expect(resolveDetectedLetterboxCrop([
+            { x: 952, y: 532, width: 16, height: 16 },
+            { x: 0, y: 140, width: 1920, height: 800 },
+            { x: 0, y: 138, width: 1920, height: 804 },
+        ], 1920, 1080)).toEqual({ x: 0, y: 138, width: 1920, height: 804 });
+
+        // Asymmetric dark-sky frame (top=200, bottom=0) must be rejected
+        expect(resolveDetectedLetterboxCrop([
+            { x: 0, y: 200, width: 1920, height: 880 },
+        ], 1920, 1080)).toBeUndefined();
+
+        // Noise crop (< 4% reduction) must be rejected
+        expect(resolveDetectedLetterboxCrop([
+            { x: 0, y: 10, width: 1920, height: 1060 },
+        ], 1920, 1080)).toBeUndefined();
+
+        // 4:3 pillarboxes inside 1920x1080
+        expect(resolveDetectedLetterboxCrop([
+            { x: 240, y: 0, width: 1440, height: 1080 },
+        ], 1920, 1080)).toEqual({ x: 240, y: 0, width: 1440, height: 1080 });
+    });
+
+    it("builds software libx264 crop FFmpeg args for SDR and conditional HDR Hable tonemap without hardware encoders", () => {
+        const sdrArgs = buildCropFfmpegArgs({
+            inputPath: "src.mp4",
+            outputPath: "out.mp4",
+            sidecarPath: "out.mp4.tpe-audio.m4a",
+            crop: { x: 0, y: 138, width: 1920, height: 804 },
+            isHdr: false,
+            hasAudio: true,
+            inlineAudioSidecar: true,
+        });
+        const sdrJoined = sdrArgs.join(" ");
+        expect(sdrJoined).toContain("crop=1920:804:0:138,format=yuv420p");
+        expect(sdrJoined).toContain("-c:v libx264 -crf 14 -preset fast -pix_fmt yuv420p");
+        expect(sdrJoined).toContain("-c:a copy");
+        expect(sdrJoined).toContain("out.mp4.tpe-audio.m4a");
+        expect(sdrJoined).not.toContain("tonemap=hable");
+        expect(sdrJoined).not.toContain("nvenc");
+        expect(sdrJoined).not.toContain("videotoolbox");
+
+        const hdrArgs = buildCropFfmpegArgs({
+            inputPath: "hdr.mp4",
+            outputPath: "out.mp4",
+            crop: { x: 0, y: 138, width: 1920, height: 804 },
+            isHdr: true,
+            hasAudio: false,
+            inlineAudioSidecar: false,
+        });
+        const hdrJoined = hdrArgs.join(" ");
+        expect(hdrJoined).toContain("crop=1920:804:0:138,zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p");
+        expect(hdrJoined).toContain("-an");
+        expect(hdrJoined).not.toContain("nvenc");
     });
 });

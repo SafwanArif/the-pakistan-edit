@@ -58,6 +58,13 @@ export interface SourceFrameIndex {
     audioPeaks?: number[];
 }
 
+export interface DetectedCropRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
 export interface SourceMediaInfo {
     width: number; height: number; exactFps: number; nominalFps: number;
     videoCodec?: string; audioCodec?: string; hasAudio?: boolean;
@@ -65,6 +72,8 @@ export interface SourceMediaInfo {
     audioSampleRate?: number; audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
     maxGopSec?: number; isVfr?: boolean; isFragmented?: boolean; moovBeforeMdat?: boolean;
     container?: "mp4" | "mov" | "webm" | "mkv" | "unknown"; fileSize?: number;
+    detectedCrop?: DetectedCropRect;
+    cropChecked?: boolean;
 }
 
 export interface TimelineScene {

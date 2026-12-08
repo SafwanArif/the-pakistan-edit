@@ -76,6 +76,8 @@ interface StudioFramingControlsProps {
     onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
     onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
     transcribe: WhisperTranscribeController;
+    onCropBlackBars?: () => void;
+    onDismissCrop?: () => void;
 }
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
@@ -84,7 +86,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
-    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
+    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe, onCropBlackBars, onDismissCrop,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
     const scheduleFocus = useSafeRaf();
@@ -336,6 +338,37 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                                 : "Disabled removes the background blur layers."}
                                         </span>
                                     </div>
+                                </div>
+                            )}
+                            {draft.sourceMediaInfo?.detectedCrop && onCropBlackBars && (
+                                <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
+                                    <span className="tpe-kicker">BLACK BARS DETECTED</span>
+                                    <div className="tpe-flex-row tpe-framing-ambient-row">
+                                        <button
+                                            type="button"
+                                            onClick={onCropBlackBars}
+                                            className="tpe-mode-btn tpe-tabular-nums"
+                                            data-size="xs"
+                                            data-active="true"
+                                            title={`Crop baked-in black bars (${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} → ${draft.sourceMediaInfo.detectedCrop.width}×${draft.sourceMediaInfo.detectedCrop.height})`}
+                                        >
+                                            ✂ CROP BARS ({draft.sourceMediaInfo.detectedCrop.width}×{draft.sourceMediaInfo.detectedCrop.height})
+                                        </button>
+                                        {onDismissCrop && (
+                                            <button
+                                                type="button"
+                                                onClick={onDismissCrop}
+                                                className="tpe-mode-btn"
+                                                data-size="xs"
+                                                title="Dismiss black-bar detection for this clip"
+                                            >
+                                                DISMISS
+                                            </button>
+                                        )}
+                                    </div>
+                                    <span className="tpe-hint">
+                                        Removes baked-in letterbox bars ({draft.sourceMediaInfo.width}×{draft.sourceMediaInfo.height} → {draft.sourceMediaInfo.detectedCrop.width}×{draft.sourceMediaInfo.detectedCrop.height}) for pixel-exact Fill &amp; 4:5 Ambient Blur.
+                                    </span>
                                 </div>
                             )}
                         </>

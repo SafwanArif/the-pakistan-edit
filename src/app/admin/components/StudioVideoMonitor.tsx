@@ -68,11 +68,13 @@ interface StudioVideoMonitorProps {
     externalIsScrubbing?: boolean;
     externalScrubTime?: number | null;
     onRegisterAudioUnlock?: (unlock: (() => void) | null) => void;
+    onCropBlackBars?: () => void;
+    onDismissCrop?: () => void;
 }
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
 export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
-    draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
+    draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock, onCropBlackBars, onDismissCrop,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
     const effectiveIsScrubbing = isScrubbing || externalIsScrubbing;
@@ -423,6 +425,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     }, [showAvDiag]);
 
     const telemetryColor = getKeyframeTelemetryTint(sortedKeyframes, activeDisplayTime, effectiveEditSide, isCutKeyframe, true);
+    const detectedCrop = draft.sourceMediaInfo?.detectedCrop;
+    const canCropBars = Boolean(detectedCrop && !isLoadingStream && onCropBlackBars && draft.videoUrl.startsWith("/api/video/ingest"));
 
     return (
         <section aria-label="Video Monitor" aria-busy={Boolean(isLoadingStream)} className="tpe-flex-col tpe-monitor-shell">
@@ -463,6 +467,17 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     >
                         {showAvDiag ? (avDiagText || "DIAG...") : `${dimensions.width}×${dimensions.height}`}
                     </button>
+                    {canCropBars && detectedCrop && (
+                        <button
+                            type="button"
+                            onClick={onCropBlackBars}
+                            className="tpe-monitor-status-pill tpe-tabular-nums"
+                            data-tone="crop"
+                            title={`Crop baked-in black bars (${draft.sourceMediaInfo?.width}×${draft.sourceMediaInfo?.height} → ${detectedCrop.width}×${detectedCrop.height}) for pixel-exact Fill & 4:5 Ambient Blur`}
+                        >
+                            ✂ CROP BARS
+                        </button>
+                    )}
                     <button
                         type="button"
                         aria-pressed={showSafeZones}
@@ -659,6 +674,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes}
                     onFramingSliderChange={handleFramingSliderChange} onDefaultFramingChange={handleDefaultFramingChange}
                     transcribe={transcribe}
+                    onCropBlackBars={canCropBars ? onCropBlackBars : undefined}
+                    onDismissCrop={onDismissCrop}
                 />
             </div>
         </section>

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
-import { clamp, type SourceMediaInfo } from "@/types/news";
+import { clamp, type DetectedCropRect, type SourceMediaInfo } from "@/types/news";
 
 export const CACHE_DIR = path.join(process.cwd(), ".next", "cache", "tpe-videos");
 export const SAFE_MEDIA_ID_RE = /^media-[a-zA-Z0-9_-]+\.mp4$/;
@@ -622,6 +622,122 @@ export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] =
         ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", opts.sidecarPath]
         : []),
 ];
+
+const CROPDETECT_LINE_RE = /\bcrop=(\d+):(\d+):(-?\d+):(-?\d+)\b/g;
+
+/** Parses all FFmpeg `cropdetect` boxes (`crop=w:h:x:y`) from stderr/log lines, dropping malformed or negative rects. */
+export const parseCropdetectBoxes = (output: string): DetectedCropRect[] => {
+    const boxes: DetectedCropRect[] = [];
+    for (const m of output.matchAll(CROPDETECT_LINE_RE)) {
+        const width = Number(m[1]);
+        const height = Number(m[2]);
+        const x = Number(m[3]);
+        const y = Number(m[4]);
+        if (
+            Number.isSafeInteger(width) && Number.isSafeInteger(height) &&
+            Number.isSafeInteger(x) && Number.isSafeInteger(y) &&
+            width > 0 && height > 0 && x >= 0 && y >= 0
+        ) {
+            boxes.push({ x, y, width, height });
+        }
+    }
+    return boxes;
+};
+
+/**
+ * Resolves baked-in symmetric letterbox/pillarbox black bars from multi-point `cropdetect` samples.
+ * Unions across valid non-blank frames so bright content edges win, snaps to even `2n` coords,
+ * rejects dark-sky/side false positives via per-axis symmetry checks, and ignores noise (`< 4%`).
+ */
+export const resolveDetectedLetterboxCrop = (
+    boxes: readonly DetectedCropRect[],
+    srcWidth: number,
+    srcHeight: number
+): DetectedCropRect | undefined => {
+    if (!Number.isFinite(srcWidth) || !Number.isFinite(srcHeight) || srcWidth < 128 || srcHeight < 128) return undefined;
+    const valid = boxes.filter((b) => b.width >= 32 && b.height >= 32);
+    if (!valid.length) return undefined;
+
+    let minX = srcWidth;
+    let minY = srcHeight;
+    let maxX = 0;
+    let maxY = 0;
+    for (const b of valid) {
+        if (b.x < minX) minX = b.x;
+        if (b.y < minY) minY = b.y;
+        const r = Math.min(srcWidth, b.x + b.width);
+        const bot = Math.min(srcHeight, b.y + b.height);
+        if (r > maxX) maxX = r;
+        if (bot > maxY) maxY = bot;
+    }
+    minX = clamp(minX, 0, srcWidth);
+    minY = clamp(minY, 0, srcHeight);
+
+    const evenSrcW = srcWidth - (srcWidth % 2);
+    const evenSrcH = srcHeight - (srcHeight % 2);
+    let x = minX - (minX % 2);
+    let y = minY - (minY % 2);
+    const right = Math.min(evenSrcW, maxX + (maxX % 2));
+    const bottom = Math.min(evenSrcH, maxY + (maxY % 2));
+    let w = right - x;
+    let h = bottom - y;
+
+    const vTol = Math.max(24, Math.round(srcHeight * 0.06));
+    const bottomPad = srcHeight - (y + h);
+    if (y === 0 || bottomPad <= 0 || Math.abs(y - bottomPad) > vTol) {
+        y = 0;
+        h = evenSrcH;
+    }
+
+    const hTol = Math.max(24, Math.round(srcWidth * 0.06));
+    const rightPad = srcWidth - (x + w);
+    if (x === 0 || rightPad <= 0 || Math.abs(x - rightPad) > hTol) {
+        x = 0;
+        w = evenSrcW;
+    }
+
+    const wCutRatio = (srcWidth - w) / srcWidth;
+    const hCutRatio = (srcHeight - h) / srcHeight;
+    if (wCutRatio < 0.04 && hCutRatio < 0.04) return undefined;
+    if (w < Math.max(64, srcWidth * 0.45) || h < Math.max(64, srcHeight * 0.45)) return undefined;
+
+    return { x, y, width: w, height: h };
+};
+
+export interface CropFfmpegArgsOptions {
+    inputPath: string;
+    outputPath: string;
+    sidecarPath?: string;
+    crop: DetectedCropRect;
+    isHdr: boolean;
+    hasAudio: boolean;
+    inlineAudioSidecar: boolean;
+}
+
+/** Builds software BT.709 `libx264 -crf 14` crop arguments (never hardware encoders), copying audio bit-for-bit. */
+export const buildCropFfmpegArgs = (opts: CropFfmpegArgsOptions): string[] => {
+    const cropExpr = `crop=${opts.crop.width}:${opts.crop.height}:${opts.crop.x}:${opts.crop.y}`;
+    const vf = opts.isHdr
+        ? `${cropExpr},zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p`
+        : `${cropExpr},format=yuv420p`;
+
+    return [
+        "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
+        "-i", opts.inputPath,
+        "-map", "0:V:0",
+        ...(opts.hasAudio ? ["-map", "0:a:0?"] : []),
+        "-sn", "-dn",
+        "-vf", vf,
+        "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        ...(opts.hasAudio ? ["-c:a", "copy"] : ["-an"]),
+        "-movflags", "+faststart",
+        opts.outputPath,
+        ...(opts.hasAudio && opts.inlineAudioSidecar && opts.sidecarPath
+            ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", opts.sidecarPath]
+            : []),
+    ];
+};
 
 /** Enforces a hard streaming byte ceiling even when an upstream response omits Content-Length. */
 export const createByteLimitTransform = (maxBytes: number): TransformStream<Uint8Array, Uint8Array> => {

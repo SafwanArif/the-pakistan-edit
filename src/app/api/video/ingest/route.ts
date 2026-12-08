@@ -5,11 +5,11 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
-    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
-    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore,
-    pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
+    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildCropFfmpegArgs, buildIngestFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
+    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
+    pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
-import type { SourceFrameIndex, SourceMediaInfo } from "@/types/news";
+import type { DetectedCropRect, SourceFrameIndex, SourceMediaInfo } from "@/types/news";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -219,6 +219,43 @@ const persistFrameIndexSidecar = async (mediaName: string, mediaUrl: string, fra
     return `/api/video/ingest?frameIndex=${encodeURIComponent(frameLogName)}`;
 };
 
+const CROPDETECT_SAMPLE_RATIOS = [0.12, 0.27, 0.42, 0.57, 0.72, 0.86] as const;
+
+/** Probes evenly spaced frames with FFmpeg `cropdetect` to identify symmetric baked-in black bars without blocking ingest. */
+const detectBlackBars = async (
+    mp4Path: string,
+    durationSec: number,
+    srcWidth: number,
+    srcHeight: number,
+    signal?: AbortSignal
+): Promise<DetectedCropRect | undefined> => {
+    if (srcWidth < 128 || srcHeight < 128) return undefined;
+    const sampleTimes = durationSec > 0.5
+        ? CROPDETECT_SAMPLE_RATIOS.map((r) => Math.max(0, Math.round(durationSec * r * 1000) / 1000))
+        : [0];
+    const boxes: DetectedCropRect[] = [];
+    await Promise.all(sampleTimes.map(async (t) => {
+        try {
+            await spawnExec("ffmpeg", [
+                "-hide_banner", "-loglevel", "info", "-nostats",
+                "-ss", String(t), "-i", mp4Path,
+                "-vframes", "1", "-vf", "cropdetect=limit=24:round=2:reset=0",
+                "-f", "null", "-",
+            ], {
+                signal,
+                timeoutMs: 6_000,
+                onStderrLine: (line) => {
+                    const parsed = parseCropdetectBoxes(line);
+                    if (parsed.length) boxes.push(...parsed);
+                },
+            });
+        } catch (err) {
+            if (signal?.aborted) throw err;
+        }
+    }));
+    return resolveDetectedLetterboxCrop(boxes, srcWidth, srcHeight);
+};
+
 /** Remuxes copyable codecs bit-for-bit (`-c:v copy`) or software-transcodes incompatible codecs (`vp8`, `prores`, etc.) to BT.709 H.264 MP4. */
 const runLosslessVideoIngest = async (
     inputPath: string, outputPath: string, fileSize: number, stripEditList: boolean, isMkv: boolean,
@@ -279,9 +316,10 @@ const runLosslessVideoIngest = async (
     }
 
     onStage?.(didInlineAudioSidecar ? "INDEXING SOURCE FRAMES & WAVEFORM..." : "INDEXING SOURCE FRAMES, WAVEFORM & AUDIO RAIL...");
-    const [frameIndex, audioPeaks] = await Promise.all([
+    const [frameIndex, audioPeaks, detectedCrop] = await Promise.all([
         probeSourceFrameIndex(outputPath, "", fps, mediaInfo.exactFps, signal),
         mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, durationSec, signal) : Promise.resolve(undefined),
+        detectBlackBars(outputPath, durationSec, mediaInfo.width, mediaInfo.height, signal),
         mediaInfo.hasAudio && !didInlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
     ]);
     const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
@@ -297,6 +335,8 @@ const runLosslessVideoIngest = async (
             ...computeGopStats(enrichedFrameIndex, resolvedDuration),
             moovBeforeMdat: true,
             container: "mp4",
+            detectedCrop,
+            cropChecked: true,
         },
     };
 };
@@ -524,6 +564,176 @@ const serveWaveformRequest = async (request: Request, mediaId: string): Promise<
     }
 };
 
+const serveCropDetectRequest = async (request: Request, mediaId: string): Promise<Response> => {
+    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
+    const unpin = pinCachedMedia([mediaId]);
+    try {
+        const mp4Path = path.join(CACHE_DIR, path.basename(mediaId));
+        const stat = await fs.promises.stat(mp4Path).catch(() => null);
+        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
+        const { durationSec, mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
+        const detectedCrop = await detectBlackBars(mp4Path, durationSec, mediaInfo.width, mediaInfo.height, request.signal);
+        return NextResponse.json(
+            { detectedCrop: detectedCrop ?? null },
+            { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } }
+        );
+    } catch (error) {
+        return handleRouteError(request, error, "CROPDETECT_ERROR", "Black-bar detection failed");
+    } finally {
+        unpin();
+    }
+};
+
+const validateEvenCropRect = (raw: Partial<DetectedCropRect> | undefined): DetectedCropRect | null => {
+    if (!raw || typeof raw !== "object") return null;
+    const { x, y, width, height } = raw;
+    if (
+        !Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
+        !Number.isSafeInteger(width) || !Number.isSafeInteger(height)
+    ) return null;
+    if (x! < 0 || y! < 0 || width! < 64 || height! < 64) return null;
+    if (x! % 2 !== 0 || y! % 2 !== 0 || width! % 2 !== 0 || height! % 2 !== 0) return null;
+    return { x: x!, y: y!, width: width!, height: height! };
+};
+
+/** Re-encodes a cached video with software `libx264 -crf 14` to strip baked-in letterbox/pillarbox black bars. */
+export async function PATCH(request: Request) {
+    const blocked = guardLocalMediaRoute(request, "Server video crop is unavailable on serverless deployments.");
+    if (blocked) return blocked;
+
+    let body: { id?: string; crop?: Partial<DetectedCropRect> };
+    try {
+        body = await request.json() as { id?: string; crop?: Partial<DetectedCropRect> };
+    } catch {
+        return jsonNoStore({ error: "Invalid JSON crop request body" }, 400);
+    }
+
+    const id = typeof body.id === "string" ? body.id : "";
+    if (!SAFE_MEDIA_ID_RE.test(id)) return jsonNoStore({ error: "Invalid video id" }, 400);
+    const crop = validateEvenCropRect(body.crop);
+    if (!crop) return jsonNoStore({ error: "Invalid even crop dimensions" }, 400);
+
+    let newMediaName: string | null = null;
+    const unpinSrc = pinCachedMedia([id]);
+
+    try {
+        const srcPath = path.join(CACHE_DIR, path.basename(id));
+        const srcStat = await fs.promises.stat(srcPath).catch(() => null);
+        if (!srcStat?.isFile()) {
+            unpinSrc();
+            return jsonNoStore({ error: "Video not found" }, 404);
+        }
+
+        const { durationSec, mediaInfo } = await probeMediaFile(srcPath, { fileSize: srcStat.size, signal: request.signal });
+        if (crop.x + crop.width > mediaInfo.width || crop.y + crop.height > mediaInfo.height) {
+            unpinSrc();
+            return jsonNoStore({ error: "Crop rectangle exceeds source video bounds" }, 400);
+        }
+        if (crop.width >= mediaInfo.width && crop.height >= mediaInfo.height) {
+            unpinSrc();
+            return jsonNoStore({ error: "Crop dimensions match source video; nothing to crop" }, 400);
+        }
+
+        await assertDiskHeadroom(Math.max(500 * 1024 * 1024, srcStat.size * 2 + 64 * 1024 * 1024));
+        const uid = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+        const mediaName = `media-${uid}.mp4`;
+        newMediaName = mediaName;
+        const outPath = path.join(CACHE_DIR, mediaName);
+        const sidecarPath = `${outPath}${AUDIO_SIDECAR_SUFFIX}`;
+
+        const runCrop = async (onStage: ((stage: string) => void) | undefined, signal: AbortSignal | undefined) => {
+            const unpinNew = pinCachedMedia([mediaName]);
+            try {
+                onStage?.(`CROPPING BLACK BARS (${crop.width}×${crop.height})... 0%`);
+                const args = buildCropFfmpegArgs({
+                    inputPath: srcPath,
+                    outputPath: outPath,
+                    sidecarPath,
+                    crop,
+                    isHdr: mediaInfo.isHdr,
+                    hasAudio: Boolean(mediaInfo.hasAudio),
+                    inlineAudioSidecar: Boolean(mediaInfo.hasAudio),
+                });
+                await withExportSlot(() => spawnExec("ffmpeg", args, {
+                    signal,
+                    timeoutMs: 300_000,
+                    onStdoutLine: onStage ? createFfmpegProgressListener(durationSec, {
+                        maxPct: 99,
+                        onEnd: () => onStage("FINALIZING CROPPED MP4 (+FASTSTART)... 99%"),
+                        onUpdate: ({ pct, speed }) => onStage(`CROPPING BLACK BARS (${crop.width}×${crop.height})... ${pct}%${speed ? ` (${speed})` : ""}`),
+                    }) : undefined,
+                }), signal);
+                if (signal?.aborted) throw new Error("Video crop aborted");
+
+                onStage?.("INDEXING CROPPED FRAMES & WAVEFORM...");
+                const [frameIndex, audioPeaks, outStat] = await Promise.all([
+                    probeSourceFrameIndex(outPath, "", mediaInfo.nominalFps, mediaInfo.exactFps, signal),
+                    mediaInfo.hasAudio ? extractAudioWaveformPeaks(outPath, durationSec, signal) : Promise.resolve(undefined),
+                    fs.promises.stat(outPath).catch(() => null),
+                ]);
+                if (signal?.aborted) throw new Error("Video crop aborted");
+
+                const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
+                const resolvedDuration = durationSec > 0 ? durationSec : (enrichedFrameIndex?.duration ?? 0);
+                const mediaUrl = `/api/video/ingest?id=${encodeURIComponent(mediaName)}`;
+                const frameIndexUrl = await persistFrameIndexSidecar(mediaName, mediaUrl, enrichedFrameIndex);
+                void pruneCacheDir(mediaName);
+
+                return {
+                    url: mediaUrl,
+                    fps: mediaInfo.nominalFps,
+                    duration: resolvedDuration,
+                    frameIndexUrl: frameIndexUrl || "",
+                    mediaInfo: {
+                        ...mediaInfo,
+                        width: crop.width,
+                        height: crop.height,
+                        isHdr: false,
+                        videoCodec: "h264",
+                        fileSize: outStat?.size ?? mediaInfo.fileSize,
+                        ...computeGopStats(enrichedFrameIndex, resolvedDuration),
+                        moovBeforeMdat: true,
+                        container: "mp4",
+                        detectedCrop: undefined,
+                        cropChecked: true,
+                    } satisfies SourceMediaInfo,
+                };
+            } finally {
+                unpinNew();
+            }
+        };
+
+        if (request.headers.get("accept")?.includes("application/x-ndjson")) {
+            const streamMediaName = mediaName;
+            newMediaName = null;
+            return createNdjsonResponse(request.signal, async (send, streamSignal) => {
+                try {
+                    const payload = await runCrop((stage) => send({ stage }), streamSignal);
+                    send({ stage: "SYNCING MONITOR METADATA...", ...payload });
+                } catch (err) {
+                    await unlinkMediaWithSidecars(streamMediaName);
+                    if (!streamSignal.aborted) {
+                        const msg = err instanceof Error ? err.message : "Black-bar crop failed";
+                        console.error("VIDEO_CROP_ERROR:", msg);
+                        send({ error: msg });
+                    }
+                } finally {
+                    unpinSrc();
+                }
+            });
+        }
+
+        const payload = await runCrop(undefined, request.signal);
+        newMediaName = null;
+        unpinSrc();
+        return jsonNoStore(payload);
+    } catch (error) {
+        unpinSrc();
+        if (newMediaName) await unlinkMediaWithSidecars(newMediaName);
+        return handleRouteError(request, error, "VIDEO_CROP_ERROR", "Black-bar crop failed");
+    }
+}
+
 /** Handles metadata preflight probes without allocating a file stream. */
 export async function HEAD(request: Request) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
@@ -546,6 +756,8 @@ export async function GET(request: Request) {
     if (frameIndexName) return serveFrameIndexRequest(request, frameIndexName, false);
     const waveformId = reqUrl.searchParams.get("waveform") || "";
     if (waveformId) return serveWaveformRequest(request, waveformId);
+    const cropDetectId = reqUrl.searchParams.get("cropdetect") || "";
+    if (cropDetectId) return serveCropDetectRequest(request, cropDetectId);
 
     const resolved = await resolveMediaFile(request);
     if (resolved instanceof NextResponse) return resolved;

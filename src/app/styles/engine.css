@@ -160,6 +160,16 @@
       color: var(--ui-accent);
     }
   }
+  &[data-tone="crop"] {
+    background: oklch(from var(--ui-accent) l c h / 0.14);
+    border: 1px solid oklch(from var(--ui-accent) l c h / 0.55);
+    color: var(--ui-accent);
+    cursor: pointer;
+    &:hover {
+      background: oklch(from var(--ui-accent) l c h / 0.24);
+      border-color: var(--ui-accent);
+    }
+  }
 }
 
 .tpe-storyboard-hud {

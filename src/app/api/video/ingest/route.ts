@@ -9,7 +9,7 @@ import {
     createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
     pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
-import type { DetectedCropRect, SourceFrameIndex, SourceMediaInfo } from "@/types/news";
+import { CROP_DETECT_VERSION, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -239,7 +239,7 @@ const detectBlackBars = async (
             await spawnExec("ffmpeg", [
                 "-hide_banner", "-loglevel", "info", "-nostats",
                 "-ss", String(t), "-i", mp4Path,
-                "-vframes", "1", "-vf", "cropdetect=limit=24:round=2:reset=0",
+                "-an", "-sn", "-dn", "-vframes", "3", "-vf", "cropdetect=limit=24:round=2:reset=0:skip=0",
                 "-f", "null", "-",
             ], {
                 signal,
@@ -337,6 +337,7 @@ const runLosslessVideoIngest = async (
             container: "mp4",
             detectedCrop,
             cropChecked: true,
+            cropDetectVersion: CROP_DETECT_VERSION,
         },
     };
 };
@@ -696,6 +697,7 @@ export async function PATCH(request: Request) {
                         container: "mp4",
                         detectedCrop: undefined,
                         cropChecked: true,
+                        cropDetectVersion: CROP_DETECT_VERSION,
                     } satisfies SourceMediaInfo,
                 };
             } finally {

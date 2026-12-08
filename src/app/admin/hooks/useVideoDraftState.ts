@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect } from "re
 import {
     type VideoDraft,
     type VideoAspectRatio,
+    CROP_DETECT_VERSION,
     createDefaultVideoDraft,
     calculatePsychologyPacedScenes,
     type SourceFrameIndex,
@@ -523,25 +524,26 @@ export const useVideoDraftState = () => {
                 }).catch(() => {});
             }
 
-            // Lazily check once for baked-in black bars on previously cached clips
-            if (draft.videoUrl?.startsWith("/api/video/ingest") && draft.sourceMediaInfo && !draft.sourceMediaInfo.cropChecked && !draft.sourceMediaInfo.detectedCrop) {
+            // Lazily check once per detection version for baked-in black bars on previously cached clips
+            if (draft.videoUrl?.startsWith("/api/video/ingest") && draft.sourceMediaInfo && draft.sourceMediaInfo.cropDetectVersion !== CROP_DETECT_VERSION && !draft.sourceMediaInfo.detectedCrop) {
                 const mediaId = URL.canParse(draft.videoUrl, "http://localhost")
                     ? new URL(draft.videoUrl, "http://localhost").searchParams.get("id")
                     : null;
                 if (mediaId) {
                     void (async () => {
                         try {
-                            const res = await fetch(`/api/video/ingest?cropdetect=${encodeURIComponent(mediaId)}`, { signal: ac.signal });
+                            const res = await fetch(`/api/video/ingest?cropdetect=${encodeURIComponent(mediaId)}&v=${CROP_DETECT_VERSION}`, { signal: ac.signal });
                             if (!res.ok || cancelled) return;
                             const body = await res.json() as { detectedCrop?: SourceMediaInfo["detectedCrop"] | null };
                             if (cancelled) return;
                             const curr = videoDraftRef.current;
-                            if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.cropChecked) return;
+                            if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.cropDetectVersion === CROP_DETECT_VERSION) return;
                             const nextDraft: VideoDraft = {
                                 ...curr,
                                 sourceMediaInfo: {
                                     ...curr.sourceMediaInfo,
                                     cropChecked: true,
+                                    cropDetectVersion: CROP_DETECT_VERSION,
                                     detectedCrop: body.detectedCrop ?? undefined,
                                 },
                             };
@@ -601,6 +603,7 @@ export const useVideoDraftState = () => {
                 ...current.sourceMediaInfo,
                 detectedCrop: undefined,
                 cropChecked: true,
+                cropDetectVersion: CROP_DETECT_VERSION,
             },
         };
         void commitDraft(nextDraft, true);
@@ -693,6 +696,7 @@ export const useVideoDraftState = () => {
                 isHdr: false,
                 detectedCrop: undefined,
                 cropChecked: true,
+                cropDetectVersion: CROP_DETECT_VERSION,
             };
             const committedDraft: VideoDraft = {
                 ...latest,

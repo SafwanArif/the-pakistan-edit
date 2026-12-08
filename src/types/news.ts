@@ -65,6 +65,8 @@ export interface DetectedCropRect {
     height: number;
 }
 
+export const CROP_DETECT_VERSION = 2;
+
 export interface SourceMediaInfo {
     width: number; height: number; exactFps: number; nominalFps: number;
     videoCodec?: string; audioCodec?: string; hasAudio?: boolean;
@@ -74,6 +76,7 @@ export interface SourceMediaInfo {
     container?: "mp4" | "mov" | "webm" | "mkv" | "unknown"; fileSize?: number;
     detectedCrop?: DetectedCropRect;
     cropChecked?: boolean;
+    cropDetectVersion?: number;
 }
 
 export interface TimelineScene {

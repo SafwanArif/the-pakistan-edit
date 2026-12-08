@@ -259,6 +259,16 @@ describe("interpolateKeyframe", () => {
         expect(interpolateKeyframe(firstCutWithPre, 2.5, fb)).toEqual({ zoom: 120, posX: 30, posY: 100 });
         expect(interpolateKeyframe(firstCutWithPre, 5, fb)).toEqual({ zoom: 145, posX: 80, posY: 100 });
     });
+
+    it("cosine-eases panY when zoomed in while omitting panY at default center 50%", () => {
+        const panKfs: VideoKeyframe[] = [
+            { id: "k1", time: 0, zoom: 150, posX: 50, panY: 0, easing: "smooth" },
+            { id: "k2", time: 10, zoom: 150, posX: 50, panY: 100, easing: "smooth" },
+        ];
+        expect(interpolateKeyframe(panKfs, 0)).toEqual({ zoom: 150, posX: 50, posY: 100, panY: 0 });
+        expect(interpolateKeyframe(panKfs, 5).panY).toBeCloseTo(50, 6);
+        expect(interpolateKeyframe(panKfs, 10)).toEqual({ zoom: 150, posX: 50, posY: 100, panY: 100 });
+    });
 });
 
 describe("getTopBoxOffsetY", () => {

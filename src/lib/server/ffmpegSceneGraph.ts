@@ -41,7 +41,7 @@ const resolve45ContainGeometry = (srcW: number, srcH: number, canvasW: number, c
 };
 
 const buildScaledCropExpr = (
-    W: number, H: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, kbMulExpr = ""
+    W: number, H: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, panYExpr: string, kbMulExpr = ""
 ): string => {
     const scalePart = zoomExpr
         ? `scale=w='ceil(${W}*(${zoomExpr})${kbMulExpr}/2)*2':h='ceil(${H}*(${zoomExpr})${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
@@ -50,7 +50,8 @@ const buildScaledCropExpr = (
             : staticZFactor > 1.005
                 ? `scale=${snapEven(W * staticZFactor)}:${snapEven(H * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
                 : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos`;
-    return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='(ih-${H})/2'`;
+    const cropYExpr = panYExpr === "0.5000" ? `(ih-${H})/2` : `(ih-${H})*(${panYExpr})`;
+    return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='${cropYExpr}'`;
 };
 
 const buildAmbientSpillFilter = (
@@ -290,7 +291,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         dur,
         is45 ? { is45: true, canvasH: H, hContain, scaleFill } : undefined
     );
-    const { posXExpr, zoomExpr, staticZoomFactor } = framingPlan;
+    const { posXExpr, panYExpr, zoomExpr, staticZoomFactor } = framingPlan;
     const vLabel = `v_base_${i}`;
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
     const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}` : "";
@@ -309,7 +310,10 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
 
         if (!boxHInfo.isConstant) {
             const fgScale = `scale=w='ceil(${W}*(${scale45Info.expr})${kbMulExpr}/2)*2':h='ceil(${hContain}*(${scale45Info.expr})${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`;
-            const fgOverlay = `overlay=x='-(w-${W})*(${posXExpr})':y='(${topYInfo.expr})-(h-(${boxHInfo.expr}))/2'`;
+            const fgOverlayY = panYExpr === "0.5000"
+                ? `(${topYInfo.expr})-(h-(${boxHInfo.expr}))/2`
+                : `(${topYInfo.expr})-(h-(${boxHInfo.expr}))*(${panYExpr})`;
+            const fgOverlay = `overlay=x='-(w-${W})*(${posXExpr})':y='${fgOverlayY}'`;
 
             if (draft.enableAmbientBlur === false) {
                 const matteSplitCount = needsTopSpill ? 3 : 2;
@@ -352,7 +356,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
             }
         } else {
             const boxH = Math.min(H, snapEven(boxHInfo.minH));
-            const fgBox = buildScaledCropExpr(W, boxH, zoomExpr, staticZoomFactor, posXExpr, kbMulExpr);
+            const fgBox = buildScaledCropExpr(W, boxH, zoomExpr, staticZoomFactor, posXExpr, panYExpr, kbMulExpr);
 
             if (boxH < H - 2) {
                 const fgOverlayY = topYInfo.isConstant ? String(staticTopY) : `'${topYInfo.expr}'`;
@@ -388,7 +392,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         // Fast-path: native-resolution video at 100% zoom skips no-op Lanczos scale+crop (20-35% faster + zero resample loss)
         filters.push(`${vInputPad}${mediaPrep},setsar=1[${vLabel}]`);
     } else {
-        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, zoomExpr, staticZoomFactor, posXExpr, kbMulExpr)}[${vLabel}]`);
+        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, zoomExpr, staticZoomFactor, posXExpr, panYExpr, kbMulExpr)}[${vLabel}]`);
     }
 
     const { inDur, outDur } = resolveSceneFade(scenes, i);

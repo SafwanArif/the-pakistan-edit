@@ -43,11 +43,11 @@ export type StarSpinMode = "ccw" | "flag-tilt" | "cw-1x" | "cw-2x";
 export type StarSequenceMode = "star-crescent" | "star-only" | "crescent-only";
 export type StarHoldFeel = "drift" | "still";
 
-export interface VideoFraming { zoom: number; posX: number; posY: number; }
+export interface VideoFraming { zoom: number; posX: number; posY: number; panY?: number; }
 export interface SubtitleSegment { id: string; start: number; end: number; text: string; speaker?: 1 | 2; }
 export interface StarSpinCue { id: string; time: number; direction?: "ltr" | "rtl"; }
-export interface VideoKeyframeState { time?: number; zoom: number; posX: number; posY?: number; }
-export interface VideoKeyframeBase { id: string; time: number; zoom: number; posX: number; posY?: number; }
+export interface VideoKeyframeState { time?: number; zoom: number; posX: number; posY?: number; panY?: number; }
+export interface VideoKeyframeBase { id: string; time: number; zoom: number; posX: number; posY?: number; panY?: number; }
 export type SmoothVideoKeyframe = VideoKeyframeBase & { easing?: "smooth"; pre?: never };
 export type CutVideoKeyframe = VideoKeyframeBase & { easing: "snap"; pre?: VideoKeyframeState };
 export type VideoKeyframe = SmoothVideoKeyframe | CutVideoKeyframe;
@@ -142,6 +142,7 @@ export const getDefaultVideoFraming = (
         zoom: clamp(rawZoom, aspectRatio === "4:5" ? 0 : 100, 200),
         posX: clamp(finiteOr(stored?.posX ?? (usesLegacy ? draft.posX : undefined), 50), 0, 100),
         posY: clamp(finiteOr(stored?.posY ?? (usesLegacy ? draft.posY : undefined), 100), 0, 100),
+        ...(stored?.panY !== undefined ? { panY: clamp(finiteOr(stored.panY, 50), 0, 100) } : {}),
     };
 };
 

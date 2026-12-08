@@ -434,4 +434,20 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         const imageStage = buildSceneFilterStages(imageCtx);
         expect(imageStage.filters.join("\n")).not.toContain("crop=1920:816:0:132");
     });
+
+    it("emits FFmpeg vertical crop panY expressions on >100% zoom and preserves /2 when centered at 50%", () => {
+        const draft = createDefaultVideoDraft();
+        draft.aspectRatio = "4:5";
+        draft.defaultFramingByRatio = { ...draft.defaultFramingByRatio, "4:5": { zoom: 140, posX: 50, posY: 100, panY: 20 } };
+        const ctx = makeSceneFilterCtx(draft);
+        ctx.width = 1080;
+        ctx.height = 1350;
+        ctx.is45 = true;
+        const customStage = buildSceneFilterStages(ctx);
+        expect(customStage.filters.join("\n")).toContain("crop=1080:1350:x='(iw-1080)*0.5000':y='(ih-1350)*(0.2000)'");
+
+        draft.defaultFramingByRatio = { ...draft.defaultFramingByRatio, "4:5": { zoom: 140, posX: 50, posY: 100, panY: 50 } };
+        const centeredStage = buildSceneFilterStages({ ...ctx, draft });
+        expect(centeredStage.filters.join("\n")).toContain("y='(ih-1350)/2'");
+    });
 });

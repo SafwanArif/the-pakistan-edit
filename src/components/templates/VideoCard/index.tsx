@@ -95,7 +95,7 @@ interface VideoCardProps {
     overlayOnly?: boolean;
     exportMotionMask?: VideoExportMotionMask;
     showSafeZones?: boolean;
-    pausedFramingOverride?: { zoom: number; posX: number; posY: number };
+    pausedFramingOverride?: { zoom: number; posX: number; posY: number; panY?: number };
     starPreviewNonce?: number;
     sheenPreviewNonce?: number;
     liveClock?: LivePlaybackClock;
@@ -366,7 +366,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         botVisible: ambientBlurActive && topOffsetY + containerHeightPx < dimensions.height - 2,
     };
     const ambientCrop = ambientBlurActive
-        ? computeAmbientCropInto(dimensions, H_contain, containerHeightPx, effectiveScale, panXShift, { xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 })
+        ? computeAmbientCropInto(dimensions, H_contain, containerHeightPx, effectiveScale, panXShift, { xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 }, cardFraming.panY)
         : { xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 };
 
     const clipWrapperRef = useRef<HTMLDivElement>(null);
@@ -452,7 +452,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const isMotionActive = isPlaying || isScrubbing;
     const staticTransform = isLiveMediaLoop ? undefined : is45
         ? `translate3d(${panXShift}px, ${mediaOffsetY45}px, 0) scale(${effectiveScale})`
-        : `translate3d(${layoutFull?.panX ?? 0}px, 0, 0) scale(${layoutFull?.finalScale ?? 1})`;
+        : `translate3d(${layoutFull?.panX ?? 0}px, ${layoutFull?.panY ?? 0}px, 0) scale(${layoutFull?.finalScale ?? 1})`;
     const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
     const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), pointerEvents: 'none' };
     const sharedVideoProps = {

@@ -7,7 +7,7 @@ import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, update
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
 import { VideoCard } from "@/components/templates/VideoCard/index";
-import { getInitialMediaAspect, hasHorizontalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
+import { getInitialMediaAspect, hasHorizontalPanSlack, hasVerticalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { PlayIcon, PauseIcon, MobileScenesIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
@@ -40,8 +40,8 @@ const findAdjacentTime = (sortedTimes: number[], curT: number, direction: 'prev'
     return sortedTimes[0];
 };
 
-const formatTelemetryLabel = (zoom: number, posX: number, posY: number | undefined, letterbox: boolean): string =>
-    `Z ${Math.round(zoom)}% · X ${Math.round(posX)}%${letterbox ? ` · Y ${Math.round(posY ?? 100)}%` : ''}`;
+const formatTelemetryLabel = (zoom: number, posX: number, yVal: number | undefined, showY: boolean): string =>
+    `Z ${Math.round(zoom)}% · X ${Math.round(posX)}%${showY ? ` · Y ${Math.round(yVal ?? 100)}%` : ''}`;
 
 interface StudioVideoMonitorProps {
     draft: VideoDraft;
@@ -127,7 +127,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         const fb = defaultFraming;
         if (activeKf && effectiveEditSide === 'pre') {
             if (activeKf.easing === 'snap' && activeKf.pre) {
-                return { zoom: activeKf.pre.zoom, posX: activeKf.pre.posX, posY: activeKf.pre.posY ?? defaultFraming.posY };
+                return {
+                    zoom: activeKf.pre.zoom,
+                    posX: activeKf.pre.posX,
+                    posY: activeKf.pre.posY ?? defaultFraming.posY,
+                    panY: activeKf.pre.panY ?? defaultFraming.panY ?? 50,
+                };
             }
             return interpolateKeyframe(draft.keyframes, Math.max(0, activeKf.time - 0.001), fb);
         }
@@ -143,8 +148,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         : (liveMediaAspect ?? (draft.sourceMediaInfo && draft.sourceMediaInfo.width > 0 && draft.sourceMediaInfo.height > 0 ? getInitialMediaAspect(draft) : null));
     const canPanForZoom = (zoom: number) =>
         knownMediaAspect !== null ? hasHorizontalPanSlack(draft.aspectRatio, knownMediaAspect, zoom) : !(isTopBox45 && Math.round(zoom) <= 0);
+    const canPanYForZoom = (zoom: number) =>
+        knownMediaAspect !== null ? hasVerticalPanSlack(draft.aspectRatio, knownMediaAspect, zoom) : Math.round(zoom) > 100;
     const canPanDefault = canPanForZoom(defaultFraming.zoom);
     const canPanActive = canPanForZoom(activeFraming.zoom);
+    const canPanYDefault = canPanYForZoom(defaultFraming.zoom);
+    const canPanYActive = canPanYForZoom(activeFraming.zoom);
     const zoomMin = isTopBox45 ? 0 : 100;
     const zoomMax = 200;
 
@@ -237,7 +246,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         if (next) updateDraft({ ...draft, keyframes: next });
     };
 
-    const paintClockDom = (t: number, zoom: number | undefined, posX: number | undefined, posY: number | undefined, letterbox: boolean | undefined, force = false) => {
+    const paintClockDom = (t: number, zoom: number | undefined, posX: number | undefined, posY: number | undefined, letterbox: boolean | undefined, panY: number | undefined, force = false) => {
         const last = lastClockRef.current;
         const input = timeInputRef.current;
         if (input && document.activeElement !== input && !timeBuffered.isEditing) {
@@ -251,11 +260,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         if (btn && zoom !== undefined && posX !== undefined) {
             const rz = Math.round(zoom);
             const rx = Math.round(posX);
-            const lb = letterbox ? 1 : 0;
-            const ry = lb ? Math.round(posY ?? 100) : -1;
+            const canPanY = !letterbox && canPanYForZoom(zoom);
+            const lb = letterbox ? 1 : (canPanY ? 2 : 0);
+            const ry = letterbox ? Math.round(posY ?? 100) : (canPanY ? Math.round(panY ?? 50) : -1);
             if (force || rz !== last.z || rx !== last.x || ry !== last.y || lb !== last.lb) {
                 last.z = rz; last.x = rx; last.y = ry; last.lb = lb;
-                setTextFast(btn, formatTelemetryLabel(rz, rx, ry, Boolean(letterbox)));
+                setTextFast(btn, formatTelemetryLabel(rz, rx, ry, lb > 0));
             }
         }
     };
@@ -263,10 +273,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     useLiveClockEffect(
         isPlaying && !effectiveIsScrubbing,
         liveClock,
-        (frame) => paintClockDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox),
+        (frame) => paintClockDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox, frame.panY),
         () => {
             lastClockRef.current = { tenths: -1, z: -1, x: -1, y: -1, lb: -1 };
-            paintClockDom(activeDisplayTime, activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive, true);
+            paintClockDom(activeDisplayTime, activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive, activeFraming.panY, true);
         }
     );
 
@@ -304,7 +314,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const handlePreviewStar = () => setStarPreviewNonce((n) => n + 1);
     const handlePreviewSheen = () => setSheenPreviewNonce((n) => n + 1);
 
-    const handleFramingSliderChange = (field: 'zoom' | 'posX' | 'posY', val: number) => {
+    const handleFramingSliderChange = (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => {
         const next = updateKeyframeFraming(draft, {
             existingIndex: existingKeyframeIndex,
             effectiveEditSide,
@@ -318,10 +328,15 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         if (next) updateDraft({ ...draft, keyframes: next });
     };
 
-    const handleDefaultFramingChange = (field: 'zoom' | 'posX' | 'posY', val: number) => {
+    const handleDefaultFramingChange = (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => {
         if (field === 'posY' && !is45LetterboxZoom(draft.aspectRatio, defaultFraming.zoom)) return;
-        if (defaultFraming[field] === val) return;
-        const nextFraming = { ...defaultFraming, [field]: val };
+        const currentVal = field === 'panY' ? (defaultFraming.panY ?? 50) : defaultFraming[field];
+        if (currentVal === val) return;
+        const nextFraming = {
+            ...defaultFraming,
+            [field]: val,
+            ...(field === 'panY' && Math.abs(val - 50) < 0.05 ? { panY: undefined } : {}),
+        };
         const { zoom: _z, posX: _x, posY: _y, ...cleanDraft } = draft;
         void _z; void _x; void _y;
         updateDraft({
@@ -635,7 +650,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                                 data-playing={isPlaying}
                                 style={{ color: telemetryColor }}
                             >
-                                {formatTelemetryLabel(activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive)}
+                                {formatTelemetryLabel(
+                                    activeFraming.zoom,
+                                    activeFraming.posX,
+                                    isLetterboxActive ? activeFraming.posY : activeFraming.panY ?? 50,
+                                    isLetterboxActive || canPanYActive
+                                )}
                             </button>
                         </div>
                         {(onUndo || onRedo) && (
@@ -669,7 +689,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
                 {/* Unified Camera, Keyframes & Framing Row */}
                 <StudioFramingControls
-                    draft={draft} duration={duration} aspectRatio={draft.aspectRatio} defaultFraming={defaultFraming} isPlaying={isPlaying && !effectiveIsScrubbing} liveClock={liveClock} isCurrentlyMuted={isCurrentlyMuted} isTopBox45={isTopBox45} isLetterboxActive={isLetterboxActive} canPanDefault={canPanDefault} canPanActive={canPanActive}
+                    draft={draft} duration={duration} aspectRatio={draft.aspectRatio} defaultFraming={defaultFraming} isPlaying={isPlaying && !effectiveIsScrubbing} liveClock={liveClock} isCurrentlyMuted={isCurrentlyMuted} isTopBox45={isTopBox45} isLetterboxActive={isLetterboxActive} canPanDefault={canPanDefault} canPanActive={canPanActive} canPanYDefault={canPanYDefault} canPanYActive={canPanYActive}
                     activeFraming={activeFraming} zoomMin={zoomMin} zoomMax={zoomMax}
                     existingKeyframeIndex={existingKeyframeIndex} activePreTime={activeKf?.easing === 'snap' ? (activeKf.pre?.time ?? activeKf.time) : undefined} activePostTime={activeKf?.time} activeKeyframeEasing={activeKf?.easing}
                     kfEditSide={effectiveEditSide} activeDisplayTime={activeDisplayTime} storyStart={timelineStruct.preStoryDur} activeToolTab={activeToolTab} onToggleToolTab={handleToggleToolTab} onCloseToolTab={handleCloseToolTab} seekTo={seekTo} onUpdateDraft={updateDraft}

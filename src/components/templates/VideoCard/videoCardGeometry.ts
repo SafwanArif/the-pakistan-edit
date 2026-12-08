@@ -5,7 +5,7 @@ export interface AmbientCropRect { xFrac: number; wFrac: number; yFrac: number; 
 export interface ActiveCropMediaBox { left: number; top: number; width: number; height: number; originX: number; originY: number; }
 export interface AmbientVisibilityState { topVisible: boolean; botVisible: boolean; }
 export interface Frame45Layout { H_cont: number; effScale: number; containerH: number; panX: number; topY: number; mediaY: number; botInset: number; }
-export interface FullBleedLayout { coverW: number; coverH: number; finalScale: number; panX: number; }
+export interface FullBleedLayout { coverW: number; coverH: number; finalScale: number; panX: number; panY: number; }
 interface CardDimensions { width: number; height: number; }
 
 export const PROGRESS_BAR_HEIGHT_PX = 4;
@@ -108,7 +108,8 @@ export const compute45FrameLayout = (
     const containerH = compute45BoxHeight(framing.zoom, dimensions.height, H_cont);
     const panX = (0.5 - (framing.posX ?? 50) / 100) * (effScale - 1) * dimensions.width;
     const topY = getTopBoxOffsetY(framing.posY, dimensions.height, containerH);
-    const mediaY = topY - Math.max(0, H_cont * effScale - containerH) / 2;
+    const panYNorm = clamp((framing.panY ?? 50) / 100, 0, 1);
+    const mediaY = topY - Math.max(0, H_cont * effScale - containerH) * panYNorm;
     const botInset = Math.max(0, dimensions.height - topY - containerH);
     const target = out ?? { H_cont: 0, effScale: 1, containerH: 0, panX: 0, topY: 0, mediaY: 0, botInset: 0 };
     target.H_cont = H_cont;
@@ -127,7 +128,8 @@ export const computeAmbientCropInto = (
     containerH: number,
     effScale: number,
     panX: number,
-    out: AmbientCropRect
+    out: AmbientCropRect,
+    panY = 50
 ): AmbientCropRect => {
     if (effScale <= 1) {
         out.xFrac = 0; out.wFrac = 1; out.yFrac = 0; out.hFrac = 1;
@@ -137,7 +139,7 @@ export const computeAmbientCropInto = (
     const hFrac = Math.min(1, containerH / Math.max(1, H_cont * effScale));
     out.xFrac = clamp(0.5 - panX / (dimensions.width * effScale) - wFrac / 2, 0, 1 - wFrac);
     out.wFrac = wFrac;
-    out.yFrac = (1 - hFrac) / 2;
+    out.yFrac = (1 - hFrac) * clamp(panY / 100, 0, 1);
     out.hFrac = hFrac;
     return out;
 };
@@ -155,11 +157,13 @@ export const computeFullBleedLayout = (
     const coverH = Math.max(dimensions.height, dimensions.width / r);
     const coverW = coverH * r;
     const panX = (0.5 - (framing.posX ?? 50) / 100) * Math.max(0, coverW * finalScale - dimensions.width);
-    const target = out ?? { coverW: 0, coverH: 0, finalScale: 1, panX: 0 };
+    const panY = (0.5 - clamp((framing.panY ?? 50) / 100, 0, 1)) * Math.max(0, coverH * finalScale - dimensions.height);
+    const target = out ?? { coverW: 0, coverH: 0, finalScale: 1, panX: 0, panY: 0 };
     target.coverW = coverW;
     target.coverH = coverH;
     target.finalScale = finalScale;
     target.panX = panX;
+    target.panY = panY;
     return target;
 };
 
@@ -171,6 +175,17 @@ export const hasHorizontalPanSlack = (aspectRatio: VideoAspectRatio, mediaAspect
     }
     const fb = computeFullBleedLayout(dims, mediaAspect, { zoom });
     return fb.coverW * fb.finalScale - dims.width > 1;
+};
+
+/** Returns true when vertical `panY` panning has > 1px of slack (zoom > 100%, or tall clip overflowing vertically). */
+export const hasVerticalPanSlack = (aspectRatio: VideoAspectRatio, mediaAspect: number, zoom: number): boolean => {
+    const dims = VIDEO_FORMAT_CONFIGS[aspectRatio] ?? VIDEO_FORMAT_CONFIGS["9:16"];
+    if (aspectRatio === "4:5") {
+        const layout = compute45FrameLayout(dims, mediaAspect, { zoom });
+        return layout.H_cont * layout.effScale - layout.containerH > 1;
+    }
+    const fb = computeFullBleedLayout(dims, mediaAspect, { zoom });
+    return fb.coverH * fb.finalScale - dims.height > 1;
 };
 
 export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: VideoHeadlinePreset) => {

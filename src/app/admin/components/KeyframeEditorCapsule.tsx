@@ -17,7 +17,8 @@ interface KeyframeEditorCapsuleProps {
     isTopBox45: boolean;
     isLetterboxActive: boolean;
     canPanX: boolean;
-    activeFraming: { zoom: number; posX: number; posY: number };
+    canPanY: boolean;
+    activeFraming: { zoom: number; posX: number; posY: number; panY?: number };
     zoomMin: number;
     zoomMax: number;
     activePreTime?: number;
@@ -30,7 +31,7 @@ interface KeyframeEditorCapsuleProps {
     onSetKfEditSide: (side: 'post' | 'pre') => void;
     onToggleEasing: () => void;
     onClearAllKeyframes: () => void;
-    onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
+    onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
 }
 
 /** Nested keyframe creation bar and active PRE/POST framing editor capsule. */
@@ -42,6 +43,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     isTopBox45,
     isLetterboxActive,
     canPanX,
+    canPanY,
     activeFraming,
     zoomMin,
     zoomMax,
@@ -67,6 +69,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     const onZoomChange = (v: number) => onFramingSliderChange('zoom', v);
     const onPanChange = (v: number) => onFramingSliderChange('posX', v);
     const onPosYChange = (v: number) => onFramingSliderChange('posY', v);
+    const onPanYChange = (v: number) => onFramingSliderChange('panY', v);
 
     const selectPre = () => {
         if (kfEditSide !== 'pre') onSetKfEditSide('pre');
@@ -167,9 +170,11 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                 isTopBox45={isTopBox45}
                 isLetterboxActive={isLetterboxActive}
                 canPanX={canPanX}
+                canPanY={canPanY}
                 zoom={activeFraming.zoom}
                 posX={activeFraming.posX}
                 posY={activeFraming.posY}
+                panY={activeFraming.panY ?? 50}
                 zoomMin={zoomMin}
                 zoomMax={zoomMax}
                 accentColor={targetAccent}
@@ -177,6 +182,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                 onZoomChange={onZoomChange}
                 onPanChange={onPanChange}
                 onPosYChange={onPosYChange}
+                onPanYChange={onPanYChange}
             />
 
             <div className="tpe-kf-del-anchor">

@@ -35,7 +35,7 @@ export const upsertKeyframe = (
     draft: VideoDraft,
     opts: {
         activeDisplayTime: number; existingIndex: number; effectiveEditSide: "pre" | "post";
-        activeFraming: { zoom: number; posX: number; posY: number }; isLetterboxActive: boolean; kind?: "smooth" | "snap";
+        activeFraming: { zoom: number; posX: number; posY: number; panY?: number }; isLetterboxActive: boolean; kind?: "smooth" | "snap";
     }
 ): { keyframes: VideoKeyframe[]; nextEditSide?: "pre" | "post" } => {
     const kind = opts.kind ?? "snap";
@@ -44,6 +44,8 @@ export const upsertKeyframe = (
     const zoom = finiteOr(opts.activeFraming.zoom, 100);
     const posX = finiteOr(opts.activeFraming.posX, 50);
     const nextPosY = opts.isLetterboxActive ? finiteOr(opts.activeFraming.posY, 100) : undefined;
+    const rawPanY = finiteOr(opts.activeFraming.panY, 50);
+    const nextPanY = Math.abs(rawPanY - 50) >= 0.05 ? rawPanY : undefined;
 
     const targetIndex = opts.existingIndex >= 0 && opts.existingIndex < keyframes.length
         ? opts.existingIndex
@@ -52,12 +54,12 @@ export const upsertKeyframe = (
     if (targetIndex >= 0) {
         const curr = keyframes[targetIndex]!;
         keyframes[targetIndex] = curr.easing === "snap" && opts.effectiveEditSide === "pre"
-            ? { ...curr, easing: "snap", pre: { ...curr.pre, zoom, posX, posY: nextPosY } }
-            : { ...curr, zoom, posX, posY: nextPosY };
+            ? { ...curr, easing: "snap", pre: { ...curr.pre, zoom, posX, posY: nextPosY, panY: nextPanY } }
+            : { ...curr, zoom, posX, posY: nextPosY, panY: nextPanY };
         return { keyframes };
     }
 
-    const base = { zoom, posX, posY: nextPosY };
+    const base = { zoom, posX, posY: nextPosY, ...(nextPanY !== undefined ? { panY: nextPanY } : {}) };
     const id = `kf-${generateShortId()}`;
     keyframes.push(kind === "snap" ? { id, time: roundedTime, ...base, easing: "snap", pre: { ...base } } : { id, time: roundedTime, ...base, easing: "smooth" });
     keyframes.sort((a, b) => a.time - b.time);
@@ -113,16 +115,16 @@ export const toggleKeyframeEasing = (draft: VideoDraft, existingIndex: number): 
     const curr = keyframes[existingIndex]!;
     keyframes[existingIndex] = curr.easing === "snap"
         ? { ...curr, easing: "smooth", pre: undefined }
-        : { ...curr, easing: "snap", pre: curr.pre ?? { zoom: curr.zoom, posX: curr.posX, posY: curr.posY } };
+        : { ...curr, easing: "snap", pre: curr.pre ?? { zoom: curr.zoom, posX: curr.posX, posY: curr.posY, ...(curr.panY !== undefined ? { panY: curr.panY } : {}) } };
     return keyframes;
 };
 
-/** Updates zoom, pan X, or pos Y on a parked keyframe (keeping `PRE` and `POST` strictly independent). */
+/** Updates zoom, pan X, pos Y, or pan Y on a parked keyframe (keeping `PRE` and `POST` strictly independent). */
 export const updateKeyframeFraming = (
     draft: VideoDraft,
     opts: {
-        existingIndex: number; effectiveEditSide: "pre" | "post"; field: "zoom" | "posX" | "posY"; val: number;
-        activeFraming: { zoom: number; posX: number; posY: number }; defaultFraming: VideoFraming;
+        existingIndex: number; effectiveEditSide: "pre" | "post"; field: "zoom" | "posX" | "posY" | "panY"; val: number;
+        activeFraming: { zoom: number; posX: number; posY: number; panY?: number }; defaultFraming: VideoFraming;
         isTopBox45: boolean; isLetterboxActive: boolean;
     }
 ): VideoKeyframe[] | null => {
@@ -138,7 +140,12 @@ export const updateKeyframeFraming = (
         const basePre = curr.pre ?? interpolateKeyframe(draft.keyframes, Math.max(0, curr.time - 0.001), opts.defaultFraming);
         const nextPre = { ...basePre, [opts.field]: opts.val };
         const finalPre = fillAfterChange
-            ? { ...(curr.pre?.time !== undefined ? { time: curr.pre.time } : {}), zoom: nextPre.zoom, posX: nextPre.posX }
+            ? {
+                ...(curr.pre?.time !== undefined ? { time: curr.pre.time } : {}),
+                zoom: nextPre.zoom,
+                posX: nextPre.posX,
+                ...(nextPre.panY !== undefined ? { panY: nextPre.panY } : {}),
+            }
             : nextPre;
         keyframes[opts.existingIndex] = { ...curr, easing: "snap", pre: finalPre };
     } else {

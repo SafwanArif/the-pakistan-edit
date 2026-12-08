@@ -16,7 +16,7 @@ export const parseTimeInput = (raw: string): number | null => {
     return Number.isFinite(val) && val >= 0 ? val : null;
 };
 
-interface ResolvedFraming { zoom: number; posX: number; posY: number; }
+interface ResolvedFraming { zoom: number; posX: number; posY: number; panY?: number; }
 
 type KeyframeSpan =
     | { kind: "constant"; framing: ResolvedFraming }
@@ -25,21 +25,22 @@ type KeyframeSpan =
 interface MutableKeyframeSpan {
     kind: "constant" | "glide";
     gStart: number; gEnd: number;
-    startZoom: number; startPosX: number; startPosY: number;
-    endZoom: number; endPosX: number; endPosY: number;
+    startZoom: number; startPosX: number; startPosY: number; startPanY: number;
+    endZoom: number; endPosX: number; endPosY: number; endPanY: number;
 }
 
 const SCRATCH_SPAN: MutableKeyframeSpan = {
     kind: "constant", gStart: 0, gEnd: 0,
-    startZoom: 100, startPosX: 50, startPosY: 100,
-    endZoom: 100, endPosX: 50, endPosY: 100,
+    startZoom: 100, startPosX: 50, startPosY: 100, startPanY: 50,
+    endZoom: 100, endPosX: 50, endPosY: 100, endPanY: 50,
 };
 
-const writeConstantSpan = (out: MutableKeyframeSpan, zoom: number, posX: number, posY: number): void => {
+const writeConstantSpan = (out: MutableKeyframeSpan, zoom: number, posX: number, posY: number, panY: number): void => {
     out.kind = "constant";
     out.startZoom = zoom;
     out.startPosX = posX;
     out.startPosY = posY;
+    out.startPanY = panY;
 };
 
 const sortedKeyframesCache = new WeakMap<readonly VideoKeyframe[], readonly VideoKeyframe[]>();
@@ -68,28 +69,28 @@ export const ensureSortedKeyframes = (keyframes: readonly VideoKeyframe[] | unde
 const resolveKeyframeSpanInto = (
     keyframes: readonly VideoKeyframe[] | undefined,
     currentTime: number,
-    fbZoom: number, fbX: number, fbY: number,
+    fbZoom: number, fbX: number, fbY: number, fbPanY: number,
     out: MutableKeyframeSpan
 ): void => {
     const safeTime = finiteOr(currentTime, 0);
     const sorted = ensureSortedKeyframes(keyframes);
-    if (!sorted.length) { writeConstantSpan(out, fbZoom, fbX, fbY); return; }
+    if (!sorted.length) { writeConstantSpan(out, fbZoom, fbX, fbY, fbPanY); return; }
 
     const last = sorted[sorted.length - 1]!;
     if (safeTime >= last.time) {
-        writeConstantSpan(out, finiteOr(last.zoom, fbZoom), finiteOr(last.posX, fbX), finiteOr(last.posY, fbY));
+        writeConstantSpan(out, finiteOr(last.zoom, fbZoom), finiteOr(last.posX, fbX), finiteOr(last.posY, fbY), finiteOr(last.panY, fbPanY));
         return;
     }
 
-    let prevTime = 0, prevZoom = fbZoom, prevPosX = fbX, prevPosY = fbY;
+    let prevTime = 0, prevZoom = fbZoom, prevPosX = fbX, prevPosY = fbY, prevPanY = fbPanY;
     let next = sorted[0]!;
     if (safeTime < next.time) {
         if (next.easing === "snap" && next.pre && next.pre.time === undefined) {
-            writeConstantSpan(out, finiteOr(next.pre.zoom, fbZoom), finiteOr(next.pre.posX, fbX), finiteOr(next.pre.posY, fbY));
+            writeConstantSpan(out, finiteOr(next.pre.zoom, fbZoom), finiteOr(next.pre.posX, fbX), finiteOr(next.pre.posY, fbY), finiteOr(next.pre.panY, fbPanY));
             return;
         }
         if (next.time <= 0) {
-            writeConstantSpan(out, finiteOr(next.zoom, fbZoom), finiteOr(next.posX, fbX), finiteOr(next.posY, fbY));
+            writeConstantSpan(out, finiteOr(next.zoom, fbZoom), finiteOr(next.posX, fbX), finiteOr(next.posY, fbY), finiteOr(next.panY, fbPanY));
             return;
         }
     } else {
@@ -113,38 +114,39 @@ const resolveKeyframeSpanInto = (
             prevZoom = finiteOr(p.zoom, fbZoom);
             prevPosX = finiteOr(p.posX, fbX);
             prevPosY = finiteOr(p.posY, fbY);
+            prevPanY = finiteOr(p.panY, fbPanY);
             next = sorted[prevIdx + 1]!;
         }
     }
 
     if (next.time <= prevTime || (next.easing === "snap" && !next.pre)) {
-        writeConstantSpan(out, prevZoom, prevPosX, prevPosY);
+        writeConstantSpan(out, prevZoom, prevPosX, prevPosY, prevPanY);
         return;
     }
     if (safeTime >= next.time) {
-        writeConstantSpan(out, finiteOr(next.zoom, fbZoom), finiteOr(next.posX, fbX), finiteOr(next.posY, fbY));
+        writeConstantSpan(out, finiteOr(next.zoom, fbZoom), finiteOr(next.posX, fbX), finiteOr(next.posY, fbY), finiteOr(next.panY, fbPanY));
         return;
     }
 
     let gEnd = next.time;
-    let targetZoom = finiteOr(next.zoom, fbZoom), targetPosX = finiteOr(next.posX, fbX), targetPosY = finiteOr(next.posY, fbY);
+    let targetZoom = finiteOr(next.zoom, fbZoom), targetPosX = finiteOr(next.posX, fbX), targetPosY = finiteOr(next.posY, fbY), targetPanY = finiteOr(next.panY, fbPanY);
     const preTarget = next.easing === "snap" ? next.pre : undefined;
     if (preTarget) {
         const preTime = preTarget.time !== undefined && Number.isFinite(preTarget.time)
             ? clamp(preTarget.time, prevTime, next.time)
             : next.time;
-        const preZ = finiteOr(preTarget.zoom, fbZoom), preX = finiteOr(preTarget.posX, fbX), preY = finiteOr(preTarget.posY, fbY);
-        if (safeTime >= preTime) { writeConstantSpan(out, preZ, preX, preY); return; }
-        gEnd = preTime; targetZoom = preZ; targetPosX = preX; targetPosY = preY;
+        const preZ = finiteOr(preTarget.zoom, fbZoom), preX = finiteOr(preTarget.posX, fbX), preY = finiteOr(preTarget.posY, fbY), prePanY = finiteOr(preTarget.panY, fbPanY);
+        if (safeTime >= preTime) { writeConstantSpan(out, preZ, preX, preY, prePanY); return; }
+        gEnd = preTime; targetZoom = preZ; targetPosX = preX; targetPosY = preY; targetPanY = prePanY;
     }
 
-    if (gEnd <= prevTime) { writeConstantSpan(out, targetZoom, targetPosX, targetPosY); return; }
+    if (gEnd <= prevTime) { writeConstantSpan(out, targetZoom, targetPosX, targetPosY, targetPanY); return; }
 
     out.kind = "glide";
     out.gStart = prevTime; out.gEnd = gEnd;
-    out.startZoom = prevZoom; out.startPosX = prevPosX;
+    out.startZoom = prevZoom; out.startPosX = prevPosX; out.startPanY = prevPanY;
     out.startPosY = prevZoom >= 100 && targetZoom < 100 ? targetPosY : prevPosY;
-    out.endZoom = targetZoom; out.endPosX = targetPosX;
+    out.endZoom = targetZoom; out.endPosX = targetPosX; out.endPanY = targetPanY;
     out.endPosY = prevZoom < 100 && targetZoom >= 100 ? prevPosY : targetPosY;
 };
 
@@ -152,15 +154,20 @@ const resolveKeyframeSpanInto = (
 export const resolveKeyframeSpan = (
     keyframes: readonly VideoKeyframe[] | undefined,
     currentTime: number,
-    fallback?: { zoom?: number; posX?: number; posY?: number }
+    fallback?: { zoom?: number; posX?: number; posY?: number; panY?: number }
 ): KeyframeSpan => {
-    resolveKeyframeSpanInto(keyframes, currentTime, finiteOr(fallback?.zoom, 100), finiteOr(fallback?.posX, 50), finiteOr(fallback?.posY, 100), SCRATCH_SPAN);
+    const fbPanY = finiteOr(fallback?.panY, 50);
+    resolveKeyframeSpanInto(keyframes, currentTime, finiteOr(fallback?.zoom, 100), finiteOr(fallback?.posX, 50), finiteOr(fallback?.posY, 100), fbPanY, SCRATCH_SPAN);
+    const withPanY = (zoom: number, posX: number, posY: number, panY: number): ResolvedFraming =>
+        fallback?.panY !== undefined || Math.abs(panY - 50) >= 0.0005
+            ? { zoom, posX, posY, panY }
+            : { zoom, posX, posY };
     return SCRATCH_SPAN.kind === "constant"
-        ? { kind: "constant", framing: { zoom: SCRATCH_SPAN.startZoom, posX: SCRATCH_SPAN.startPosX, posY: SCRATCH_SPAN.startPosY } }
+        ? { kind: "constant", framing: withPanY(SCRATCH_SPAN.startZoom, SCRATCH_SPAN.startPosX, SCRATCH_SPAN.startPosY, SCRATCH_SPAN.startPanY) }
         : {
             kind: "glide", gStart: SCRATCH_SPAN.gStart, gEnd: SCRATCH_SPAN.gEnd,
-            start: { zoom: SCRATCH_SPAN.startZoom, posX: SCRATCH_SPAN.startPosX, posY: SCRATCH_SPAN.startPosY },
-            end: { zoom: SCRATCH_SPAN.endZoom, posX: SCRATCH_SPAN.endPosX, posY: SCRATCH_SPAN.endPosY },
+            start: withPanY(SCRATCH_SPAN.startZoom, SCRATCH_SPAN.startPosX, SCRATCH_SPAN.startPosY, SCRATCH_SPAN.startPanY),
+            end: withPanY(SCRATCH_SPAN.endZoom, SCRATCH_SPAN.endPosX, SCRATCH_SPAN.endPosY, SCRATCH_SPAN.endPanY),
         };
 };
 
@@ -172,9 +179,13 @@ export const interpolateKeyframeInto = (
     out: ResolvedFraming
 ): ResolvedFraming => {
     const safeTime = finiteOr(currentTime, 0);
-    resolveKeyframeSpanInto(keyframes, safeTime, finiteOr(fallback.zoom, 100), finiteOr(fallback.posX, 50), finiteOr(fallback.posY, 100), SCRATCH_SPAN);
+    const fbPanY = finiteOr(fallback.panY, 50);
+    resolveKeyframeSpanInto(keyframes, safeTime, finiteOr(fallback.zoom, 100), finiteOr(fallback.posX, 50), finiteOr(fallback.posY, 100), fbPanY, SCRATCH_SPAN);
     if (SCRATCH_SPAN.kind === "constant") {
         out.zoom = SCRATCH_SPAN.startZoom; out.posX = SCRATCH_SPAN.startPosX; out.posY = SCRATCH_SPAN.startPosY;
+        if (out.panY !== undefined || fallback.panY !== undefined || Math.abs(SCRATCH_SPAN.startPanY - 50) >= 0.0005) {
+            out.panY = SCRATCH_SPAN.startPanY;
+        }
         return out;
     }
     const t = clamp((safeTime - SCRATCH_SPAN.gStart) / (SCRATCH_SPAN.gEnd - SCRATCH_SPAN.gStart), 0, 1);
@@ -182,20 +193,31 @@ export const interpolateKeyframeInto = (
     out.zoom = SCRATCH_SPAN.startZoom + (SCRATCH_SPAN.endZoom - SCRATCH_SPAN.startZoom) * smoothT;
     out.posX = SCRATCH_SPAN.startPosX + (SCRATCH_SPAN.endPosX - SCRATCH_SPAN.startPosX) * smoothT;
     out.posY = SCRATCH_SPAN.startPosY + (SCRATCH_SPAN.endPosY - SCRATCH_SPAN.startPosY) * smoothT;
+    const nextPanY = SCRATCH_SPAN.startPanY + (SCRATCH_SPAN.endPanY - SCRATCH_SPAN.startPanY) * smoothT;
+    if (out.panY !== undefined || fallback.panY !== undefined || Math.abs(SCRATCH_SPAN.startPanY - 50) >= 0.0005 || Math.abs(SCRATCH_SPAN.endPanY - 50) >= 0.0005) {
+        out.panY = nextPanY;
+    }
     return out;
 };
 
-/** Smoothly interpolates Zoom, Pan X, and Pos Y across time-based keyframes using cosine easing. */
+/** Smoothly interpolates Zoom, Pan X, Pos Y, and Pan Y across time-based keyframes using cosine easing. */
 export const interpolateKeyframe = (
     keyframes: readonly VideoKeyframe[] | undefined,
     currentTime: number,
-    fallback?: { zoom?: number; posX?: number; posY?: number }
-): ResolvedFraming =>
-    interpolateKeyframeInto(
+    fallback?: { zoom?: number; posX?: number; posY?: number; panY?: number }
+): ResolvedFraming => {
+    const out: ResolvedFraming = { zoom: 100, posX: 50, posY: 100 };
+    return interpolateKeyframeInto(
         keyframes, currentTime,
-        { zoom: finiteOr(fallback?.zoom, 100), posX: finiteOr(fallback?.posX, 50), posY: finiteOr(fallback?.posY, 100) },
-        { zoom: 100, posX: 50, posY: 100 }
+        {
+            zoom: finiteOr(fallback?.zoom, 100),
+            posX: finiteOr(fallback?.posX, 50),
+            posY: finiteOr(fallback?.posY, 100),
+            ...(fallback?.panY !== undefined ? { panY: fallback.panY } : {}),
+        },
+        out
     );
+};
 
 const formatScaledTimecode = (seconds: number, scale: number, fracDigits: number): string => {
     if (!Number.isFinite(seconds) || seconds < 0) return `00:00.${"0".repeat(fracDigits)}`;

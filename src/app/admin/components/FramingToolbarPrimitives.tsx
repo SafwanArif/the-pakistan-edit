@@ -45,6 +45,11 @@ const POS_Y_SNAP_OPTIONS = [
     { label: 'CTR', val: 50, title: 'Snap to Vertical Center (50%)' },
     { label: 'TOP', val: 100, title: 'Snap to Top edge (100%)' },
 ];
+const PAN_Y_SNAP_OPTIONS = [
+    { label: 'TOP', val: 0, title: 'Snap Vertical Pan to Top edge (0%)' },
+    { label: 'CTR', val: 50, title: 'Snap Vertical Pan to Center (50%)' },
+    { label: 'BTM', val: 100, title: 'Snap Vertical Pan to Bottom edge (100%)' },
+];
 
 export const KeyDiamondGlyph: React.FC<{ kind: 'snap' | 'glide' }> = ({ kind }) => (
     <span aria-hidden="true" className="tpe-key-diamond" data-kind={kind} />
@@ -89,9 +94,11 @@ interface FramingControlTrioProps {
     isTopBox45: boolean;
     isLetterboxActive: boolean;
     canPanX: boolean;
+    canPanY?: boolean;
     zoom: number;
     posX: number;
     posY: number;
+    panY?: number;
     zoomMin: number;
     zoomMax: number;
     accentColor?: string;
@@ -100,22 +107,26 @@ interface FramingControlTrioProps {
     zoomTitle?: string;
     panTitle?: string;
     posYTitle?: string;
+    panYTitle?: string;
     padNon45Zoom?: boolean;
     onZoomChange: (val: number) => void;
     onPanChange: (val: number) => void;
     onPosYChange: (val: number) => void;
+    onPanYChange?: (val: number) => void;
 }
 
 const PAN_LOCKED_HINT = "Zoom in to unlock horizontal pan";
 
-/** Shared ZOOM / PAN X / POS Y framing slider trio with SnapCaps, pan-slack lock awareness, and Alt+Click default reset. */
+/** Shared ZOOM / PAN X / POS Y / PAN Y framing slider trio with SnapCaps, pan-slack lock awareness, and Alt+Click default reset. */
 export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
     isTopBox45,
     isLetterboxActive,
     canPanX,
+    canPanY = false,
     zoom,
     posX,
     posY,
+    panY = 50,
     zoomMin,
     zoomMax,
     accentColor = "var(--ui-accent)",
@@ -124,10 +135,12 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
     zoomTitle,
     panTitle,
     posYTitle = "4:5 vertical position (0% = bottom, 50% = center, 100% = top)",
+    panYTitle = "Vertical pan inside zoomed frame (0% = top, 50% = center, 100% = bottom)",
     padNon45Zoom = false,
     onZoomChange,
     onPanChange,
     onPosYChange,
+    onPanYChange,
 }) => (
     <>
         <div className={colClassName}>
@@ -172,7 +185,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
                 onChange={onPanChange}
             />
         </div>
-        {isLetterboxActive && (
+        {isLetterboxActive ? (
             <div className={colClassName}>
                 <SnapCap ariaLabel="Vertical position snap" value={posY} options={POS_Y_SNAP_OPTIONS} onSelect={onPosYChange} />
                 <ScrubPillSlider
@@ -188,7 +201,23 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
                     onChange={onPosYChange}
                 />
             </div>
-        )}
+        ) : canPanY && onPanYChange ? (
+            <div className={colClassName}>
+                <SnapCap ariaLabel="Vertical pan snap" value={panY} options={PAN_Y_SNAP_OPTIONS} onSelect={onPanYChange} />
+                <ScrubPillSlider
+                    label="PAN Y"
+                    value={panY}
+                    min={0}
+                    max={100}
+                    defaultValue={50}
+                    accentColor={accentColor}
+                    width={pillWidth}
+                    height="20px"
+                    title={panYTitle}
+                    onChange={onPanYChange}
+                />
+            </div>
+        ) : null}
     </>
 );
 

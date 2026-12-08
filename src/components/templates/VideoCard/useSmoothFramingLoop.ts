@@ -9,6 +9,7 @@ import {
     getDefaultVideoFraming,
     is45LetterboxZoom,
     mediaTimeToTimelineTime,
+    type VideoFraming,
 } from "@/types/news";
 import { interpolateKeyframeInto } from "@/utils/videoTimeline";
 import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
@@ -127,14 +128,14 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         let cachedDraft: VideoDraft | null = null;
         let cachedRatio: VideoDraft["aspectRatio"] | null = null;
         let cachedTotalDur = 1;
-        let cachedDefaultFraming = { zoom: 100, posX: 50, posY: 100 };
+        let cachedDefaultFraming: VideoFraming = { zoom: 100, posX: 50, posY: 100 };
         let lastAspect = NaN;
         let lastHasActiveCrop = Boolean(optsRef.current.hasActiveCrop);
         let staticFramingApplied = false;
         const transitionOut = { fade: 0, audioGain: 1 };
-        const frameOut = { zoom: 100, posX: 50, posY: 100 };
+        const frameOut = { zoom: 100, posX: 50, posY: 100, panY: 50 };
         const layout45Out: Frame45Layout = { H_cont: 0, effScale: 1, containerH: 0, panX: 0, topY: 0, mediaY: 0, botInset: 0 };
-        const fullBleedOut: FullBleedLayout = { coverW: 0, coverH: 0, finalScale: 1, panX: 0 };
+        const fullBleedOut: FullBleedLayout = { coverW: 0, coverH: 0, finalScale: 1, panX: 0, panY: 0 };
 
         // Hoisted out of applyFrame to avoid per-frame closure allocations at 120Hz
         const syncProgressWrapY = (wrap: HTMLDivElement | null | undefined, y: number) => {
@@ -314,7 +315,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             const f = hasKeyframes ? interpolateKeyframeInto(o.draft.keyframes, liveT, cachedDefaultFraming, frameOut) : cachedDefaultFraming;
             // Single authoritative liveClock dispatch per VSync (no-video timelines already emit in useVideoPlaybackClock)
             if (video || o.isImage) {
-                o.liveClock?.emit(liveT, f.zoom, f.posX, f.posY, is45LetterboxZoom(o.is45 ? "4:5" : "9:16", f.zoom));
+                o.liveClock?.emit(liveT, f.zoom, f.posX, f.posY, is45LetterboxZoom(o.is45 ? "4:5" : "9:16", f.zoom), f.panY);
             }
             if (video && !o.isImage && video.seeking && video.style.transform) return;
 
@@ -353,7 +354,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
 
                 o.ambientVisibilityRef.current.topVisible = topVisible;
                 o.ambientVisibilityRef.current.botVisible = botVisible;
-                if (topVisible || botVisible) computeAmbientCropInto(o.dimensions, H_cont, containerH, effScale, panX, o.ambientCropRef.current);
+                if (topVisible || botVisible) computeAmbientCropInto(o.dimensions, H_cont, containerH, effScale, panX, o.ambientCropRef.current, f.panY);
 
                 const transformMoved = syncMediaTransform(mediaEl, panX, mediaY, effScale, o.isCameraGlidingRef);
                 if (o.isImage && blurEnabled && o.bgBlurImgRef.current && (transformMoved || !o.bgBlurImgRef.current.style.transform)) {
@@ -373,8 +374,8 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             } else {
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, false, false, o.dimensions.height));
                 syncTopScrimVis(o.topScrimRef?.current, true);
-                const { finalScale, panX } = computeFullBleedLayout(o.dimensions, o.mediaNaturalAspect, f, kenBurnsMul, fullBleedOut);
-                syncMediaTransform(mediaEl, panX, 0, finalScale, o.isCameraGlidingRef);
+                const { finalScale, panX, panY } = computeFullBleedLayout(o.dimensions, o.mediaNaturalAspect, f, kenBurnsMul, fullBleedOut);
+                syncMediaTransform(mediaEl, panX, panY, finalScale, o.isCameraGlidingRef);
             }
             if (!hasKeyframes && !o.isImage) staticFramingApplied = true;
         };

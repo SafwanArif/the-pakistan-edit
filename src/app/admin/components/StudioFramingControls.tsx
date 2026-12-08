@@ -46,7 +46,9 @@ interface StudioFramingControlsProps {
     isLetterboxActive: boolean;
     canPanDefault: boolean;
     canPanActive: boolean;
-    activeFraming: { zoom: number; posX: number; posY: number };
+    canPanYDefault: boolean;
+    canPanYActive: boolean;
+    activeFraming: { zoom: number; posX: number; posY: number; panY?: number };
     zoomMin: number;
     zoomMax: number;
     existingKeyframeIndex: number;
@@ -73,14 +75,14 @@ interface StudioFramingControlsProps {
     onSetKfEditSide: (side: 'post' | 'pre') => void;
     onToggleEasing: () => void;
     onClearAllKeyframes: () => void;
-    onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
-    onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY', val: number) => void;
+    onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
+    onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
     transcribe: WhisperTranscribeController;
 }
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
 export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
-    draft, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
+    draft, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, canPanYDefault, canPanYActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
@@ -101,6 +103,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     const onDefaultZoom = (v: number) => onDefaultFramingChange('zoom', v);
     const onDefaultPosX = (v: number) => onDefaultFramingChange('posX', v);
     const onDefaultPosY = (v: number) => onDefaultFramingChange('posY', v);
+    const onDefaultPanY = (v: number) => onDefaultFramingChange('panY', v);
 
     const isExpanded = activeToolTab === 'keyframes';
     const isLayoutOpen = activeToolTab === 'layout';
@@ -292,9 +295,11 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                         isTopBox45={aspectRatio === '4:5'}
                                         isLetterboxActive={isDefaultLetterboxActive}
                                         canPanX={canPanDefault}
+                                        canPanY={canPanYDefault}
                                         zoom={defaultFraming.zoom}
                                         posX={defaultFraming.posX}
                                         posY={defaultFraming.posY}
+                                        panY={defaultFraming.panY ?? 50}
                                         zoomMin={zoomMin}
                                         zoomMax={zoomMax}
                                         pillWidth="112px"
@@ -303,9 +308,11 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                         zoomTitle="Default zoom for this aspect ratio; keyframes override it where present (Alt+Click to reset)"
                                         panTitle="Default horizontal pan for this aspect ratio (Alt+Click to reset)"
                                         posYTitle="Default 4:5 vertical position (0% = bottom, 100% = top; Alt+Click to reset)"
+                                        panYTitle="Default vertical pan when zoomed in (0% = top, 50% = center, 100% = bottom; Alt+Click to reset)"
                                         onZoomChange={onDefaultZoom}
                                         onPanChange={onDefaultPosX}
                                         onPosYChange={onDefaultPosY}
+                                        onPanYChange={onDefaultPanY}
                                     />
                                 </div>
                                 <span className="tpe-hint">
@@ -399,6 +406,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     isTopBox45={isTopBox45}
                     isLetterboxActive={isLetterboxActive}
                     canPanX={canPanActive}
+                    canPanY={canPanYActive}
                     activeFraming={activeFraming}
                     zoomMin={zoomMin}
                     zoomMax={zoomMax}

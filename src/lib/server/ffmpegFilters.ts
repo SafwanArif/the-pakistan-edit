@@ -139,6 +139,7 @@ const buildChannelExprFromSamples = (
 const selectZoom = (f: { zoom: number }) => clamp(Number.isFinite(f.zoom) ? f.zoom : 0, 0, 200);
 const selectPosXNorm = (f: { posX: number }) => clamp((Number.isFinite(f.posX) ? f.posX : 50) / 100, 0, 1);
 const selectPosY = (f: { posY: number }) => clamp(Number.isFinite(f.posY) ? f.posY : 100, 0, 100);
+const selectPanYNorm = (f: { panY?: number }) => clamp((Number.isFinite(f.panY) ? f.panY! : 50) / 100, 0, 1);
 
 const deriveZoomFactorExpr = (zInfo: ChannelExpr): string | null => {
     const minF = Math.max(1.0, zInfo.minV / 100);
@@ -237,18 +238,19 @@ export const buildSceneFramingPlan = (
     const { samples, endFrame } = sampleSceneSegments(sortedKfs, boundaries, fallback, sceneStart, safeDur);
 
     const posXExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosXNorm, 0.003).expr;
+    const panYExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPanYNorm, 0.003).expr;
     const zInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectZoom, 0.05);
     const staticZoomFactor = Math.max(1.0, zInfo.minV / 100);
 
     if (!opts?.is45) {
-        return { posXExpr, zoomExpr: deriveZoomFactorExpr(zInfo), staticZoomFactor, scale45Info: null, boxHInfo: null, topYInfo: null };
+        return { posXExpr, panYExpr, zoomExpr: deriveZoomFactorExpr(zInfo), staticZoomFactor, scale45Info: null, boxHInfo: null, topYInfo: null };
     }
     const scale45Info = derive45ScaleExpr(zInfo, opts.scaleFill);
     const boxHInfo = derive45BoxHExpr(zInfo, opts.canvasH, opts.hContain);
     const yInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosY, 0.05);
     const topYInfo = deriveTopOffsetYExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, yInfo, boxHInfo, opts.canvasH, opts.hContain);
     const zoomExpr = boxHInfo.isConstant ? deriveZoomFactorExpr(zInfo) : null;
-    return { posXExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
+    return { posXExpr, panYExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
 };
 
 const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;

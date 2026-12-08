@@ -11,6 +11,7 @@ import {
     computeProgressBarY,
     getInitialMediaAspect,
     hasHorizontalPanSlack,
+    hasVerticalPanSlack,
     resolvePresetLayout,
     sanitizeAspect,
 } from "@/components/templates/VideoCard/videoCardGeometry";
@@ -158,5 +159,29 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(box916.top).toBeCloseTo(-(132 / 816) * 1920, 4);
         expect(box916.left + box916.originX).toBeCloseTo(540, 4);
         expect(box916.top + box916.originY).toBeCloseTo(960, 4);
+    });
+
+    it("computes vertical PAN Y offsets and detects vertical pan slack cleanly across >100% zoom and aspect ratios", () => {
+        expect(hasVerticalPanSlack("4:5", 16 / 9, 100)).toBe(false);
+        expect(hasVerticalPanSlack("4:5", 16 / 9, 140)).toBe(true);
+        expect(hasVerticalPanSlack("9:16", 16 / 9, 100)).toBe(false);
+        expect(hasVerticalPanSlack("9:16", 16 / 9, 140)).toBe(true);
+        // Portrait 9:16 video inside 16:9 canvas overflows vertically even at 100% zoom
+        expect(hasVerticalPanSlack("16:9", 9 / 16, 100)).toBe(true);
+        expect(hasVerticalPanSlack("16:9", 16 / 9, 100)).toBe(false);
+
+        const fbTop = computeFullBleedLayout(dims916, 16 / 9, { zoom: 150, posX: 50, panY: 0 });
+        const fbCtr = computeFullBleedLayout(dims916, 16 / 9, { zoom: 150, posX: 50, panY: 50 });
+        const fbBtm = computeFullBleedLayout(dims916, 16 / 9, { zoom: 150, posX: 50, panY: 100 });
+        expect(fbTop.panY).toBeCloseTo(480, 4);
+        expect(fbCtr.panY).toBeCloseTo(0, 4);
+        expect(fbBtm.panY).toBeCloseTo(-480, 4);
+
+        const l45Top = compute45FrameLayout(dims45, 16 / 9, { zoom: 150, posX: 50, posY: 100, panY: 0 });
+        const l45Ctr = compute45FrameLayout(dims45, 16 / 9, { zoom: 150, posX: 50, posY: 100, panY: 50 });
+        const l45Btm = compute45FrameLayout(dims45, 16 / 9, { zoom: 150, posX: 50, posY: 100, panY: 100 });
+        expect(l45Top.mediaY).toBeCloseTo(0, 4);
+        expect(l45Ctr.mediaY).toBeCloseTo(-337.5, 4);
+        expect(l45Btm.mediaY).toBeCloseTo(-675, 4);
     });
 });

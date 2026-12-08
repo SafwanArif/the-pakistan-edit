@@ -432,7 +432,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     />
                     <label className="tpe-upload-label tpe-scene-broll-upload" title="Upload custom video or photo for this angle">
                         UPLOAD
-                        <input type="file" className="tpe-sr-only" accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp" onChange={(e) => { const f = e.target.files?.[0]; if (f) onSceneMediaUpload(idx, f); e.target.value = ''; }} />
+                        <input type="file" className="tpe-sr-only" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,image/png,image/jpeg,image/webp" onChange={(e) => { const f = e.target.files?.[0]; if (f) onSceneMediaUpload(idx, f); e.target.value = ''; }} />
                     </label>
                     {isVideoMode && Boolean(scene.mediaUrl) && (
                         <button

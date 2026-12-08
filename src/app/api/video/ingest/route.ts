@@ -5,7 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
-    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
+    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
     createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore,
     pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
@@ -221,54 +221,68 @@ const persistFrameIndexSidecar = async (mediaName: string, mediaUrl: string, fra
 
 /** Remuxes copyable codecs bit-for-bit (`-c:v copy`) or software-transcodes incompatible codecs (`vp8`, `prores`, etc.) to BT.709 H.264 MP4. */
 const runLosslessVideoIngest = async (
-    inputPath: string, outputPath: string, fileSize: number, stripEditList: boolean,
+    inputPath: string, outputPath: string, fileSize: number, stripEditList: boolean, isMkv: boolean,
     onStage?: (stage: string) => void, signal?: AbortSignal
 ) => {
     onStage?.("PROBING STREAMS & CODECS (FFPROBE)...");
-    const { copyAudio, durationSec, mediaInfo } = await probeMediaFile(inputPath, { fileSize, signal });
+    const { copyAudio, durationSec, startTime, mediaInfo } = await probeMediaFile(inputPath, { fileSize, signal });
     const fps = mediaInfo.nominalFps;
     const rawVideoCodec = (mediaInfo.videoCodec || "").toLowerCase();
     const canCopyVideo = !rawVideoCodec || MP4_COPYABLE_VIDEO_CODECS.has(rawVideoCodec);
-    const baseLabel = !canCopyVideo
+    let stageLabel = !canCopyVideo
         ? `TRANSCODING ${rawVideoCodec.toUpperCase()} TO H.264 MP4`
         : copyAudio
             ? "AAC AUDIO DETECTED — LOSSLESS STREAM COPY (+FASTSTART)"
             : "RE-ENCODING AUDIO TO 48KHZ AAC & MOVING MOOV ATOM";
-    onStage?.(`${baseLabel}... 0%`);
+    onStage?.(`${stageLabel}... 0%`);
 
     const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
-    const inlineAudioSidecar = mediaInfo.hasAudio && copyAudio;
-    const ffmpegArgs = [
-        "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-        ...(stripEditList && !copyAudio ? ["-ignore_editlist", "1"] : []),
-        "-i", inputPath, "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn",
-        ...(canCopyVideo
-            ? ["-c:v", "copy"]
-            : ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]),
-        ...(copyAudio ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]),
-        "-movflags", "+faststart", outputPath,
-        ...(inlineAudioSidecar ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", sidecarPath] : []),
-    ];
-    const runEncode = () => spawnExec("ffmpeg", ffmpegArgs, {
+    const inlineAudioSidecar = Boolean(mediaInfo.hasAudio) && copyAudio;
+    const primaryArgs = buildIngestFfmpegArgs({
+        inputPath, outputPath, sidecarPath, stripEditList, isMkv, startTime,
+        canCopyVideo, rawVideoCodec, copyAudio, inlineAudioSidecar, audioChannels: mediaInfo.audioChannels,
+    });
+    const runEncode = (args: string[], copyMode: boolean) => spawnExec("ffmpeg", args, {
         signal,
-        timeoutMs: canCopyVideo ? 180_000 : 300_000,
+        timeoutMs: copyMode ? 180_000 : 300_000,
         onStdoutLine: onStage ? createFfmpegProgressListener(durationSec, {
             maxPct: 99,
             onEnd: () => onStage("FINALIZING MOOV ATOM (+FASTSTART)... 99%"),
-            onUpdate: ({ pct, speed }) => onStage(`${baseLabel}... ${pct}%${speed ? ` (${speed})` : ""}`),
+            onUpdate: ({ pct, speed }) => onStage(`${stageLabel}... ${pct}%${speed ? ` (${speed})` : ""}`),
         }) : undefined,
     });
+
+    let didTranscodeVideo = !canCopyVideo;
+    let didInlineAudioSidecar = inlineAudioSidecar;
     if (canCopyVideo) {
-        await runEncode();
+        try {
+            await runEncode(primaryArgs, true);
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            await Promise.all([
+                fs.promises.unlink(outputPath).catch(() => {}),
+                fs.promises.unlink(sidecarPath).catch(() => {}),
+            ]);
+            console.warn("INGEST_STREAM_COPY_FALLBACK:", err instanceof Error ? err.message : err);
+            stageLabel = "STREAM COPY REJECTED — TRANSCODING TO H.264 MP4";
+            onStage?.(`${stageLabel}... 0%`);
+            didTranscodeVideo = true;
+            didInlineAudioSidecar = false;
+            const fallbackArgs = buildIngestFfmpegArgs({
+                inputPath, outputPath, sidecarPath, stripEditList, isMkv, startTime,
+                canCopyVideo: false, rawVideoCodec, copyAudio: false, inlineAudioSidecar: false, audioChannels: mediaInfo.audioChannels,
+            });
+            await withExportSlot(() => runEncode(fallbackArgs, false), signal);
+        }
     } else {
-        await withExportSlot(runEncode, signal);
+        await withExportSlot(() => runEncode(primaryArgs, false), signal);
     }
 
-    onStage?.(inlineAudioSidecar ? "INDEXING SOURCE FRAMES & WAVEFORM..." : "INDEXING SOURCE FRAMES, WAVEFORM & AUDIO RAIL...");
+    onStage?.(didInlineAudioSidecar ? "INDEXING SOURCE FRAMES & WAVEFORM..." : "INDEXING SOURCE FRAMES, WAVEFORM & AUDIO RAIL...");
     const [frameIndex, audioPeaks] = await Promise.all([
         probeSourceFrameIndex(outputPath, "", fps, mediaInfo.exactFps, signal),
         mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, durationSec, signal) : Promise.resolve(undefined),
-        mediaInfo.hasAudio && !inlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
+        mediaInfo.hasAudio && !didInlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
     ]);
     const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
     const resolvedDuration = durationSec > 0 ? durationSec : (enrichedFrameIndex?.duration ?? 0);
@@ -278,7 +292,8 @@ const runLosslessVideoIngest = async (
         frameIndex: enrichedFrameIndex,
         mediaInfo: {
             ...mediaInfo,
-            ...(canCopyVideo ? {} : { videoCodec: "h264" }),
+            ...(didTranscodeVideo ? { videoCodec: "h264" } : {}),
+            ...(mediaInfo.hasAudio && (!copyAudio || didTranscodeVideo) ? { audioCodec: "aac" } : {}),
             ...computeGopStats(enrichedFrameIndex, resolvedDuration),
             moovBeforeMdat: true,
             container: "mp4",
@@ -360,11 +375,11 @@ const resolveMediaFile = async (request: Request): Promise<{ filePath: string; t
 
 const finalizeIngestedMedia = async (
     rawInputPath: string, outPath: string, mediaName: string, fileSize: number,
-    stripEditList: boolean, onStage: ((stage: string) => void) | undefined, signal: AbortSignal | undefined
+    stripEditList: boolean, isMkv: boolean, onStage: ((stage: string) => void) | undefined, signal: AbortSignal | undefined
 ) => {
     const unpin = pinCachedMedia([mediaName]);
     try {
-        const metadata = await runLosslessVideoIngest(rawInputPath, outPath, fileSize, stripEditList, onStage, signal);
+        const metadata = await runLosslessVideoIngest(rawInputPath, outPath, fileSize, stripEditList, isMkv, onStage, signal);
         if (signal?.aborted) throw new Error("Video ingest aborted");
         const mediaUrl = `/api/video/ingest?id=${encodeURIComponent(mediaName)}`;
         const frameIndexUrl = await persistFrameIndexSidecar(mediaName, mediaUrl, metadata.frameIndex);
@@ -411,6 +426,7 @@ export async function POST(request: Request) {
         }
 
         const stripEditList = safeExt === ".mp4" || safeExt === ".mov" || safeExt === ".m4v";
+        const isMkv = safeExt === ".mkv";
         if (request.headers.get("accept")?.includes("application/x-ndjson")) {
             const streamRawPath = rawPath;
             const streamMediaName = mediaName;
@@ -419,7 +435,7 @@ export async function POST(request: Request) {
             return createNdjsonResponse(request.signal, async (send, streamSignal) => {
                 try {
                     send({ stage: "SAVING RAW STREAM TO STUDIO CACHE..." });
-                    const payload = await finalizeIngestedMedia(streamRawPath, outPath, streamMediaName, file.size, stripEditList, (stage) => send({ stage }), streamSignal);
+                    const payload = await finalizeIngestedMedia(streamRawPath, outPath, streamMediaName, file.size, stripEditList, isMkv, (stage) => send({ stage }), streamSignal);
                     send({ stage: "SYNCING MONITOR METADATA...", ...payload });
                 } catch (err) {
                     await unlinkMediaWithSidecars(streamMediaName);
@@ -434,7 +450,7 @@ export async function POST(request: Request) {
             });
         }
 
-        return jsonNoStore(await finalizeIngestedMedia(rawPath, outPath, mediaName, file.size, stripEditList, undefined, request.signal));
+        return jsonNoStore(await finalizeIngestedMedia(rawPath, outPath, mediaName, file.size, stripEditList, isMkv, undefined, request.signal));
     } catch (error) {
         if (mediaName) await unlinkMediaWithSidecars(mediaName);
         return handleRouteError(request, error, "VIDEO_INGEST_ERROR", "Video ingest failed");

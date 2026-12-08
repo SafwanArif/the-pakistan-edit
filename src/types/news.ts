@@ -64,7 +64,7 @@ export interface SourceMediaInfo {
     videoBitrate?: number; isHdr: boolean;
     audioSampleRate?: number; audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
     maxGopSec?: number; isVfr?: boolean; isFragmented?: boolean; moovBeforeMdat?: boolean;
-    container?: "mp4" | "mov" | "webm" | "unknown"; fileSize?: number;
+    container?: "mp4" | "mov" | "webm" | "mkv" | "unknown"; fileSize?: number;
 }
 
 export interface TimelineScene {

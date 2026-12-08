@@ -591,6 +591,38 @@ export const probeMediaFile = async (
     }
 };
 
+export interface IngestFfmpegArgsOptions {
+    inputPath: string;
+    outputPath: string;
+    sidecarPath?: string;
+    stripEditList: boolean;
+    isMkv: boolean;
+    startTime: number;
+    canCopyVideo: boolean;
+    rawVideoCodec: string;
+    copyAudio: boolean;
+    inlineAudioSidecar: boolean;
+    audioChannels?: number;
+}
+
+/** Builds deterministic FFmpeg remux/transcode arguments for ingested `.mp4`, `.mov`, `.webm`, `.mkv`, and `.m4v` files. */
+export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] => [
+    "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
+    ...(opts.stripEditList && !opts.copyAudio ? ["-ignore_editlist", "1"] : []),
+    "-i", opts.inputPath, "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn",
+    ...(opts.canCopyVideo
+        ? ["-c:v", "copy", ...(opts.rawVideoCodec === "hevc" ? ["-tag:v", "hvc1"] : [])]
+        : ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]),
+    ...(opts.copyAudio
+        ? ["-c:a", "copy"]
+        : ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", ...(opts.audioChannels && opts.audioChannels > 2 ? ["-ac", "2"] : [])]),
+    ...(opts.isMkv || opts.startTime < 0 ? ["-avoid_negative_ts", "make_zero"] : []),
+    "-movflags", "+faststart", opts.outputPath,
+    ...(opts.inlineAudioSidecar && opts.sidecarPath
+        ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", opts.sidecarPath]
+        : []),
+];
+
 /** Enforces a hard streaming byte ceiling even when an upstream response omits Content-Length. */
 export const createByteLimitTransform = (maxBytes: number): TransformStream<Uint8Array, Uint8Array> => {
     let seen = 0;

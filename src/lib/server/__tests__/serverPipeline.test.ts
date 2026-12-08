@@ -3,6 +3,7 @@ import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, in
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
+    buildIngestFfmpegArgs,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
@@ -339,5 +340,36 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         ctx.srcHasAudio = true;
         const stage = buildSceneFilterStages(ctx);
         expect(stage.filters.some((f) => f.includes("anullsrc=r=48000:cl=stereo:d=4.000"))).toBe(true);
+    });
+
+    it("builds lossless MKV remux args (+tag:v hvc1, stereo AAC downmix, avoid_negative_ts) and software H.264 fallback", () => {
+        const h264OpusMkv = buildIngestFfmpegArgs({
+            inputPath: "raw.mkv", outputPath: "out.mp4", sidecarPath: "out.mp4.tpe-audio.m4a",
+            stripEditList: false, isMkv: true, startTime: 0,
+            canCopyVideo: true, rawVideoCodec: "h264", copyAudio: false, inlineAudioSidecar: false, audioChannels: 2,
+        });
+        expect(h264OpusMkv).toContain("-c:v");
+        expect(h264OpusMkv).toContain("copy");
+        expect(h264OpusMkv).toContain("aac");
+        expect(h264OpusMkv).not.toContain("-ac");
+        expect(h264OpusMkv.join(" ")).toContain("-avoid_negative_ts make_zero -movflags +faststart out.mp4");
+
+        const hevcSurroundMkv = buildIngestFfmpegArgs({
+            inputPath: "raw.mkv", outputPath: "out.mp4",
+            stripEditList: false, isMkv: true, startTime: -0.02,
+            canCopyVideo: true, rawVideoCodec: "hevc", copyAudio: false, inlineAudioSidecar: false, audioChannels: 6,
+        });
+        expect(hevcSurroundMkv.join(" ")).toContain("-c:v copy -tag:v hvc1");
+        expect(hevcSurroundMkv.join(" ")).toContain("-b:a 192k -ar 48000 -ac 2");
+        expect(hevcSurroundMkv.join(" ")).toContain("-avoid_negative_ts make_zero");
+
+        const fallbackMkv = buildIngestFfmpegArgs({
+            inputPath: "raw.mkv", outputPath: "out.mp4",
+            stripEditList: false, isMkv: true, startTime: 0,
+            canCopyVideo: false, rawVideoCodec: "prores", copyAudio: false, inlineAudioSidecar: false,
+        });
+        expect(fallbackMkv.join(" ")).toContain("-c:v libx264 -crf 14 -preset fast -pix_fmt yuv420p");
+        expect(fallbackMkv.join(" ")).not.toContain("nvenc");
+        expect(fallbackMkv.join(" ")).not.toContain("videotoolbox");
     });
 });

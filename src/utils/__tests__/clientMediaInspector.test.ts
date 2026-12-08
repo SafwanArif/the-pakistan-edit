@@ -119,7 +119,7 @@ describe("clientMediaInspector", () => {
         expect(classifyPlaybackProfile(intraParsed?.mediaInfo, true, true)).toBe("standard");
     });
 
-    it("detects WebM EBML header codecs", async () => {
+    it("detects WebM and Matroska (MKV) EBML header codecs", async () => {
         const ebml = new Uint8Array(64);
         ebml[0] = 0x1a;
         ebml[1] = 0x45;
@@ -133,6 +133,17 @@ describe("clientMediaInspector", () => {
         expect(res?.mediaInfo.videoCodec).toBe("vp9");
         expect(res?.mediaInfo.audioCodec).toBe("opus");
         expect(res?.mediaInfo.hasAudio).toBe(true);
+
+        const mkv = new Uint8Array(96);
+        mkv.set([0x1a, 0x45, 0xdf, 0xa3], 0);
+        mkv.set(encoder.encode("matroska"), 8);
+        mkv.set(encoder.encode("V_MPEGH/ISO/HEVC"), 24);
+        mkv.set(encoder.encode("A_FLAC"), 56);
+        const mkvRes = await inspectVideoBlob(new Blob([mkv.buffer as ArrayBuffer]));
+        expect(mkvRes?.mediaInfo.container).toBe("mkv");
+        expect(mkvRes?.mediaInfo.videoCodec).toBe("hevc");
+        expect(mkvRes?.mediaInfo.audioCodec).toBe("flac");
+        expect(mkvRes?.mediaInfo.hasAudio).toBe(true);
     });
 
     it("extracts a valid +faststart audio-only .m4a Blob from synthetic MP4 and returns null for fragmented/WebM", async () => {

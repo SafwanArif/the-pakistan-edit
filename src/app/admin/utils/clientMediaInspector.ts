@@ -32,12 +32,13 @@ const AUDIO_CODEC_MAP: Record<string, string> = {
     sowt: "pcm", twos: "pcm", lpcm: "pcm", in24: "pcm", in32: "pcm",
 };
 
-const WEBM_VIDEO_CODECS: ReadonlyArray<readonly [string, string]> = [
+const EBML_VIDEO_CODECS: ReadonlyArray<readonly [string, string]> = [
     ["V_AV1", "av1"], ["V_VP9", "vp9"], ["V_VP8", "vp8"], ["V_MPEGH/ISO/HEVC", "hevc"], ["V_MPEG4/ISO/AVC", "h264"],
 ];
 
-const WEBM_AUDIO_CODECS: ReadonlyArray<readonly [string, string]> = [
+const EBML_AUDIO_CODECS: ReadonlyArray<readonly [string, string]> = [
     ["A_OPUS", "opus"], ["A_VORBIS", "vorbis"], ["A_AAC", "aac"], ["A_MPEG/L3", "mp3"],
+    ["A_AC3", "ac3"], ["A_EAC3", "eac3"], ["A_FLAC", "flac"], ["A_DTS", "dts"], ["A_PCM/INT/LIT", "pcm"],
 ];
 
 export const readFourCC = (view: DataView, offset: number): string =>
@@ -367,15 +368,16 @@ export const parseMoovBuffer = (
     };
 };
 
-const inspectWebmHeader = (headerBytes: Uint8Array, fileSize: number): ClientMediaInspectionResult => {
+const inspectEbmlHeader = (headerBytes: Uint8Array, fileSize: number, fileName?: string): ClientMediaInspectionResult => {
     const ascii = new TextDecoder("latin1").decode(headerBytes);
-    const videoCodec = WEBM_VIDEO_CODECS.find(([marker]) => ascii.includes(marker))?.[1];
-    const audioCodec = WEBM_AUDIO_CODECS.find(([marker]) => ascii.includes(marker))?.[1];
+    const isMatroska = ascii.includes("matroska") || Boolean(fileName && /\.mkv$/i.test(fileName));
+    const videoCodec = EBML_VIDEO_CODECS.find(([marker]) => ascii.includes(marker))?.[1];
+    const audioCodec = EBML_AUDIO_CODECS.find(([marker]) => ascii.includes(marker))?.[1];
     return {
         keyframeTimes: [],
         mediaInfo: {
             width: 0, height: 0, exactFps: 30, nominalFps: 30,
-            videoCodec, audioCodec, hasAudio: Boolean(audioCodec), container: "webm", isHdr: false, fileSize,
+            videoCodec, audioCodec, hasAudio: Boolean(audioCodec), container: isMatroska ? "mkv" : "webm", isHdr: false, fileSize,
         },
     };
 };
@@ -420,7 +422,8 @@ export const inspectVideoBlob = async (blob: Blob): Promise<ClientMediaInspectio
         const probeHead = await blob.slice(0, Math.min(blob.size, 64)).arrayBuffer();
         if (new DataView(probeHead).getUint32(0, false) === 0x1a45dfa3) {
             const ebmlSlice = await blob.slice(0, Math.min(blob.size, 65536)).arrayBuffer();
-            return inspectWebmHeader(new Uint8Array(ebmlSlice), blob.size);
+            const fileName = blob instanceof File ? blob.name : undefined;
+            return inspectEbmlHeader(new Uint8Array(ebmlSlice), blob.size, fileName);
         }
         const located = await locateIsoBmffMoov(blob);
         if (!located) return null;

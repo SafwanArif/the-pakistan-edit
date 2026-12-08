@@ -491,6 +491,8 @@ export const classifyPlaybackProfile = (
     const hasAvDelta = Math.abs(mediaInfo?.avDurationDeltaSec ?? 0) > 0.5;
     const isFragmented = mediaInfo?.isFragmented === true;
 
+    if (mediaInfo?.hasPreviewProxy && !isBlobUrl) return "standard";
+
     if ((isCompactOrTouch || isBlobUrl) && hasAudio) {
         if (isAv1 || isHevc || isHighRes || maxGop >= 3.5 || isTailMoovLarge || hasAvDelta || isFragmented) return "decoupled-audio-lock";
         if (isCompactOrTouch && isBlobUrl && !mediaInfo) return "decoupled-audio-lock";

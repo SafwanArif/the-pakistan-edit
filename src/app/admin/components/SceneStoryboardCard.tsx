@@ -3,8 +3,8 @@
 import React from "react";
 import {
     clamp,
-    formatTimecode,
     round1,
+    round2,
     shouldShowSceneSubtitles,
     type ResolvedSceneFade,
     type SubtitleSegment,
@@ -50,7 +50,7 @@ const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (n
         onCommit: (raw) => {
             const parsed = parseFloat(raw.trim());
             if (Number.isFinite(parsed)) {
-                const next = clamp(round1(parsed), 2, maxDur);
+                const next = clamp(round2(parsed), 2, maxDur);
                 if (next !== value) onCommit(next);
             }
         },
@@ -107,6 +107,7 @@ interface SceneStoryboardCardProps {
     onUpdateScene: (index: number, patch: Partial<TimelineScene>) => void;
     onDeleteScene: (index: number) => void;
     onSetOffset: (sceneIdx: number, nextOffset?: number, snapToStart?: boolean) => void;
+    onSetSceneDuration: (sceneIdx: number, nextDuration: number, snapToEnd?: boolean) => void;
     onToggleSubs: (index: number) => void;
     onAddReHook: () => void;
     onJumpToReHook: () => void;
@@ -178,6 +179,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     onUpdateScene,
     onDeleteScene,
     onSetOffset,
+    onSetSceneDuration,
     onToggleSubs,
     onAddReHook,
     onJumpToReHook,
@@ -323,17 +325,6 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             ⚓ ANCHOR HOOK
                         </button>
                     )}
-                    {(isSetup || (idx > 0 && !isReHook && typeof scene.clipStartOffset === "number")) && (() => {
-                        const adaptClipDur = clipDuration || videoDuration || 0;
-                        if (adaptClipDur <= 0) return null;
-                        const adaptedDur = Math.max(2, Math.floor((adaptClipDur - (scene.clipStartOffset || 0)) * 10 + 1e-6) / 10);
-                        const isAdapted = Math.abs(scene.duration - adaptedDur) < 0.2;
-                        return (
-                            <button type="button" aria-pressed={isAdapted} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isAdapted} onClick={() => { if (scene.duration !== adaptedDur) onUpdateScene(idx, { duration: adaptedDur }); }} title={`Adapt ${sceneLabel} duration to match the remaining imported clip from its start offset`}>
-                                ADAPT TO CLIP ({formatTimecode(adaptedDur)})
-                            </button>
-                        );
-                    })()}
                 </div>
             </div>
 
@@ -401,12 +392,16 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         sceneIdx={idx}
                         mode={idx === 0 ? 'hook' : (isReHook ? 'rehook' : (isSetup ? 'setup' : 'angle'))}
                         clipStartOffset={scene.clipStartOffset}
+                        mediaStart={mediaStart}
                         sceneDuration={scene.duration}
+                        clipDuration={clipDuration ?? videoDuration}
+                        maxDuration={maxDur}
                         frameStepSec={frameStepSec}
                         currentMediaTime={currentMediaTime}
                         getLiveMediaTime={getLiveMediaTime}
                         isCardActive={isSceneActive}
                         onSetOffset={onSetOffset}
+                        onSetSceneDuration={onSetSceneDuration}
                     />
                 )}
                 <FadePresetControl
@@ -515,6 +510,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.onUpdateScene === next.onUpdateScene
     && prev.onDeleteScene === next.onDeleteScene
     && prev.onSetOffset === next.onSetOffset
+    && prev.onSetSceneDuration === next.onSetSceneDuration
     && prev.onToggleSubs === next.onToggleSubs
     && prev.onAddReHook === next.onAddReHook
     && prev.onJumpToReHook === next.onJumpToReHook

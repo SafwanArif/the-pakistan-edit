@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import Image from "next/image";
-import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
+import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices, getMasterClipDuration, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
@@ -160,7 +160,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const isCurrentlyMuted = draft.isMuted ?? isMuted;
     const timelineStruct = getTimelineStructure(draft.scenes);
-    const masterClipDur = draft.videoDuration || draft.sourceFrameIndex?.duration || 0;
+    const masterClipDur = getMasterClipDuration(draft);
     const sceneBounds = getSceneBoundaries(draft.scenes);
     const bodyMediaSlices = useMemo(
         () => getBodyMediaSlices(draft.scenes, masterClipDur),
@@ -492,7 +492,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         className="tpe-monitor-status-pill tpe-tabular-nums"
                         data-tone="diag"
                         title={draft.sourceMediaInfo
-                            ? `Tap for live A/V sync diag · Source: ${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} @ ${draft.sourceMediaInfo.exactFps}fps${activeCrop ? ` · Active: ${activeCrop.width}×${activeCrop.height}` : ''}${draft.sourceMediaInfo.videoCodec ? ` · ${draft.sourceMediaInfo.videoCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.audioCodec ? `+${draft.sourceMediaInfo.audioCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.maxGopSec ? ` · ${draft.sourceMediaInfo.maxGopSec}s GOP` : ''}${draft.sourceMediaInfo.videoBitrate ? ` · ${(draft.sourceMediaInfo.videoBitrate / 1_000_000).toFixed(1)} Mbps` : ''}${draft.sourceMediaInfo.isHdr ? ' · HDR→BT.709' : ''}`
+                            ? `Tap for live A/V sync diag · Source: ${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} @ ${draft.sourceMediaInfo.exactFps}fps${activeCrop ? ` · Active: ${activeCrop.width}×${activeCrop.height}` : ''}${draft.sourceMediaInfo.videoCodec ? ` · ${draft.sourceMediaInfo.videoCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.audioCodec ? `+${draft.sourceMediaInfo.audioCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.maxGopSec ? ` · ${draft.sourceMediaInfo.maxGopSec}s GOP` : ''}${draft.sourceMediaInfo.hasPreviewProxy ? ' · 1s-GOP Proxy' : ''}${draft.sourceMediaInfo.videoBitrate ? ` · ${(draft.sourceMediaInfo.videoBitrate / 1_000_000).toFixed(1)} Mbps` : ''}${draft.sourceMediaInfo.isHdr ? ' · HDR→BT.709' : ''}`
                             : `Tap for live A/V sync diag · Export canvas: ${dimensions.width}×${dimensions.height}`}
                     >
                         {showAvDiag ? (avDiagText || "DIAG...") : `${dimensions.width}×${dimensions.height}`}
@@ -575,8 +575,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     data-keep-tool-tab="true"
                     className="tpe-monitor-frame"
                     style={{
-                        width: `${Math.round(dimensions.width * scale)}px`,
-                        height: `${Math.round(dimensions.height * scale)}px`,
+                        width: `${Math.floor(dimensions.width * scale)}px`,
+                        height: `${Math.floor(dimensions.height * scale)}px`,
                         borderRadius: `${Math.max(8, Math.round(24 * scale))}px`,
                     }}
                 >

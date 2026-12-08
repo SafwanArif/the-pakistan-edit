@@ -7,6 +7,7 @@ import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCard
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
     buildIngestFfmpegArgs,
+    buildPreviewProxyFfmpegArgs,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
@@ -481,5 +482,18 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         } finally {
             await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         }
+    });
+
+    it("builds software 1s-GOP zero-B-frame fastdecode preview proxy args without hardware encoders", () => {
+        const withAudio = buildPreviewProxyFfmpegArgs("master.mp4", "master.mp4.tpe-preview.mp4", 23.976, true).join(" ");
+        expect(withAudio).toContain("-c:v libx264 -preset ultrafast -tune fastdecode -crf 23 -pix_fmt yuv420p -g 24 -keyint_min 24 -sc_threshold 0 -bf 0");
+        expect(withAudio).toContain("-c:a copy");
+        expect(withAudio).toContain("-movflags +faststart");
+        expect(withAudio).not.toContain("nvenc");
+        expect(withAudio).not.toContain("videotoolbox");
+
+        const noAudio = buildPreviewProxyFfmpegArgs("master.mp4", "master.mp4.tpe-preview.mp4", 60, false).join(" ");
+        expect(noAudio).toContain("-an -sn -dn");
+        expect(noAudio).toContain("-g 60 -keyint_min 60");
     });
 });

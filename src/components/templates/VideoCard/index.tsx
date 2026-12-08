@@ -387,8 +387,11 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const playbackProfile = classifyPlaybackProfile(activeMediaInfo, isCompactOrTouch, videoSrc.startsWith('blob:'));
     const useDecoupledAudioLock = hasVideoElement && playbackProfile === 'decoupled-audio-lock';
     const isServerIngest = videoSrc.startsWith('/api/video/ingest');
+    const previewVideoSrc = isMasterMedia && isServerIngest && Boolean(draft.sourceMediaInfo?.hasPreviewProxy)
+        ? appendIngestQuery(videoSrc, 'track=preview')
+        : videoSrc;
     const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : (isMasterMedia && companionAudioUrl ? companionAudioUrl : videoSrc);
-    const standbyVideoSrc = isServerIngest ? appendIngestQuery(videoSrc, 'deck=standby') : videoSrc;
+    const standbyVideoSrc = isServerIngest ? appendIngestQuery(previewVideoSrc, 'deck=standby') : previewVideoSrc;
     const keyframeTimes = useMemo(() => (
         isMasterMedia
             ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
@@ -403,7 +406,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         handleCompanionAudioLoadedMetadata, refreshAmbientGlow, handleLoadedMetadata,
         handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
     } = useVideoElementSync({
-        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode, playbackProfile,
+        draft, videoSrc: previewVideoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
         activeCrop, ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });
@@ -550,7 +553,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             ) : (
                                 <>
                                     <video
-                                        ref={videoRef} src={videoSrc} aria-label={draft.headline || "Video preview"}
+                                        ref={videoRef} src={previewVideoSrc} aria-label={draft.headline || "Video preview"}
                                         muted={useDecoupledAudioLock && !isCompanionFallback ? true : effectiveMuted}
                                         onLoadedMetadata={handleLoadedMetadata} style={activeMediaStyle} {...sharedVideoProps}
                                     />

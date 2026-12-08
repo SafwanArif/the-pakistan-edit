@@ -47,6 +47,9 @@ describe("clientMediaInspector", () => {
 
         // With 1s maxGop, mobile short H.264 is 'standard'
         expect(classifyPlaybackProfile({ ...res!.mediaInfo, maxGopSec: 1 }, true, true)).toBe("standard");
+        // Long-GOP clip with server 1s-GOP preview proxy promotes to 'standard' over HTTP 206, never for blob: URLs
+        expect(classifyPlaybackProfile({ ...res!.mediaInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, false)).toBe("standard");
+        expect(classifyPlaybackProfile({ ...res!.mediaInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, true)).toBe("decoupled-audio-lock");
     });
 
     it("parses tail-moov video without audio and never enables decoupled audio lock", async () => {

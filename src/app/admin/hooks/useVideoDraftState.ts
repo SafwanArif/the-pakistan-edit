@@ -5,6 +5,7 @@ import {
     type VideoDraft,
     type VideoAspectRatio,
     CROP_DETECT_VERSION,
+    LONG_GOP_PROXY_THRESHOLD_SEC,
     createDefaultVideoDraft,
     calculatePsychologyPacedScenes,
     type SourceFrameIndex,
@@ -556,6 +557,32 @@ export const useVideoDraftState = () => {
                             setVideoDraft(nextDraft);
                             runScheduleDraftSave(nextDraft);
                         } catch { /* non-fatal lazy black-bar probe */ }
+                    })();
+                }
+            }
+
+            // Lazily build 1s-GOP fast-scrub preview proxy for previously cached long-GOP master clips
+            if (draft.videoUrl?.startsWith("/api/video/ingest") && draft.sourceMediaInfo && (draft.sourceMediaInfo.maxGopSec ?? 0) > LONG_GOP_PROXY_THRESHOLD_SEC && !draft.sourceMediaInfo.hasPreviewProxy) {
+                const mediaId = URL.canParse(draft.videoUrl, "http://localhost")
+                    ? new URL(draft.videoUrl, "http://localhost").searchParams.get("id")
+                    : null;
+                if (mediaId) {
+                    void (async () => {
+                        try {
+                            const res = await fetch(`/api/video/ingest?proxy=${encodeURIComponent(mediaId)}`, { signal: ac.signal });
+                            if (!res.ok || cancelled) return;
+                            const body = await res.json() as { hasPreviewProxy?: boolean };
+                            if (cancelled || !body.hasPreviewProxy) return;
+                            const curr = videoDraftRef.current;
+                            if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.hasPreviewProxy) return;
+                            const nextDraft: VideoDraft = {
+                                ...curr,
+                                sourceMediaInfo: { ...curr.sourceMediaInfo, hasPreviewProxy: true },
+                            };
+                            videoDraftRef.current = nextDraft;
+                            setVideoDraft(nextDraft);
+                            runScheduleDraftSave(nextDraft);
+                        } catch { /* non-fatal lazy preview proxy backfill */ }
                     })();
                 }
             }

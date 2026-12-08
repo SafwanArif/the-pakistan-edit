@@ -289,7 +289,7 @@
     color: #fff; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6); inline-size: 80px; block-size: 80px; inset: 0; margin: auto;
     :scope[data-ratio="4:5"] & { inline-size: 68px; block-size: 68px; inset: auto; inset-inline: 0; margin-inline: auto; }
   }
-  .tpe-video-fade-overlay { position: absolute; inset: 0; background-color: #000000; pointer-events: none; z-index: 5; }
+  .tpe-video-fade-overlay { position: absolute; inset: -2px; background-color: #000000; pointer-events: none; z-index: 5; }
   .tpe-video-empty-state {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
     text-align: center; padding-inline: 60px; font-size: 20px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;

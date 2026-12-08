@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, getDefaultVideoFraming, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoKeyframe } from "@/types/news";
+import { createDefaultVideoDraft, getDefaultVideoFraming, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoDraft, type VideoKeyframe } from "@/types/news";
 import { makeSceneFilterCtx, makeVideoDraft as makeDraft } from "@/test/fixtures";
 import {
     autoPadToMonetisationThreshold,
@@ -9,6 +9,7 @@ import {
     getActiveSceneAtTime,
     getBodyMediaSlices,
     getHookTransitionFade,
+    getMasterClipDuration,
     getSceneBoundaries,
     getSceneRoleLabel,
     getTimelineStructure,
@@ -1013,6 +1014,8 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         expect(getBodyMediaSlices(paced101, 101.85)).toEqual([
             { timelineStart: 8, timelineEnd: 109.8, mediaStart: 0, mediaEnd: 101.8 },
         ]);
+        expect(getMasterClipDuration({ videoDuration: 101.85 })).toBe(101.85);
+        expect(getMasterClipDuration({ sourceFrameIndex: { duration: 42.5 } as VideoDraft["sourceFrameIndex"] })).toBe(42.5);
     });
 
     it("enables dual-deck only on desktop non-contiguous timelines, clamps media targets, and skips unity FFmpeg volume filter", () => {

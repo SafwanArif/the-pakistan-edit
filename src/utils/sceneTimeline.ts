@@ -163,6 +163,9 @@ export const getSceneRoleLabel = (scenes: TimelineScene[] = [], idx: number): st
     return storyIdx >= 0 && idx === storyIdx ? `${pad}. STORY` : `${pad}. ANGLE`;
 };
 
+export const getMasterClipDuration = (draft: Pick<VideoDraft, "videoDuration" | "sourceFrameIndex">): number =>
+    safeNonNeg(draft.videoDuration || draft.sourceFrameIndex?.duration);
+
 export const getTotalVideoDuration = (draft: VideoDraft): number =>
     (draft.scenes || []).reduce((acc, s) => acc + safeNonNeg(s.duration), 0)
     + (draft.enableOutro ? safePosDur(draft.outroDuration, 5) : 0);
@@ -214,7 +217,7 @@ export const setSceneClipStartOffset = (draft: VideoDraft, sceneIdx: number, nex
     const { hasReHook, storyIdx } = getTimelineStructure(scenes);
     const isStory = storyIdx >= 0 && sceneIdx === storyIdx;
     const isHookOrReHook = sceneIdx === 0 || (hasReHook && sceneIdx === 1);
-    const clipDur = !target.mediaUrl ? safeNonNeg(draft.videoDuration || draft.sourceFrameIndex?.duration) : 0;
+    const clipDur = !target.mediaUrl ? getMasterClipDuration(draft) : 0;
     const prevOffset = safeNonNeg(target.clipStartOffset);
 
     const copy: TimelineScene = { ...target };

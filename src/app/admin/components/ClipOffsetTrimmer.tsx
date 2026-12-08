@@ -1,8 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Image from "next/image";
-import { formatCentisecondTimecode, formatTimecode, parseTimeInput, round2 } from "@/types/news";
+import { clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput, round2 } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
@@ -15,120 +15,244 @@ export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }
     </span>
 );
 
-const MODE_LABELS = {
-    hook: { title: <><HookGlyph role="hook" /> HOOK IN-POINT</>, cta: 'SET AS HOOK' },
-    rehook: { title: <><HookGlyph role="rehook" /> RE-HOOK IN-POINT</>, cta: 'SET RE-HOOK' },
-    setup: { title: '🎬 STORY CLIP START', cta: 'SET STORY START' },
-    angle: { title: '🎬 ANGLE CLIP START', cta: 'SET ANGLE START' },
+const CLIP_META = {
+    hook: { title: <><HookGlyph role="hook" /> CLIP</>, startCta: 'SET AS HOOK' },
+    rehook: { title: <><HookGlyph role="rehook" /> CLIP</>, startCta: 'SET RE-HOOK' },
+    setup: { title: '🎬 CLIP', startCta: 'SET START' },
+    angle: { title: '🎬 CLIP', startCta: 'SET START' },
 } as const;
 
 interface ClipOffsetTrimmerProps {
     sceneIdx: number;
     mode: 'hook' | 'rehook' | 'setup' | 'angle';
     clipStartOffset?: number;
+    mediaStart?: number;
     sceneDuration: number;
+    clipDuration?: number;
+    maxDuration?: number;
     frameStepSec?: number;
     currentMediaTime: number;
     getLiveMediaTime?: () => number;
     isCardActive?: boolean;
     onSetOffset: (sceneIdx: number, nextOffset?: number, snapToStart?: boolean) => void;
+    onSetSceneDuration?: (sceneIdx: number, nextDuration: number, snapToEnd?: boolean) => void;
 }
 
-/** Precision clip start-point trimmer for Hook, Re-Hook, Story, and custom-offset Angles. */
+/** Unified precision clip START / END point trimmer (mirrors Fade IN / OUT control). */
 export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
-    sceneIdx, mode, clipStartOffset, sceneDuration, frameStepSec = 1 / 30, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset,
+    sceneIdx, mode, clipStartOffset, mediaStart, sceneDuration, clipDuration = 0, maxDuration = 600,
+    frameStepSec = 1 / 30, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset, onSetSceneDuration,
 }) => {
+    const [side, setSide] = useState<'start' | 'end'>('start');
+    const isStart = side === 'start';
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
     const safeOffset = hasOffset ? Math.max(0, clipStartOffset) : 0;
+    const safeMediaStart = typeof mediaStart === "number" && Number.isFinite(mediaStart) && mediaStart >= 0 ? mediaStart : safeOffset;
+    const safeDuration = Number.isFinite(sceneDuration) && sceneDuration > 0 ? sceneDuration : 2;
     const safeFrameStep = Number.isFinite(frameStepSec) && frameStepSec > 0 ? frameStepSec : 1 / 30;
-    const negNudges: readonly NudgeSpec[] = [['-1s', -1, 'Nudge -1s'], ['‹', -safeFrameStep, 'Nudge -1 frame']];
-    const posNudges: readonly NudgeSpec[] = [['›', safeFrameStep, 'Nudge +1 frame'], ['+1s', 1, 'Nudge +1s']];
     const isHook = mode === 'hook' || mode === 'rehook';
-    const showRangeEnd = isHook || mode === 'angle';
-    const buffered = useBufferedInput({
-        resetKey: `${sceneIdx}:${hasOffset}`,
+
+    const currentEnd = round2(safeMediaStart + safeDuration);
+    const minEnd = round2(safeMediaStart + 2);
+    const maxEnd = round2(safeMediaStart + Math.max(2, maxDuration));
+    const canFitClip = !isHook && Number.isFinite(clipDuration) && clipDuration > 0;
+    const fitRemainingDur = canFitClip ? Math.max(2, Math.floor((clipDuration - safeMediaStart) * 10 + 1e-6) / 10) : safeDuration;
+    const canFitNow = canFitClip && Boolean(onSetSceneDuration) && Math.abs(safeDuration - fitRemainingDur) >= 0.15;
+    const isEndCustomized = isHook ? Math.abs(safeDuration - 4) >= 0.1 : canFitNow;
+
+    const startBuffered = useBufferedInput({
+        resetKey: `${sceneIdx}:start:${hasOffset}`,
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed !== null && Math.abs(parsed - safeOffset) > 0.0005) onSetOffset(sceneIdx, round2(parsed), true);
         },
     });
+    const endBuffered = useBufferedInput({
+        resetKey: `${sceneIdx}:end:${safeMediaStart}`,
+        onCommit: (raw) => {
+            const parsed = parseTimeInput(raw);
+            if (parsed === null || !onSetSceneDuration) return;
+            const nextDur = clamp(round2(parsed - safeMediaStart), 2, maxDuration);
+            if (Math.abs(nextDur - safeDuration) > 0.0005) onSetSceneDuration(sceneIdx, nextDur, true);
+        },
+    });
 
-    const renderNudges = (nudges: readonly NudgeSpec[]) =>
+    const negNudges: readonly NudgeSpec[] = [['-1s', -1, 'Nudge -1s'], ['‹', -safeFrameStep, 'Nudge -1 frame']];
+    const posNudges: readonly NudgeSpec[] = [['›', safeFrameStep, 'Nudge +1 frame'], ['+1s', 1, 'Nudge +1s']];
+
+    const renderNudges = (
+        nudges: readonly NudgeSpec[],
+        currentVal: number,
+        minVal: number,
+        maxVal: number,
+        onStep: (nextVal: number) => void
+    ) =>
         nudges.map(([label, delta, tip]) => (
             <button
                 key={label}
                 type="button"
-                disabled={delta < 0 && safeOffset <= 0}
+                disabled={(delta < 0 && currentVal <= minVal) || (delta > 0 && currentVal >= maxVal)}
                 aria-label={tip}
                 title={tip}
                 className="tpe-asset-btn tpe-offset-nudge-btn"
                 onClick={() => {
-                    let next = round2(Math.max(0, safeOffset + delta));
-                    if (next === safeOffset && (delta > 0 || safeOffset > 0)) {
-                        next = round2(Math.max(0, safeOffset + Math.sign(delta) * 0.01));
+                    let next = round2(clamp(currentVal + delta, minVal, maxVal));
+                    if (next === currentVal) {
+                        const fallback = round2(clamp(currentVal + Math.sign(delta) * 0.01, minVal, maxVal));
+                        if (fallback !== currentVal) next = fallback;
                     }
-                    if (next !== safeOffset) onSetOffset(sceneIdx, next, true);
+                    if (next !== currentVal) onStep(next);
                 }}
             >
                 {label}
             </button>
         ));
 
+    const sideOptions = [
+        { id: 'start' as const, label: 'START', selected: isStart, on: hasOffset, title: 'Set clip in-point (Start)' },
+        { id: 'end' as const, label: 'END', selected: !isStart, on: isEndCustomized, title: 'Set clip out-point (End)' },
+    ];
+
     return (
-        <div onClick={stopEventPropagation} className="tpe-dashed-card" data-active={isCardActive} data-elevated={hasOffset}>
-            <div className="tpe-row-between">
-                <span className="tpe-flex-row tpe-kicker tpe-offset-label" data-tone="accent">{MODE_LABELS[mode].title}</span>
-                {hasOffset && (
-                    <button
-                        type="button"
-                        aria-label="Reset clip start offset to 00:00.00"
-                        title="Reset to clip start (00:00.00)"
-                        className="tpe-asset-btn tpe-icon-btn"
-                        data-size="xs"
-                        onClick={() => { buffered.clearEdit(); onSetOffset(sceneIdx, undefined, true); }}
-                    >
-                        ↺
-                    </button>
+        <div onClick={stopEventPropagation} className="tpe-dashed-card" data-active={isCardActive} data-elevated={isStart ? hasOffset : isEndCustomized}>
+            <div className="tpe-row-between tpe-fade-header">
+                <div className="tpe-flex-row tpe-fade-head-left">
+                    <span className="tpe-flex-row tpe-kicker tpe-offset-label" data-tone="accent">{CLIP_META[mode].title}</span>
+                    <div className="tpe-mode-cluster tpe-fade-side-cluster" role="group" aria-label="Clip point side">
+                        {sideOptions.map((opt) => (
+                            <button
+                                key={opt.id}
+                                type="button"
+                                aria-pressed={opt.selected}
+                                onClick={() => setSide(opt.id)}
+                                className="tpe-mode-btn tpe-fade-side-btn"
+                                data-active={opt.selected}
+                                title={opt.title}
+                            >
+                                {opt.label}
+                                <span aria-hidden="true" className="tpe-fade-dot" data-on={opt.on} data-selected={opt.selected} />
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                {isStart ? (
+                    hasOffset && (
+                        <button
+                            type="button"
+                            aria-label="Reset clip start offset to 00:00.00"
+                            title="Reset to clip start (00:00.00)"
+                            className="tpe-asset-btn tpe-icon-btn"
+                            data-size="xs"
+                            onClick={() => { startBuffered.clearEdit(); onSetOffset(sceneIdx, undefined, true); }}
+                        >
+                            ↺
+                        </button>
+                    )
+                ) : (
+                    canFitNow && (
+                        <button
+                            type="button"
+                            aria-label={`Fit clip end to remaining clip (${formatTimecode(fitRemainingDur)})`}
+                            title={`Fit scene duration to remaining clip (${formatTimecode(fitRemainingDur)})`}
+                            className="tpe-asset-btn tpe-icon-btn"
+                            data-size="xs"
+                            onClick={() => { endBuffered.clearEdit(); onSetSceneDuration?.(sceneIdx, fitRemainingDur, true); }}
+                        >
+                            ↺
+                        </button>
+                    )
                 )}
             </div>
 
-            <div className="tpe-row-between tpe-offset-controls">
-                {hasOffset ? (
-                    <div className="tpe-offset-nudges">
-                        {renderNudges(negNudges)}
-                        <input
-                            {...buffered.baseInputProps}
-                            aria-label="Clip start offset timecode"
-                            title="Type seconds (e.g. 19.75) or MM:SS.dd (e.g. 00:19.75)"
-                            className="tpe-tabular-nums tpe-offset-input"
-                            value={buffered.draftText ?? formatCentisecondTimecode(safeOffset)}
-                            onFocus={(e) => buffered.handleFocus(e, formatCentisecondTimecode(safeOffset))}
-                        />
-                        {renderNudges(posNudges)}
+            {isStart ? (
+                <>
+                    <div className="tpe-row-between tpe-offset-controls">
+                        {hasOffset ? (
+                            <div className="tpe-offset-nudges">
+                                {renderNudges(negNudges, safeOffset, 0, Number.POSITIVE_INFINITY, (next) => onSetOffset(sceneIdx, next, true))}
+                                <input
+                                    {...startBuffered.baseInputProps}
+                                    aria-label="Clip start offset timecode"
+                                    title="Type seconds (e.g. 19.75) or MM:SS.dd (e.g. 00:19.75)"
+                                    className="tpe-tabular-nums tpe-offset-input"
+                                    value={startBuffered.draftText ?? formatCentisecondTimecode(safeOffset)}
+                                    onFocus={(e) => startBuffered.handleFocus(e, formatCentisecondTimecode(safeOffset))}
+                                />
+                                {renderNudges(posNudges, safeOffset, 0, Number.POSITIVE_INFINITY, (next) => onSetOffset(sceneIdx, next, true))}
+                            </div>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    className="tpe-nav-btn tpe-tabular-nums tpe-offset-set-btn"
+                                    title="Capture the current monitor timestamp as the clip start point"
+                                    onClick={() => {
+                                        const liveT = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
+                                        onSetOffset(sceneIdx, Number.isFinite(liveT) ? liveT : 0, true);
+                                    }}
+                                >
+                                    🎯 {CLIP_META[mode].startCta} ({formatTimecode(currentMediaTime)})
+                                </button>
+                                <span className="tpe-hint" data-italic="true">Scrub monitor &amp; click Set</span>
+                            </>
+                        )}
                     </div>
-                ) : (
-                    <>
+                    {hasOffset && (
+                        <div className="tpe-hint tpe-tabular-nums">
+                            {isHook ? 'Range:' : 'Starts:'} <strong>{formatCentisecondTimecode(safeOffset)}</strong>
+                            {(isHook || mode === 'angle') && <> → <strong>{formatCentisecondTimecode(currentEnd)}</strong></>}
+                        </div>
+                    )}
+                </>
+            ) : (
+                <>
+                    <div className="tpe-row-between tpe-offset-controls">
+                        <div className="tpe-offset-nudges">
+                            {renderNudges(negNudges, currentEnd, minEnd, maxEnd, (nextEnd) => {
+                                onSetSceneDuration?.(sceneIdx, clamp(round2(nextEnd - safeMediaStart), 2, maxDuration), true);
+                            })}
+                            <input
+                                {...endBuffered.baseInputProps}
+                                aria-label="Clip end timecode"
+                                title="Type end timestamp (seconds or MM:SS.dd)"
+                                className="tpe-tabular-nums tpe-offset-input"
+                                value={endBuffered.draftText ?? formatCentisecondTimecode(currentEnd)}
+                                onFocus={(e) => endBuffered.handleFocus(e, formatCentisecondTimecode(currentEnd))}
+                            />
+                            {renderNudges(posNudges, currentEnd, minEnd, maxEnd, (nextEnd) => {
+                                onSetSceneDuration?.(sceneIdx, clamp(round2(nextEnd - safeMediaStart), 2, maxDuration), true);
+                            })}
+                        </div>
+                    </div>
+                    <div className="tpe-row-between tpe-clip-end-actions">
                         <button
                             type="button"
                             className="tpe-nav-btn tpe-tabular-nums tpe-offset-set-btn"
-                            title="Capture the current monitor timestamp as the start point"
+                            title="Capture the current monitor timestamp as the clip end point"
                             onClick={() => {
                                 const liveT = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
-                                onSetOffset(sceneIdx, Number.isFinite(liveT) ? liveT : 0, true);
+                                const nextDur = clamp(round2((Number.isFinite(liveT) ? liveT : currentEnd) - safeMediaStart), 2, maxDuration);
+                                onSetSceneDuration?.(sceneIdx, nextDur, true);
                             }}
                         >
-                            🎯 {MODE_LABELS[mode].cta} ({formatTimecode(currentMediaTime)})
+                            🎯 SET END ({formatTimecode(currentMediaTime)})
                         </button>
-                        <span className="tpe-hint" data-italic="true">Scrub monitor & click Set</span>
-                    </>
-                )}
-            </div>
-
-            {hasOffset && (
-                <div className="tpe-hint tpe-tabular-nums">
-                    {isHook ? 'Hook clip:' : 'Starts at:'} <strong>{formatCentisecondTimecode(safeOffset)}</strong>
-                    {showRangeEnd && <> → <strong>{formatCentisecondTimecode(safeOffset + sceneDuration)}</strong></>}
-                </div>
+                        {canFitNow ? (
+                            <button
+                                type="button"
+                                className="tpe-mode-btn tpe-tabular-nums tpe-offset-fit-btn"
+                                title={`Fit duration to remaining clip (${formatTimecode(fitRemainingDur)})`}
+                                onClick={() => onSetSceneDuration?.(sceneIdx, fitRemainingDur, true)}
+                            >
+                                FIT ({formatTimecode(fitRemainingDur)})
+                            </button>
+                        ) : (
+                            <span className="tpe-hint tpe-tabular-nums">
+                                <strong>{formatCentisecondTimecode(safeMediaStart)}</strong> → <strong>{formatCentisecondTimecode(currentEnd)}</strong>
+                            </span>
+                        )}
+                    </div>
+                </>
             )}
         </div>
     );

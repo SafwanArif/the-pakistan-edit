@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type VideoDraft, type TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveNativeFrameFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round2 } from "@/types/news";
+import { type VideoDraft, type TimelineScene, timelineTimeToMediaTime, getMasterClipDuration, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveNativeFrameFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round2 } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -120,7 +120,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const sceneBoundaries = getSceneBoundaries(scenes);
     const sceneSpans = getSceneMediaSpans(scenes);
-    const clipDuration = draft.videoDuration || draft.sourceFrameIndex?.duration || 0;
+    const clipDuration = getMasterClipDuration(draft);
     const frameStepSec = 1 / resolveNativeFrameFps(draft);
     const { hasReHook, storyIdx, preStoryDur, storyOffset } = getTimelineStructure(scenes);
     const sceneSubtitlesList = useMemo(() => {
@@ -153,6 +153,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const onChangeRef = useRef(onChange);
     const seekToRef = useRef(seekTo);
     const liveClockRef = useRef(liveClock);
+    const frameStepSecRef = useRef(frameStepSec);
     useLayoutEffect(() => {
         mobileSceneIndexRef.current = mobileSceneIndex;
         currentTimeRef.current = currentTime;
@@ -162,6 +163,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         onChangeRef.current = onChange;
         seekToRef.current = seekTo;
         liveClockRef.current = liveClock;
+        frameStepSecRef.current = frameStepSec;
     });
 
     const getLiveMediaTime = useCallback(() => {
@@ -287,6 +289,15 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         if (nextDraft !== draftRef.current) onChangeRef.current(nextDraft);
         if (snapToStart) seekToRef.current(sceneBoundariesRef.current[sceneIdx]?.start ?? 0);
     }, []);
+
+    const setSceneDuration = useCallback((sceneIdx: number, nextDuration: number, snapToEnd = false) => {
+        updateScene(sceneIdx, { duration: nextDuration });
+        if (snapToEnd) {
+            const start = sceneBoundariesRef.current[sceneIdx]?.start ?? 0;
+            const stepMargin = Math.max(0.04, frameStepSecRef.current);
+            seekToRef.current(start + Math.max(0, nextDuration - stepMargin));
+        }
+    }, [updateScene]);
 
     const handleAddScene = () => {
         const curDraft = draftRef.current;
@@ -553,7 +564,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 globalShowSubtitles={globalShowSubtitles}
                                 keyframes={draft.keyframes}
                                 localTime={localTime}
-                                currentMediaTime={scene.clipStartOffset === undefined ? currentMediaTime : 0}
+                                currentMediaTime={currentMediaTime}
                                 getLiveMediaTime={getLiveMediaTime}
                                 liveClock={liveClock}
                                 isPlaying={isPlaying}
@@ -569,6 +580,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 onUpdateScene={updateScene}
                                 onDeleteScene={handleDeleteScene}
                                 onSetOffset={setSceneOffset}
+                                onSetSceneDuration={setSceneDuration}
                                 onToggleSubs={handleToggleSubs}
                                 onAddReHook={handleAddReHook}
                                 onJumpToReHook={handleJumpToReHook}

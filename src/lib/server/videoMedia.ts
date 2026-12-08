@@ -9,6 +9,7 @@ export const CACHE_DIR = path.join(process.cwd(), ".next", "cache", "tpe-videos"
 export const SAFE_MEDIA_ID_RE = /^media-[a-zA-Z0-9_-]+\.mp4$/;
 export const SAFE_EXPORT_ID_RE = /^export-\d+-[a-f0-9]{8}\.mp4$/;
 export const AUDIO_SIDECAR_SUFFIX = ".tpe-audio.m4a";
+export const PREVIEW_PROXY_SUFFIX = ".tpe-preview.mp4";
 const STALE_EXPORT_TEMP_RE = /^(exp|subs|filter|export|audio|raw)-/;
 const MAX_LINE_BUF_CHARS = 65_536;
 const DEFAULT_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
@@ -112,12 +113,18 @@ export const handleRouteError = (request: Request, error: unknown, logTag: strin
     return jsonNoStore({ error: message }, status);
 };
 
-/** Returns a verified non-empty `.tpe-audio.m4a` sidecar path & size for `mp4Path`, or `null` if absent. */
-export const resolveAudioSidecar = async (mp4Path: string): Promise<{ path: string; size: number } | null> => {
-    const sidecarPath = `${mp4Path}${AUDIO_SIDECAR_SUFFIX}`;
+const resolveExistingSidecar = async (sidecarPath: string): Promise<{ path: string; size: number } | null> => {
     const stat = await fs.promises.stat(sidecarPath).catch(() => null);
     return stat?.isFile() && stat.size > 0 ? { path: sidecarPath, size: stat.size } : null;
 };
+
+/** Returns a verified non-empty `.tpe-audio.m4a` sidecar path & size for `mp4Path`, or `null` if absent. */
+export const resolveAudioSidecar = (mp4Path: string): Promise<{ path: string; size: number } | null> =>
+    resolveExistingSidecar(`${mp4Path}${AUDIO_SIDECAR_SUFFIX}`);
+
+/** Returns a verified non-empty 1s-GOP `.tpe-preview.mp4` scrub proxy path & size for `mp4Path`, or `null`. */
+export const resolvePreviewProxy = (mp4Path: string): Promise<{ path: string; size: number } | null> =>
+    resolveExistingSidecar(`${mp4Path}${PREVIEW_PROXY_SUFFIX}`);
 
 /** Parses FFmpeg `-progress pipe:1` stdout lines into deduplicated progress, speed, and ETA callbacks. */
 export const createFfmpegProgressListener = (
@@ -661,6 +668,27 @@ export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] =
         ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", opts.sidecarPath]
         : []),
 ];
+
+/** Builds software `libx264` 1s-GOP zero-B-frame `fastdecode` args for long-GOP scrub proxies (export always uses raw master). */
+export const buildPreviewProxyFfmpegArgs = (
+    inputPath: string,
+    outputPath: string,
+    fps: number,
+    hasAudio: boolean
+): string[] => {
+    const gop = clamp(Math.round(Number.isFinite(fps) && fps > 0 ? fps : 30), 12, 120);
+    return [
+        "-y", "-hide_banner", "-loglevel", "error", "-nostats",
+        "-i", inputPath, "-map", "0:V:0",
+        ...(hasAudio ? ["-map", "0:a:0?", "-c:a", "copy"] : ["-an"]),
+        "-sn", "-dn",
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode",
+        "-crf", "23", "-pix_fmt", "yuv420p",
+        "-g", String(gop), "-keyint_min", String(gop), "-sc_threshold", "0", "-bf", "0",
+        "-movflags", "+faststart",
+        outputPath,
+    ];
+};
 
 const CROPDETECT_LINE_RE = /\bcrop=(\d+):(\d+):(-?\d+):(-?\d+)\b/g;
 

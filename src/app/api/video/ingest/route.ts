@@ -5,11 +5,11 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
-    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
+    assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, buildPreviewProxyFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
     createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
-    pinCachedMedia, probeMediaFile, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
+    pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
-import { CROP_DETECT_VERSION, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
+import { CROP_DETECT_VERSION, LONG_GOP_PROXY_THRESHOLD_SEC, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,6 +39,7 @@ const unlinkMediaWithSidecars = async (baseName: string): Promise<void> => {
         fs.promises.unlink(basePath).catch(() => {}),
         fs.promises.unlink(`${basePath}${FRAME_LOG_SUFFIX}`).catch(() => {}),
         fs.promises.unlink(`${basePath}${AUDIO_SIDECAR_SUFFIX}`).catch(() => {}),
+        fs.promises.unlink(`${basePath}${PREVIEW_PROXY_SUFFIX}`).catch(() => {}),
     ]);
 };
 
@@ -171,6 +172,21 @@ const extractAudioSidecar = async (mp4Path: string, signal?: AbortSignal): Promi
     } catch (err) {
         await fs.promises.unlink(sidecarPath).catch(() => {});
         if (signal?.aborted) throw err;
+    }
+};
+
+const extractPreviewProxy = async (mp4Path: string, fps: number, hasAudio: boolean, signal?: AbortSignal): Promise<boolean> => {
+    if (await resolvePreviewProxy(mp4Path)) return true;
+    const proxyPath = `${mp4Path}${PREVIEW_PROXY_SUFFIX}`;
+    const tmpPath = `${proxyPath}.tmp-${crypto.randomUUID()}.mp4`;
+    try {
+        await spawnExec("ffmpeg", buildPreviewProxyFfmpegArgs(mp4Path, tmpPath, fps, hasAudio), { signal, timeoutMs: 120_000 });
+        await fs.promises.rename(tmpPath, proxyPath);
+        return true;
+    } catch (err) {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        if (signal?.aborted) throw err;
+        return false;
     }
 };
 
@@ -324,6 +340,12 @@ const runLosslessVideoIngest = async (
     ]);
     const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
     const resolvedDuration = durationSec > 0 ? durationSec : (enrichedFrameIndex?.duration ?? 0);
+    const gopStats = computeGopStats(enrichedFrameIndex, resolvedDuration);
+    let hasPreviewProxy = false;
+    if ((gopStats.maxGopSec ?? 0) > LONG_GOP_PROXY_THRESHOLD_SEC) {
+        onStage?.("BUILDING FAST-SCRUB PREVIEW (1S GOP)...");
+        hasPreviewProxy = await extractPreviewProxy(outputPath, fps, Boolean(mediaInfo.hasAudio), signal);
+    }
     return {
         fps,
         duration: resolvedDuration,
@@ -332,7 +354,8 @@ const runLosslessVideoIngest = async (
             ...mediaInfo,
             ...(didTranscodeVideo ? { videoCodec: "h264" } : {}),
             ...(mediaInfo.hasAudio && (!copyAudio || didTranscodeVideo) ? { audioCodec: "aac" } : {}),
-            ...computeGopStats(enrichedFrameIndex, resolvedDuration),
+            ...gopStats,
+            ...(hasPreviewProxy ? { hasPreviewProxy: true } : {}),
             moovBeforeMdat: true,
             container: "mp4",
             detectedCrop,
@@ -346,7 +369,7 @@ const runLosslessVideoIngest = async (
 const pruneCacheDir = async (keepFilename: string): Promise<void> => {
     try {
         const entries = await fs.promises.readdir(CACHE_DIR, { withFileTypes: true });
-        const keepNames = new Set([keepFilename, `${keepFilename}${FRAME_LOG_SUFFIX}`, `${keepFilename}${AUDIO_SIDECAR_SUFFIX}`]);
+        const keepNames = new Set([keepFilename, `${keepFilename}${FRAME_LOG_SUFFIX}`, `${keepFilename}${AUDIO_SIDECAR_SUFFIX}`, `${keepFilename}${PREVIEW_PROXY_SUFFIX}`]);
         const now = Date.now();
         const mediaFiles: { name: string; mtimeMs: number }[] = [];
         const sidecarFiles: { name: string; suffix: string }[] = [];
@@ -356,6 +379,7 @@ const pruneCacheDir = async (keepFilename: string): Promise<void> => {
             if (!entry.isFile() || keepNames.has(entry.name)) return;
             if (entry.name.endsWith(FRAME_LOG_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: FRAME_LOG_SUFFIX }); return; }
             if (entry.name.endsWith(AUDIO_SIDECAR_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: AUDIO_SIDECAR_SUFFIX }); return; }
+            if (entry.name.endsWith(PREVIEW_PROXY_SUFFIX)) { sidecarFiles.push({ name: entry.name, suffix: PREVIEW_PROXY_SUFFIX }); return; }
             const fullPath = path.join(CACHE_DIR, entry.name);
             const stat = await fs.promises.stat(fullPath).catch(() => null);
             if (!stat) return;
@@ -409,6 +433,9 @@ const resolveMediaFile = async (request: Request): Promise<{ filePath: string; t
     if (url.searchParams.get("track") === "audio") {
         const sidecar = await resolveAudioSidecar(basePath);
         if (sidecar) return { filePath: sidecar.path, totalSize: sidecar.size, contentType: "audio/mp4" };
+    } else if (url.searchParams.get("track") === "preview") {
+        const proxy = await resolvePreviewProxy(basePath);
+        if (proxy) return { filePath: proxy.path, totalSize: proxy.size, contentType: "video/mp4" };
     }
     const stat = await fs.promises.stat(basePath).catch(() => null);
     return stat?.isFile() ? { filePath: basePath, totalSize: stat.size, contentType: "video/mp4" } : NextResponse.json({ error: "Video not found" }, { status: 404 });
@@ -585,6 +612,29 @@ const serveCropDetectRequest = async (request: Request, mediaId: string): Promis
     }
 };
 
+const servePreviewProxyRequest = async (request: Request, mediaId: string): Promise<Response> => {
+    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
+    const unpin = pinCachedMedia([mediaId]);
+    try {
+        const mp4Path = path.join(CACHE_DIR, path.basename(mediaId));
+        const stat = await fs.promises.stat(mp4Path).catch(() => null);
+        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
+        if (await resolvePreviewProxy(mp4Path)) {
+            return NextResponse.json({ hasPreviewProxy: true }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+        }
+        const { mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
+        const hasPreviewProxy = await extractPreviewProxy(mp4Path, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), request.signal);
+        return NextResponse.json(
+            { hasPreviewProxy },
+            { headers: { "Cache-Control": hasPreviewProxy ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
+        );
+    } catch (error) {
+        return handleRouteError(request, error, "PREVIEW_PROXY_ERROR", "Preview proxy generation failed");
+    } finally {
+        unpin();
+    }
+};
+
 /** Handles metadata preflight probes without allocating a file stream. */
 export async function HEAD(request: Request) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
@@ -609,6 +659,8 @@ export async function GET(request: Request) {
     if (waveformId) return serveWaveformRequest(request, waveformId);
     const cropDetectId = reqUrl.searchParams.get("cropdetect") || "";
     if (cropDetectId) return serveCropDetectRequest(request, cropDetectId);
+    const proxyId = reqUrl.searchParams.get("proxy") || "";
+    if (proxyId) return servePreviewProxyRequest(request, proxyId);
 
     const resolved = await resolveMediaFile(request);
     if (resolved instanceof NextResponse) return resolved;

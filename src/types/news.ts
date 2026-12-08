@@ -66,6 +66,7 @@ export interface DetectedCropRect {
 }
 
 export const CROP_DETECT_VERSION = 2;
+export const LONG_GOP_PROXY_THRESHOLD_SEC = 4;
 
 export interface SourceMediaInfo {
     width: number; height: number; exactFps: number; nominalFps: number;
@@ -73,6 +74,7 @@ export interface SourceMediaInfo {
     videoBitrate?: number; isHdr: boolean;
     audioSampleRate?: number; audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
     maxGopSec?: number; isVfr?: boolean; isFragmented?: boolean; moovBeforeMdat?: boolean;
+    hasPreviewProxy?: boolean;
     container?: "mp4" | "mov" | "webm" | "mkv" | "unknown"; fileSize?: number;
     detectedCrop?: DetectedCropRect;
     cropChecked?: boolean;

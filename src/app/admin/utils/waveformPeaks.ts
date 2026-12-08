@@ -1,4 +1,5 @@
 import {
+    getMasterClipDuration,
     getSceneMediaSpans,
     getTotalVideoDuration,
     type VideoDraft,
@@ -45,7 +46,7 @@ export const sampleMasterTimelineWaveform = (
 ): Float32Array => {
     if (!peaks?.length || barCount <= 0) return new Float32Array(0);
     const totalDur = getTotalVideoDuration(draft);
-    const clipDur = draft.videoDuration || draft.sourceFrameIndex?.duration || 0;
+    const clipDur = getMasterClipDuration(draft);
     const scenes = draft.scenes || [];
     const spans = getSceneMediaSpans(scenes);
     if (totalDur <= 0 || clipDur <= 0 || !spans.length) return new Float32Array(0);

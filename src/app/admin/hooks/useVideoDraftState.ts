@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useEffectEvent, useLayoutEffect } from "react";
+import { useCallback, useState, useRef, useEffect, useEffectEvent, useLayoutEffect } from "react";
 import {
     type VideoDraft,
     type VideoAspectRatio,
@@ -107,39 +107,41 @@ export const useVideoDraftState = () => {
         STORAGE_KEYS.VIDEO_DRAFT,
         toPersistableDraft
     );
+    const saveOpsRef = useRef({ scheduleDraftSave, saveDraftNow, cancelDraftSave });
 
     useLayoutEffect(() => {
         videoDraftRef.current = videoDraft;
         historyRef.current = historyState;
         hasPendingHistoryRef.current = hasPendingHistoryEdit;
+        saveOpsRef.current = { scheduleDraftSave, saveDraftNow, cancelDraftSave };
     });
 
-    const clearHistoryTimer = () => {
+    const clearHistoryTimer = useCallback(() => {
         if (historyTimerRef.current !== null) {
             clearTimeout(historyTimerRef.current);
             historyTimerRef.current = null;
         }
-    };
+    }, []);
 
-    const resetHistory = (draft: VideoDraft) => {
+    const resetHistory = useCallback((draft: VideoDraft) => {
         clearHistoryTimer();
         const next = createInitialVideoHistory(draft, 0);
         hasPendingHistoryRef.current = false;
         historyRef.current = next;
         setHasPendingHistoryEdit(false);
         setHistoryState(next);
-    };
+    }, [clearHistoryTimer]);
 
-    const flushHistorySnapshot = (draft: VideoDraft, label?: string) => {
+    const flushHistorySnapshot = useCallback((draft: VideoDraft, label?: string) => {
         clearHistoryTimer();
         const next = pushVideoHistoryEntry(historyRef.current, draft, { label });
         hasPendingHistoryRef.current = false;
         historyRef.current = next;
         setHasPendingHistoryEdit(false);
         setHistoryState(next);
-    };
+    }, [clearHistoryTimer]);
 
-    const flushPendingHistory = (): VideoHistoryState => {
+    const flushPendingHistory = useCallback((): VideoHistoryState => {
         clearHistoryTimer();
         if (!hasPendingHistoryRef.current) return historyRef.current;
         const next = pushVideoHistoryEntry(historyRef.current, videoDraftRef.current);
@@ -148,45 +150,49 @@ export const useVideoDraftState = () => {
         setHasPendingHistoryEdit(false);
         setHistoryState(next);
         return next;
-    };
+    }, [clearHistoryTimer]);
 
-    const scheduleHistorySnapshot = () => {
+    const scheduleHistorySnapshot = useCallback(() => {
         clearHistoryTimer();
-        hasPendingHistoryRef.current = true;
-        setHasPendingHistoryEdit(true);
+        if (!hasPendingHistoryRef.current) {
+            hasPendingHistoryRef.current = true;
+            setHasPendingHistoryEdit(true);
+        }
         historyTimerRef.current = setTimeout(() => {
             historyTimerRef.current = null;
             flushHistorySnapshot(videoDraftRef.current);
         }, VIDEO_HISTORY_DEBOUNCE_MS);
-    };
+    }, [clearHistoryTimer, flushHistorySnapshot]);
 
-    const replaceCompanionAudioUrl = (next?: string) => {
+    const replaceCompanionAudioUrl = useCallback((next?: string) => {
         if (companionAudioUrlRef.current && companionAudioUrlRef.current !== next) {
             revokeBlobUrl(companionAudioUrlRef.current);
         }
         companionAudioUrlRef.current = next;
         setCompanionAudioUrl(next);
-    };
+    }, []);
 
     const createCompanionAudioUrlForBlob = async (blob: Blob, preLocatedMoov?: LocatedIsoBmffMoov | null): Promise<string> => {
         const m4aBlob = await extractAudioM4aBlob(blob, preLocatedMoov).catch(() => null);
         return URL.createObjectURL(m4aBlob ?? blob);
     };
 
-    const abortInFlightIngest = () => {
+    const abortInFlightIngest = useCallback(() => {
         if (!ingestAbortRef.current) return;
         ingestAbortRef.current.abort();
         ingestAbortRef.current = null;
         setIsOptimisingVideo(false);
         setIngestStatus(null);
-    };
+    }, []);
 
-    const commitDraft = (nextDraft: VideoDraft, immediate = false) => {
+    const commitDraft = useCallback((nextDraft: VideoDraft, immediate = false) => {
         hasUserMutatedRef.current = true;
         videoDraftRef.current = nextDraft;
         setVideoDraft(nextDraft);
-        return immediate ? saveDraftNow(nextDraft) : Promise.resolve(scheduleDraftSave(nextDraft));
-    };
+        return immediate
+            ? saveOpsRef.current.saveDraftNow(nextDraft)
+            : Promise.resolve(saveOpsRef.current.scheduleDraftSave(nextDraft));
+    }, []);
 
     const handlePersistDuration = (mediaDuration: number) => {
         const prev = videoDraftRef.current;
@@ -210,18 +216,18 @@ export const useVideoDraftState = () => {
         revokeBlobUrl(companionAudioUrlRef.current);
         companionAudioUrlRef.current = undefined;
         revokeDraftBlobUrls(videoDraftRef.current);
-    }, []);
+    }, [clearHistoryTimer]);
 
-    const updateVideoDraft = (newDraft: VideoDraft) => {
+    const updateVideoDraft = useCallback((newDraft: VideoDraft) => {
         if (newDraft.videoUrl !== videoDraftRef.current.videoUrl) {
             abortInFlightIngest();
             if (!newDraft.videoUrl?.startsWith("blob:")) replaceCompanionAudioUrl(undefined);
         }
         void commitDraft(newDraft);
         scheduleHistorySnapshot();
-    };
+    }, [abortInFlightIngest, commitDraft, replaceCompanionAudioUrl, scheduleHistorySnapshot]);
 
-    const undo = () => {
+    const undo = useCallback(() => {
         const base = flushPendingHistory();
         if (base.index <= 0) return;
         const nextIdx = base.index - 1;
@@ -231,9 +237,9 @@ export const useVideoDraftState = () => {
         setHasPendingHistoryEdit(false);
         setHistoryState(nextHistory);
         void commitDraft(mergeTransientClipData(base.entries[nextIdx]!.snapshot, videoDraftRef.current));
-    };
+    }, [commitDraft, flushPendingHistory]);
 
-    const redo = () => {
+    const redo = useCallback(() => {
         clearHistoryTimer();
         const base = historyRef.current;
         if (base.index >= base.entries.length - 1) return;
@@ -244,9 +250,9 @@ export const useVideoDraftState = () => {
         setHasPendingHistoryEdit(false);
         setHistoryState(nextHistory);
         void commitDraft(mergeTransientClipData(base.entries[nextIdx]!.snapshot, videoDraftRef.current));
-    };
+    }, [clearHistoryTimer, commitDraft]);
 
-    const jumpToHistoryIndex = (targetIndex: number) => {
+    const jumpToHistoryIndex = useCallback((targetIndex: number) => {
         const base = flushPendingHistory();
         const nextIdx = Math.max(0, Math.min(base.entries.length - 1, Math.trunc(targetIndex)));
         const entry = base.entries[nextIdx];
@@ -257,9 +263,9 @@ export const useVideoDraftState = () => {
         setHasPendingHistoryEdit(false);
         setHistoryState(nextHistory);
         void commitDraft(mergeTransientClipData(entry.snapshot, videoDraftRef.current));
-    };
+    }, [commitDraft, flushPendingHistory]);
 
-    const revertHistoryItem = (targetIndex: number) => {
+    const revertHistoryItem = useCallback((targetIndex: number) => {
         const base = flushPendingHistory();
         if (targetIndex <= 0 || targetIndex > base.index) return;
         const prevEntry = base.entries[targetIndex - 1];
@@ -271,7 +277,7 @@ export const useVideoDraftState = () => {
         );
         void commitDraft(reverted);
         flushHistorySnapshot(reverted, `Reverted: ${targetEntry.label}`);
-    };
+    }, [commitDraft, flushHistorySnapshot, flushPendingHistory]);
 
     /** Uploads a video blob to `/api/video/ingest` for HTTP 206 byte-range streaming (or loads directly as `blob:` on serverless). */
     const ingestVideoBlob = async (

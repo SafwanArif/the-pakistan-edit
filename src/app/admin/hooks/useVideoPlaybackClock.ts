@@ -102,15 +102,6 @@ export function useVideoPlaybackClock({
         return active;
     };
 
-    useLayoutEffect(() => {
-        currentTimeRef.current = currentTime;
-        if (seekNonce !== lastSyncedSeekNonceRef.current) {
-            lastSyncedSeekNonceRef.current = seekNonce;
-            rVfcAnchorRef.current = { time: currentTime, perfNow: performance.now() };
-            liveClock.emit(currentTime);
-        }
-    }, [currentTime, seekNonce, liveClock]);
-
     const resetPlaybackState = () => {
         isPlayingRef.current = false;
         currentTimeRef.current = 0;

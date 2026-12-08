@@ -973,6 +973,30 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         const manualTrimmed = setSceneClipStartOffset(manualStoryDraft, 1, 10);
         expect(manualTrimmed.scenes[1]?.clipStartOffset).toBe(10);
         expect(manualTrimmed.scenes[1]?.duration).toBe(24);
+
+        // Overflowing Story duration (104.1s or 95s on 101.8s clip) trims cleanly to clipDur - offset so no tail loop forms
+        const overflowingDraft = makeDraft({
+            videoDuration: 101.8,
+            scenes: [
+                { id: "scene-1", title: "H", subtitle: "S", duration: 4 },
+                { id: "rehook-1", title: "R", subtitle: "S", duration: 4 },
+                { id: "scene-2", title: "Story", subtitle: "S", duration: 104.1 },
+            ],
+        });
+        const overflowTrimmed = setSceneClipStartOffset(overflowingDraft, 2, 15);
+        expect(overflowTrimmed.scenes[2]?.clipStartOffset).toBe(15);
+        expect(overflowTrimmed.scenes[2]?.duration).toBe(86.8);
+
+        const partialOverflowDraft = makeDraft({
+            videoDuration: 101.8,
+            scenes: [
+                { id: "scene-1", title: "H", subtitle: "S", duration: 4 },
+                { id: "scene-2", title: "Story", subtitle: "S", duration: 95 },
+            ],
+        });
+        const partialTrimmed = setSceneClipStartOffset(partialOverflowDraft, 1, 15);
+        expect(partialTrimmed.scenes[1]?.clipStartOffset).toBe(15);
+        expect(partialTrimmed.scenes[1]?.duration).toBe(86.8);
     });
 
     it("enables dual-deck only on desktop non-contiguous timelines, clamps media targets, and skips unity FFmpeg volume filter", () => {

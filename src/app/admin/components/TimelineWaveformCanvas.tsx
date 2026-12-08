@@ -14,7 +14,7 @@ const BAR_STEP_PX = 3;
 const BAR_WIDTH_PX = 1.5;
 
 /** Lightweight GPU-inert waveform canvas; redraws only on peaks/scene-layout/resize changes (never on 120Hz playhead ticks). */
-export const TimelineWaveformCanvas: React.FC<TimelineWaveformCanvasProps> = ({
+export const TimelineWaveformCanvas: React.FC<TimelineWaveformCanvasProps> = React.memo(({
     peaks,
     waveformKey,
     sampleBars,
@@ -76,4 +76,10 @@ export const TimelineWaveformCanvas: React.FC<TimelineWaveformCanvasProps> = ({
 
     if (!peaks?.length) return null;
     return <canvas ref={canvasRef} aria-hidden="true" className={className} />;
-};
+}, (prev, next) =>
+    prev.peaks === next.peaks
+    && prev.waveformKey === next.waveformKey
+    && prev.color === next.color
+    && prev.className === next.className
+);
+TimelineWaveformCanvas.displayName = "TimelineWaveformCanvas";

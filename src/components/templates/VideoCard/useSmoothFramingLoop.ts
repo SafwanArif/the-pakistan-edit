@@ -131,6 +131,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         let cachedDefaultFraming: VideoFraming = { zoom: 100, posX: 50, posY: 100 };
         let lastAspect = NaN;
         let lastHasActiveCrop = Boolean(optsRef.current.hasActiveCrop);
+        let lastClipPath = "";
         let staticFramingApplied = false;
         const transitionOut = { fade: 0, audioGain: 1 };
         const frameOut = { zoom: 100, posX: 50, posY: 100, panY: 50 };
@@ -287,6 +288,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             if (o.isOutro) {
                 lastFade = NaN;
                 lastMediaEl = null;
+                lastClipPath = "";
                 staticFramingApplied = false;
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, o.is45, true, o.dimensions.height));
                 if (o.isCameraGlidingRef) o.isCameraGlidingRef.current = false;
@@ -328,6 +330,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 lastAspect = o.mediaNaturalAspect;
                 lastHasActiveCrop = Boolean(o.hasActiveCrop);
                 lastMediaEl = null;
+                lastClipPath = "";
                 staticFramingApplied = false;
                 topWrapCache.el = null;
                 botWrapCache.el = null;
@@ -360,8 +363,12 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 if (o.isImage && blurEnabled && o.bgBlurImgRef.current && (transformMoved || !o.bgBlurImgRef.current.style.transform)) {
                     o.bgBlurImgRef.current.style.transform = `translate3d(${panX}px, 0, 0) scale(${effScale * 2.16})`;
                 }
-                if ((o.isImage || o.hasActiveCrop) && o.clipWrapperRef.current && (transformMoved || !o.clipWrapperRef.current.style.clipPath)) {
-                    o.clipWrapperRef.current.style.clipPath = `inset(${topY}px 0 ${botInset}px 0)`;
+                if ((o.isImage || o.hasActiveCrop) && o.clipWrapperRef.current) {
+                    const nextClip = topY > 0.5 || botInset > 0.5 ? `inset(${topY}px 0 ${botInset}px 0)` : "";
+                    if (nextClip !== lastClipPath || (nextClip && !o.clipWrapperRef.current.style.clipPath)) {
+                        lastClipPath = nextClip;
+                        o.clipWrapperRef.current.style.clipPath = nextClip;
+                    }
                 }
                 if (!blurEnabled) {
                     topWrapCache.el = null; botWrapCache.el = null;

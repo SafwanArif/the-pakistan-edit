@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useLayoutEffect, useRef } from "react";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import { type PostMode, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
 import { useExportController } from "../hooks/useExportController";
@@ -146,7 +146,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const totalVideoDuration = getTotalVideoDuration(videoDraft);
     const activeCompanionAudioUrl = videoDraft.videoUrl?.startsWith("blob:") ? companionAudioUrl : undefined;
     const isOverlayOpen = Boolean(exportStatus);
-    const ribbonHistory = {
+    const ribbonHistory = useMemo(() => ({
         items: historyEntries.map((entry, idx) => ({
             id: entry.id,
             label: entry.label,
@@ -163,7 +163,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         onJumpTo: jumpToHistoryIndex,
         onRevertItem: revertHistoryItem,
         onOpenHistory: () => { void flushPendingHistory(); },
-    };
+    }), [historyEntries, historyIndex, canUndo, canRedo, undo, redo, jumpToHistoryIndex, revertHistoryItem, flushPendingHistory]);
 
     if (!isMounted) return null;
 

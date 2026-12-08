@@ -60,4 +60,40 @@ describe("waveformPeaks scrubber samplers", () => {
         expect(sampleSceneTimelineWaveform(peaks, 20, 10, 4, 4, true)).toHaveLength(0);
         expect(sampleMasterTimelineWaveform(makeWaveformDraft(), undefined, 20)).toHaveLength(0);
     });
+
+    it("wraps Story waveforms around clipStartOffset (never re-attaching excised [0, storyOffset] intro) and isolates scene seams", () => {
+        // Distinct loud intro peaks[0..4] = 0.99 vs quiet body peaks[5..19] = 0.15
+        const introLoudPeaks = Array.from({ length: 20 }, (_, i) => (i < 5 ? 0.99 : 0.15));
+        const trimmedOverflowDraft = makeWaveformDraft({
+            enableOutro: false,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 10 },
+                { id: "rehook-1", title: "Re-Hook", duration: 4, clipStartOffset: 15 },
+                { id: "scene-2", title: "Story", duration: 20, clipStartOffset: 5 },
+            ],
+        });
+        const masterBars = sampleMasterTimelineWaveform(trimmedOverflowDraft, introLoudPeaks, 28);
+        // Story spans bars 8..27 (media 5..20, then wraps to loopAnchor=5..10 — never peaks[0..4]!)
+        for (let b = 8; b < 28; b++) {
+            expect(masterBars[b]).toBeCloseTo(0.15, 3);
+        }
+
+        const cardBars = sampleSceneTimelineWaveform(introLoudPeaks, 20, 5, 20, 20, false, 5);
+        for (let b = 0; b < cardBars.length; b++) {
+            expect(cardBars[b]).toBeCloseTo(0.15, 3);
+        }
+
+        // Hook -> Story boundary (Hook ends on loud peak[19]=0.95, Story starts at media 5=0.10): Story bar 4 must not bleed Hook tail
+        const seamPeaks = Array.from({ length: 20 }, (_, i) => (i >= 10 ? 0.95 : 0.10));
+        const seamDraft = makeWaveformDraft({
+            enableOutro: false,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 10 },
+                { id: "scene-2", title: "Story", duration: 4, clipStartOffset: 5 },
+            ],
+        });
+        const seamBars = sampleMasterTimelineWaveform(seamDraft, seamPeaks, 8);
+        expect(seamBars[3]).toBeCloseTo(0.95, 3);
+        expect(seamBars[4]).toBeCloseTo(0.10, 3);
+    });
 });

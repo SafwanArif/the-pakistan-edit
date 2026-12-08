@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import Image from "next/image";
 import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
@@ -160,17 +160,22 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const isCurrentlyMuted = draft.isMuted ?? isMuted;
     const timelineStruct = getTimelineStructure(draft.scenes);
     const sceneBounds = getSceneBoundaries(draft.scenes);
-    const bodyMediaSlices = getBodyMediaSlices(draft.scenes, draft.videoDuration);
+    const bodyMediaSlices = useMemo(
+        () => getBodyMediaSlices(draft.scenes, draft.videoDuration),
+        [draft.scenes, draft.videoDuration]
+    );
     const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
-    const activeSubtitleTimes = draft.subtitles?.length
-        ? getActiveSubtitleTimelineTimes({
-            scenes: draft.scenes,
-            subtitles: draft.subtitles,
-            videoDuration: draft.videoDuration,
-            showSubtitles: draft.showSubtitles,
-        } as VideoDraft)
-        : [];
+    const activeSubtitleTimes = useMemo(() => (
+        draft.subtitles?.length
+            ? getActiveSubtitleTimelineTimes({
+                scenes: draft.scenes,
+                subtitles: draft.subtitles,
+                videoDuration: draft.videoDuration,
+                showSubtitles: draft.showSubtitles,
+            } as VideoDraft)
+            : []
+    ), [draft.scenes, draft.subtitles, draft.videoDuration, draft.showSubtitles]);
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
     const sceneStarts = sceneBounds.map((b) => b.start);
     const updateSceneOffset = (i: number, nextOffset: number) => {
@@ -381,7 +386,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         }
     };
     const handleScrubberPointerDown = () => beginScrub();
-    const sceneMarkers = sceneBounds.map((b, idx) => {
+    const sceneMarkers = useMemo(() => getSceneBoundaries(draft.scenes).map((b, idx) => {
         const isReHook = timelineStruct.hasReHook && idx === 1;
         const isSetup = idx === timelineStruct.storyIdx;
         return {
@@ -391,7 +396,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
             shortLabel: String(idx + 1).padStart(2, '0'),
             color: getSceneRoleColor(idx, isReHook, isSetup),
         };
-    });
+    }), [draft.scenes, duration, timelineStruct.hasReHook, timelineStruct.storyIdx]);
 
     const getLiveShortcutTime = () => (isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime);
 

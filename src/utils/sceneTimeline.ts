@@ -212,7 +212,7 @@ export const setSceneClipStartOffset = (draft: VideoDraft, sceneIdx: number, nex
     const { hasReHook, storyIdx } = getTimelineStructure(scenes);
     const isStory = storyIdx >= 0 && sceneIdx === storyIdx;
     const isHookOrReHook = sceneIdx === 0 || (hasReHook && sceneIdx === 1);
-    const clipDur = !target.mediaUrl ? safeNonNeg(draft.videoDuration) : 0;
+    const clipDur = !target.mediaUrl ? safeNonNeg(draft.videoDuration || draft.sourceFrameIndex?.duration) : 0;
     const prevOffset = safeNonNeg(target.clipStartOffset);
 
     const copy: TimelineScene = { ...target };
@@ -226,9 +226,12 @@ export const setSceneClipStartOffset = (draft: VideoDraft, sceneIdx: number, nex
     }
 
     if (isStory && clipDur > 0) {
+        const curDur = safeNonNeg(target.duration);
         const prevAdaptedDur = Math.max(4, Math.round((clipDur - prevOffset) * 10) / 10);
-        if (Math.abs(safeNonNeg(target.duration) - prevAdaptedDur) <= 0.5) {
-            copy.duration = Math.max(4, Math.round((clipDur - (copy.clipStartOffset ?? 0)) * 10) / 10);
+        const nextAdaptedDur = Math.max(4, Math.round((clipDur - (copy.clipStartOffset ?? 0)) * 10) / 10);
+        // Keep adapted Story locked to remaining clip length, and always trim overflow so setting Story start never tail-loops
+        if (Math.abs(curDur - prevAdaptedDur) <= 0.5 || curDur > nextAdaptedDur) {
+            copy.duration = nextAdaptedDur;
         }
     }
 

@@ -84,6 +84,7 @@ interface SceneStoryboardCardProps {
     videoDuration?: number;
     clipDuration?: number;
     mediaStart?: number;
+    loopAnchorStart?: number;
     audioPeaks?: readonly number[];
     hasSubtitles: boolean;
     globalShowSubtitles: boolean;
@@ -97,6 +98,7 @@ interface SceneStoryboardCardProps {
     cardSubs: SubtitleSegment[];
     isSubsOpen: boolean;
     checklistDraft?: VideoDraft;
+    onChecklistOpenChange?: (sceneId: string, open: boolean) => void;
     onSeekTo: (time: number) => void;
     onScrubStart?: () => void;
     onScrubMove?: (time: number) => void;
@@ -152,6 +154,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     videoDuration,
     clipDuration,
     mediaStart,
+    loopAnchorStart,
     audioPeaks,
     hasSubtitles,
     globalShowSubtitles,
@@ -165,6 +168,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     cardSubs,
     isSubsOpen,
     checklistDraft,
+    onChecklistOpenChange,
     onSeekTo,
     onScrubStart,
     onScrubMove,
@@ -247,7 +251,10 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                                 role="dialog"
                                 aria-label={checklistTitle}
                                 onClick={stopEventPropagation}
-                                onToggle={checklistPop.onToggle}
+                                onToggle={(e) => {
+                                    checklistPop.onToggle(e);
+                                    onChecklistOpenChange?.(scene.id, e.newState === "open");
+                                }}
                                 data-anchor-pos="bottom-end"
                                 className="tpe-popover-surface tpe-scene-checklist"
                                 style={checklistPop.popoverStyle}
@@ -314,8 +321,10 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             ⚓ ANCHOR HOOK
                         </button>
                     )}
-                    {(isSetup || (idx > 0 && !isReHook && typeof scene.clipStartOffset === "number")) && Boolean(videoDuration && videoDuration > 0) && (() => {
-                        const adaptedDur = Math.max(2, round1(videoDuration! - (scene.clipStartOffset || 0)));
+                    {(isSetup || (idx > 0 && !isReHook && typeof scene.clipStartOffset === "number")) && (() => {
+                        const adaptClipDur = clipDuration || videoDuration || 0;
+                        if (adaptClipDur <= 0) return null;
+                        const adaptedDur = Math.max(2, round1(adaptClipDur - (scene.clipStartOffset || 0)));
                         const isAdapted = Math.abs(scene.duration - adaptedDur) < 0.2;
                         return (
                             <button type="button" aria-pressed={isAdapted} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isAdapted} onClick={() => { if (scene.duration !== adaptedDur) onUpdateScene(idx, { duration: adaptedDur }); }} title={`Adapt ${sceneLabel} duration to match the remaining imported clip from its start offset`}>
@@ -374,6 +383,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     audioPeaks={audioPeaks}
                     clipDuration={clipDuration ?? videoDuration}
                     mediaStart={mediaStart}
+                    loopAnchorStart={loopAnchorStart}
                     isWaveformMuted={!isVideoMode || Boolean(scene.mediaUrl) || Boolean(scene.muteAudio)}
                     onSeek={onSeekTo}
                     onScrubStart={onScrubStart}
@@ -480,6 +490,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.videoDuration === next.videoDuration
     && prev.clipDuration === next.clipDuration
     && prev.mediaStart === next.mediaStart
+    && prev.loopAnchorStart === next.loopAnchorStart
     && prev.audioPeaks === next.audioPeaks
     && prev.hasSubtitles === next.hasSubtitles
     && prev.globalShowSubtitles === next.globalShowSubtitles
@@ -490,6 +501,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.isPlaying === next.isPlaying
     && prev.isSubsOpen === next.isSubsOpen
     && prev.checklistDraft === next.checklistDraft
+    && prev.onChecklistOpenChange === next.onChecklistOpenChange
     && areFadesEqual(prev.rf, next.rf)
     && areSubArraysEqual(prev.cardSubs, next.cardSubs)
     && prev.onSeekTo === next.onSeekTo

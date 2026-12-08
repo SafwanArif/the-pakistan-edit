@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, interpolateKeyframe } from "@/types/news";
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
@@ -7,6 +10,7 @@ import {
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
+    createFileWebStream,
     parseCropdetectBoxes,
     parseFfmpegProgressPercent,
     parseVideoFrameRate,
@@ -449,5 +453,33 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         draft.defaultFramingByRatio = { ...draft.defaultFramingByRatio, "4:5": { zoom: 140, posX: 50, posY: 100, panY: 50 } };
         const centeredStage = buildSceneFilterStages({ ...ctx, draft });
         expect(centeredStage.filters.join("\n")).toContain("y='(ih-1350)/2'");
+    });
+
+    it("streams byte ranges and cancels cleanly without ERR_INVALID_STATE in createFileWebStream", async () => {
+        const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "tpe-stream-test-"));
+        const tmpFile = path.join(tmpDir, "sample.bin");
+        const payload = Buffer.alloc(1024 * 1024);
+        for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+        await fs.promises.writeFile(tmpFile, payload);
+
+        try {
+            const ranged = createFileWebStream(tmpFile, { start: 100, end: 299 });
+            const rangedBytes = new Uint8Array(await new Response(ranged).arrayBuffer());
+            expect(rangedBytes.byteLength).toBe(200);
+            expect(rangedBytes[0]).toBe(100 & 0xff);
+            expect(rangedBytes[199]).toBe(299 & 0xff);
+
+            const cancelable = createFileWebStream(tmpFile, { unlinkOnClose: true });
+            const reader = cancelable.getReader();
+            const firstChunk = await reader.read();
+            expect(firstChunk.done).toBe(false);
+            await expect(reader.cancel("abort scrub")).resolves.toBeUndefined();
+            await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+
+            await new Promise((r) => setTimeout(r, 40));
+            expect(fs.existsSync(tmpFile)).toBe(false);
+        } finally {
+            await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        }
     });
 });

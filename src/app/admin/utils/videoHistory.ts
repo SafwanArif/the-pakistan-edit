@@ -25,10 +25,28 @@ export interface VideoHistoryState {
     index: number;
 }
 
-const jsonEq = (a: unknown, b: unknown): boolean => {
-    if (a === b) return true;
-    if (a === undefined || b === undefined) return false;
-    return JSON.stringify(a) === JSON.stringify(b);
+const deepEqual = (a: unknown, b: unknown): boolean => {
+    if (Object.is(a, b)) return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a)) {
+        if (!Array.isArray(b) || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], b[i])) return false;
+        return true;
+    }
+    if (Array.isArray(b)) return false;
+    const objA = a as Record<string, unknown>;
+    const objB = b as Record<string, unknown>;
+    let definedA = 0;
+    for (const key in objA) {
+        if (!Object.hasOwn(objA, key) || objA[key] === undefined) continue;
+        definedA++;
+        if (!deepEqual(objA[key], objB[key])) return false;
+    }
+    let definedB = 0;
+    for (const key in objB) {
+        if (Object.hasOwn(objB, key) && objB[key] !== undefined) definedB++;
+    }
+    return definedA === definedB;
 };
 
 /** Strips bulky transient index arrays before recording a Video undo/redo snapshot. */
@@ -60,7 +78,7 @@ const describeSceneChange = (prevScenes: TimelineScene[], nextScenes: TimelineSc
     for (let i = 0; i < nextScenes.length; i++) {
         const ns = nextScenes[i]!;
         const ps = prevById.get(ns.id);
-        if (!ps || jsonEq(ps, ns)) continue;
+        if (!ps || deepEqual(ps, ns)) continue;
         const role = getSceneRoleLabel(nextScenes, i);
         if (ps.duration !== ns.duration) return `${role} duration → ${ns.duration}s`;
         if (ps.clipStartOffset !== ns.clipStartOffset) {
@@ -95,7 +113,7 @@ const describeKeyframeChange = (prevKfs: readonly VideoKeyframe[], nextKfs: read
     }
     for (const nk of nextKfs) {
         const pk = prevById.get(nk.id);
-        if (!pk || jsonEq(pk, nk)) continue;
+        if (!pk || deepEqual(pk, nk)) continue;
         if (pk.easing !== nk.easing) return `Keyframe → ${nk.easing === "snap" ? "SNAP" : "GLIDE"}`;
         if (pk.time !== nk.time || pk.pre?.time !== nk.pre?.time) return `Keyframe moved @ ${formatTimecode(nk.time)}`;
         return `Keyframe framing @ ${formatTimecode(nk.time)}`;
@@ -114,11 +132,11 @@ const describeSubtitleChange = (prevSubs: readonly SubtitleSegment[], nextSubs: 
 /** Derives a concise human-readable label for a single transition `prev → next` in Video history. */
 export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): string => {
     if (prev.aspectRatio !== next.aspectRatio) return `Aspect ratio → ${next.aspectRatio}`;
-    if (!jsonEq(prev.keyframes ?? [], next.keyframes ?? [])) {
+    if (!deepEqual(prev.keyframes ?? [], next.keyframes ?? [])) {
         const kfMsg = describeKeyframeChange(prev.keyframes ?? [], next.keyframes ?? []);
         if (kfMsg) return kfMsg;
     }
-    if (!jsonEq(prev.scenes || [], next.scenes || [])) {
+    if (!deepEqual(prev.scenes || [], next.scenes || [])) {
         const sceneMsg = describeSceneChange(prev.scenes || [], next.scenes || []);
         if (sceneMsg) return sceneMsg;
     }
@@ -131,16 +149,16 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (prev.outroDuration !== next.outroDuration) return `Outro duration → ${next.outroDuration}s`;
     if (prev.outroCta !== next.outroCta) return "Outro CTA edited";
     if (prev.outroSheen !== next.outroSheen || prev.outroSheenDirection !== next.outroSheenDirection) return "Outro sheen updated";
-    if (!jsonEq(prev.subtitles ?? [], next.subtitles ?? [])) return describeSubtitleChange(prev.subtitles ?? [], next.subtitles ?? []);
+    if (!deepEqual(prev.subtitles ?? [], next.subtitles ?? [])) return describeSubtitleChange(prev.subtitles ?? [], next.subtitles ?? []);
     if (prev.showSubtitles !== next.showSubtitles || prev.subtitlePosition !== next.subtitlePosition
         || prev.subtitleFontSize !== next.subtitleFontSize || prev.subtitleFont !== next.subtitleFont
         || prev.subtitleBackdrop !== next.subtitleBackdrop || prev.subtitleSpeakerColor !== next.subtitleSpeakerColor) {
         return "Subtitle style updated";
     }
-    if (!jsonEq(prev.defaultFramingByRatio, next.defaultFramingByRatio) || prev.zoom !== next.zoom || prev.posX !== next.posX || prev.posY !== next.posY) {
+    if (!deepEqual(prev.defaultFramingByRatio, next.defaultFramingByRatio) || prev.zoom !== next.zoom || prev.posX !== next.posX || prev.posY !== next.posY) {
         return "Default framing updated";
     }
-    if (prev.headlinePreset !== next.headlinePreset || !jsonEq(prev.headingPresets, next.headingPresets)) return "Heading layout updated";
+    if (prev.headlinePreset !== next.headlinePreset || !deepEqual(prev.headingPresets, next.headingPresets)) return "Heading layout updated";
     if (Boolean(prev.cropBlackBars) !== Boolean(next.cropBlackBars)) return `Black-bar crop ${next.cropBlackBars ? "ON" : "OFF"}`;
     if (prev.enableAmbientBlur !== next.enableAmbientBlur) return `Ambient blur ${next.enableAmbientBlur === false ? "OFF" : "ON"}`;
     if (Boolean(prev.isMuted) !== Boolean(next.isMuted)) return `Master audio ${next.isMuted ? "muted" : "unmuted"}`;
@@ -149,7 +167,7 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (prev.enableMotion !== next.enableMotion || prev.enableLogo !== next.enableLogo
         || prev.motionWordmark !== next.motionWordmark || prev.motionText !== next.motionText
         || prev.showProgressBar !== next.showProgressBar || prev.progressBarAnchor !== next.progressBarAnchor
-        || !jsonEq(prev.starCues, next.starCues) || !jsonEq(prev.sheenCues, next.sheenCues)
+        || !deepEqual(prev.starCues, next.starCues) || !deepEqual(prev.sheenCues, next.sheenCues)
         || prev.sheenDirection !== next.sheenDirection || prev.starMorphDuration !== next.starMorphDuration
         || prev.starHoldDuration !== next.starHoldDuration || prev.starScale !== next.starScale
         || prev.starSpinMode !== next.starSpinMode || prev.starSequence !== next.starSequence
@@ -168,7 +186,7 @@ export const pushVideoHistoryEntry = (
     const snap = toVideoHistorySnapshot(draft);
     const base = prev.entries.slice(0, prev.index + 1);
     const head = base[base.length - 1];
-    if (head && (head.snapshot === snap || JSON.stringify(head.snapshot) === JSON.stringify(snap))) return prev;
+    if (head && deepEqual(head.snapshot, snap)) return prev;
     const label = options?.label ?? (head ? describeVideoDraftDiff(head.snapshot, snap) : "Draft edited");
     const entry: VideoHistoryEntry = {
         id: generateShortId(),
@@ -215,10 +233,10 @@ const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[]
     return out.map((cs) => {
         const pEntry = prevById.get(cs.id);
         const ns = nextById.get(cs.id);
-        if (!pEntry || !ns || jsonEq(pEntry.scene, ns)) return cs;
+        if (!pEntry || !ns || deepEqual(pEntry.scene, ns)) return cs;
         const patched: TimelineScene = { ...cs };
         for (const key of SCENE_KEYS) {
-            if (!jsonEq(pEntry.scene[key], ns[key])) {
+            if (!deepEqual(pEntry.scene[key], ns[key])) {
                 if (pEntry.scene[key] === undefined) delete patched[key];
                 else (patched as unknown as Record<string, unknown>)[key] = pEntry.scene[key];
             }
@@ -234,7 +252,7 @@ const revertKeyframeList = (
 ): VideoKeyframe[] | undefined => {
     const pList = prevKfs ?? [];
     const nList = nextKfs ?? [];
-    if (jsonEq(pList, nList)) return curKfs ? [...curKfs] : undefined;
+    if (deepEqual(pList, nList)) return curKfs ? [...curKfs] : undefined;
 
     const prevById = new Map(pList.map((k) => [k.id, k]));
     const nextById = new Map(nList.map((k) => [k.id, k]));
@@ -245,7 +263,7 @@ const revertKeyframeList = (
         .map((ck) => {
             const pk = prevById.get(ck.id);
             const nk = nextById.get(ck.id);
-            return pk && nk && !jsonEq(pk, nk) ? pk : ck;
+            return pk && nk && !deepEqual(pk, nk) ? pk : ck;
         });
 
     for (const pk of pList) {
@@ -261,7 +279,7 @@ const revertSubtitleList = (
 ): SubtitleSegment[] | undefined => {
     const pList = prevSubs ?? [];
     const nList = nextSubs ?? [];
-    if (jsonEq(pList, nList)) return curSubs ? [...curSubs] : undefined;
+    if (deepEqual(pList, nList)) return curSubs ? [...curSubs] : undefined;
     if (pList.length === 0 || nList.length === 0) return prevSubs ? [...prevSubs] : undefined;
 
     const prevById = new Map(pList.map((s) => [s.id, s]));
@@ -273,7 +291,7 @@ const revertSubtitleList = (
         .map((cs) => {
             const ps = prevById.get(cs.id);
             const ns = nextById.get(cs.id);
-            return ps && ns && !jsonEq(ps, ns) ? ps : cs;
+            return ps && ns && !deepEqual(ps, ns) ? ps : cs;
         });
 
     for (const ps of pList) {
@@ -288,16 +306,16 @@ export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraf
     const nextRec = next as unknown as Record<string, unknown>;
 
     for (const key of REVERTABLE_SCALAR_KEYS) {
-        if (!jsonEq(prevSnap[key], nextSnap[key])) {
+        if (!deepEqual(prevSnap[key], nextSnap[key])) {
             if (prevSnap[key] === undefined) delete nextRec[key];
             else nextRec[key] = prevSnap[key];
         }
     }
 
-    if (!jsonEq(prevSnap.defaultFramingByRatio, nextSnap.defaultFramingByRatio)) {
+    if (!deepEqual(prevSnap.defaultFramingByRatio, nextSnap.defaultFramingByRatio)) {
         const merged = { ...current.defaultFramingByRatio };
         for (const r of RATIOS) {
-            if (!jsonEq(prevSnap.defaultFramingByRatio?.[r], nextSnap.defaultFramingByRatio?.[r])) {
+            if (!deepEqual(prevSnap.defaultFramingByRatio?.[r], nextSnap.defaultFramingByRatio?.[r])) {
                 const prevVal = prevSnap.defaultFramingByRatio?.[r];
                 if (prevVal === undefined) delete merged[r];
                 else merged[r] = prevVal;
@@ -306,10 +324,10 @@ export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraf
         next.defaultFramingByRatio = merged;
     }
 
-    if (!jsonEq(prevSnap.headingPresets, nextSnap.headingPresets)) {
+    if (!deepEqual(prevSnap.headingPresets, nextSnap.headingPresets)) {
         const merged = { ...current.headingPresets };
         for (const r of RATIOS) {
-            if (!jsonEq(prevSnap.headingPresets?.[r], nextSnap.headingPresets?.[r])) {
+            if (!deepEqual(prevSnap.headingPresets?.[r], nextSnap.headingPresets?.[r])) {
                 const prevVal = prevSnap.headingPresets?.[r];
                 if (prevVal === undefined) delete merged[r];
                 else merged[r] = prevVal;
@@ -318,13 +336,13 @@ export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraf
         next.headingPresets = merged;
     }
 
-    if (!jsonEq(prevSnap.scenes || [], nextSnap.scenes || [])) {
+    if (!deepEqual(prevSnap.scenes || [], nextSnap.scenes || [])) {
         next.scenes = revertSceneList(current.scenes || [], prevSnap.scenes || [], nextSnap.scenes || []);
     }
-    if (!jsonEq(prevSnap.keyframes, nextSnap.keyframes)) {
+    if (!deepEqual(prevSnap.keyframes, nextSnap.keyframes)) {
         next.keyframes = revertKeyframeList(current.keyframes, prevSnap.keyframes, nextSnap.keyframes);
     }
-    if (!jsonEq(prevSnap.subtitles, nextSnap.subtitles)) {
+    if (!deepEqual(prevSnap.subtitles, nextSnap.subtitles)) {
         next.subtitles = revertSubtitleList(current.subtitles, prevSnap.subtitles, nextSnap.subtitles);
     }
 

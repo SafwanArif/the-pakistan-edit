@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import {
     type VideoDraft,
@@ -353,7 +353,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const topOffsetY = layout45 ? layout45.topY : 0;
     const mediaOffsetY45 = layout45 ? layout45.mediaY : 0;
 
-    const ambientBlurActive = is45 && draft.enableAmbientBlur !== false && has45LetterboxFraming(draft);
+    const has45Letterbox = is45 && has45LetterboxFraming(draft);
+    const ambientBlurActive = has45Letterbox && draft.enableAmbientBlur !== false;
     const needsTopAmbient = ambientBlurActive && (
         (is45LetterboxZoom("4:5", defaultFraming.zoom) && defaultFraming.posY < 99.5)
         || Boolean(draft.keyframes?.some((kf) =>
@@ -387,9 +388,11 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const isServerIngest = videoSrc.startsWith('/api/video/ingest');
     const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : (isMasterMedia && companionAudioUrl ? companionAudioUrl : videoSrc);
     const standbyVideoSrc = isServerIngest ? appendIngestQuery(videoSrc, 'deck=standby') : videoSrc;
-    const keyframeTimes = isMasterMedia
-        ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
-        : undefined;
+    const keyframeTimes = useMemo(() => (
+        isMasterMedia
+            ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
+            : undefined
+    ), [isMasterMedia, draft.sourceKeyframeTimes, draft.sourceFrameIndex]);
     const useStandbyDeck = hasVideoElement && shouldUseStandbyDeck(draft, isCompactOrTouch);
 
     const {
@@ -450,6 +453,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         transition: 'none',
     };
     const isMotionActive = isPlaying || isScrubbing;
+    const needsLiveClipPath = has45Letterbox && (isImage || Boolean(activeCrop));
+    const needsStaticClipPath = is45 && (isImage || Boolean(activeCrop)) && (topOffsetY > 0.5 || (layout45?.botInset ?? 0) > 0.5);
     const staticTransform = isLiveMediaLoop ? undefined : is45
         ? `translate3d(${panXShift}px, ${mediaOffsetY45}px, 0) scale(${effectiveScale})`
         : `translate3d(${layoutFull?.panX ?? 0}px, ${layoutFull?.panY ?? 0}px, 0) scale(${layoutFull?.finalScale ?? 1})`;
@@ -529,9 +534,9 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             ref={clipWrapperRef}
                             className="tpe-video-clip-wrap"
                             data-transparent={is45 || undefined}
-                            style={is45 && (isImage || Boolean(activeCrop)) ? {
-                                ...(isLiveMediaLoop ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
-                                ...(isMotionActive ? { willChange: 'clip-path' } : {}),
+                            style={needsStaticClipPath || (isLiveMediaLoop && needsLiveClipPath) ? {
+                                ...(isLiveMediaLoop || !needsStaticClipPath ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
+                                ...(isMotionActive && needsLiveClipPath ? { willChange: 'clip-path' } : {}),
                             } : undefined}
                         >
                             {isImage ? (

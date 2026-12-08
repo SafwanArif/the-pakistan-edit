@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 import { clamp, type DetectedCropRect, type SourceMediaInfo } from "@/types/news";
 
@@ -478,12 +477,13 @@ export const resolveCachedVideoPath = async (rawUrl?: string): Promise<string | 
     }
 };
 
-/** Cancellation-safe Web ReadableStream around `fs.createReadStream` via Node 24 native `Readable.toWeb`. */
+/** Cancellation-safe Web ReadableStream around `fs.createReadStream` preventing `ERR_INVALID_STATE` on aborted seeks. */
 export const createFileWebStream = (
     filePath: string,
     options: { start?: number; end?: number; unlinkOnClose?: boolean } = {}
 ): ReadableStream<Uint8Array> => {
     let unlinked = false;
+    let closed = false;
     const cleanupFile = () => {
         if (options.unlinkOnClose && !unlinked) {
             unlinked = true;
@@ -495,7 +495,46 @@ export const createFileWebStream = (
         : { highWaterMark: 256 * 1024 };
     const nodeStream = fs.createReadStream(filePath, streamOpts);
     nodeStream.once("close", cleanupFile);
-    return Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+
+    return new ReadableStream<Uint8Array>({
+        start(controller) {
+            nodeStream.on("data", (chunk: Buffer | string) => {
+                if (closed) return;
+                const bytes = typeof chunk === "string"
+                    ? Buffer.from(chunk)
+                    : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                try {
+                    controller.enqueue(bytes);
+                } catch {
+                    closed = true;
+                    nodeStream.destroy();
+                    return;
+                }
+                if ((controller.desiredSize ?? 0) <= 0) nodeStream.pause();
+            });
+            nodeStream.once("end", () => {
+                if (closed) return;
+                closed = true;
+                try { controller.close(); } catch { /* already closed */ }
+            });
+            nodeStream.once("error", (err) => {
+                if (closed) return;
+                closed = true;
+                try { controller.error(err); } catch { /* already closed */ }
+            });
+        },
+        pull() {
+            if (!closed && !nodeStream.destroyed) nodeStream.resume();
+        },
+        cancel() {
+            closed = true;
+            nodeStream.removeAllListeners("data");
+            nodeStream.removeAllListeners("end");
+            nodeStream.removeAllListeners("error");
+            nodeStream.destroy();
+            cleanupFile();
+        },
+    });
 };
 
 export interface ProbedMediaFile {

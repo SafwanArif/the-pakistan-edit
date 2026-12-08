@@ -14,6 +14,8 @@ const safePosDur = (v: number | undefined, fallback: number): number =>
 const safeNonNeg = (v: number | undefined): number =>
     v !== undefined && Number.isFinite(v) && v > 0 ? v : 0;
 
+const floor1 = (v: number): number => Math.floor(v * 10 + 1e-6) / 10;
+
 export const createDefaultTimelineScenes = (): TimelineScene[] => [
     { id: "scene-1", title: "==THE STATE BANK== ANNOUNCES NEW DIGITAL POLICY", subtitle: "Key decisions ratified by the executive council today in Islamabad.", duration: 4, mediaType: "video", fadeOut: true },
     { id: "rehook-1", title: "WAIT — HERE IS ==THE REAL SHIFT==", subtitle: "The overlooked turning point right before the full picture emerged.", duration: 4, mediaType: "video", fadeIn: true, shareHookText: true },
@@ -185,7 +187,7 @@ export const calculatePsychologyPacedScenes = (totalClipDuration: number, existi
     const targetIdx = storyIdx >= 0 ? storyIdx : base.length - 1;
     const story = base[targetIdx];
     if (!story) return base;
-    const storyDur = Math.max(4, Math.round((safeNonNeg(totalClipDuration) - safeNonNeg(story.clipStartOffset)) * 10) / 10);
+    const storyDur = Math.max(4, floor1(safeNonNeg(totalClipDuration) - safeNonNeg(story.clipStartOffset)));
     base[targetIdx] = { ...story, duration: storyDur };
     return base;
 };
@@ -222,13 +224,13 @@ export const setSceneClipStartOffset = (draft: VideoDraft, sceneIdx: number, nex
         const maxOffset = clipDur > 0
             ? (isHookOrReHook ? Math.max(0, clipDur - Math.max(0.5, safeNonNeg(target.duration))) : Math.max(0, clipDur - 2))
             : nextOffset;
-        copy.clipStartOffset = Math.round(clamp(nextOffset, 0, maxOffset) * 10) / 10;
+        copy.clipStartOffset = Math.round(clamp(nextOffset, 0, maxOffset) * 100) / 100;
     }
 
     if (isStory && clipDur > 0) {
         const curDur = safeNonNeg(target.duration);
-        const prevAdaptedDur = Math.max(4, Math.round((clipDur - prevOffset) * 10) / 10);
-        const nextAdaptedDur = Math.max(4, Math.round((clipDur - (copy.clipStartOffset ?? 0)) * 10) / 10);
+        const prevAdaptedDur = Math.max(4, floor1(clipDur - prevOffset));
+        const nextAdaptedDur = Math.max(4, floor1(clipDur - (copy.clipStartOffset ?? 0)));
         // Keep adapted Story locked to remaining clip length, and always trim overflow so setting Story start never tail-loops
         if (Math.abs(curDur - prevAdaptedDur) <= 0.5 || curDur > nextAdaptedDur) {
             copy.duration = nextAdaptedDur;
@@ -551,5 +553,5 @@ export const mapBodyTimelineToSourceOffset = (
             break;
         }
     }
-    return clamp(Math.round(rawMedia * 10) / 10, 0, safeMax);
+    return clamp(Math.round(rawMedia * 100) / 100, 0, safeMax);
 };

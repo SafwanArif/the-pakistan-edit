@@ -25,6 +25,7 @@ import {
     mediaTimeToTimelineTime,
     parseTimeInput,
     formatTimecode,
+    formatCentisecondTimecode,
     formatPreciseTimecode,
     resolveKeyframeSpan,
     snapTimeToSourceFrame,
@@ -67,9 +68,10 @@ describe("parseTimeInput", () => {
     });
 
     describe("keyframe timecode precision", () => {
-        it("formats compact transport timecodes to MM:SS.d and precise keyframe timecodes to MM:SS.ssss", () => {
+        it("formats compact transport timecodes to MM:SS.d, centisecond offsets to MM:SS.dd, and keyframes to MM:SS.ssss", () => {
             expect(formatTimecode(0)).toBe("00:00.0");
             expect(formatTimecode(75.5)).toBe("01:15.5");
+            expect(formatCentisecondTimecode(19.75)).toBe("00:19.75");
             expect(formatPreciseTimecode(0)).toBe("00:00.0000");
             expect(formatPreciseTimecode(75.5)).toBe("01:15.5000");
             expect(formatPreciseTimecode(75.5166666667)).toBe("01:15.5167");
@@ -997,6 +999,20 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         const partialTrimmed = setSceneClipStartOffset(partialOverflowDraft, 1, 15);
         expect(partialTrimmed.scenes[1]?.clipStartOffset).toBe(15);
         expect(partialTrimmed.scenes[1]?.duration).toBe(86.8);
+
+        // Preserves centisecond (0.01s) precision and floor-adapts Story so 101.85s never emits a phantom wrap tail
+        const centisecondHook = setSceneClipStartOffset(overflowingDraft, 0, 19.62);
+        expect(centisecondHook.scenes[0]?.clipStartOffset).toBe(19.62);
+
+        const paced101 = calculatePsychologyPacedScenes(101.85, [
+            { id: "scene-1", title: "H", duration: 4 },
+            { id: "rehook-1", title: "R", duration: 4 },
+            { id: "scene-2", title: "Story", duration: 52 },
+        ]);
+        expect(paced101[2]?.duration).toBe(101.8);
+        expect(getBodyMediaSlices(paced101, 101.85)).toEqual([
+            { timelineStart: 8, timelineEnd: 109.8, mediaStart: 0, mediaEnd: 101.8 },
+        ]);
     });
 
     it("enables dual-deck only on desktop non-contiguous timelines, clamps media targets, and skips unity FFmpeg volume filter", () => {
@@ -1262,8 +1278,9 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         const slices = getBodyMediaSlices(withPhotoGap, 120);
         // Dragging into 01/02 clamps cleanly to 03 Story start (media 10)
         expect(mapBodyTimelineToSourceOffset(slices, 2, 116, 4)).toBe(10);
-        // Dragging inside 03 Story (t=28 -> 20s into Story -> media 30)
+        // Dragging inside 03 Story (t=28 -> 20s into Story -> media 30, preserving 0.01s precision)
         expect(mapBodyTimelineToSourceOffset(slices, 28, 116, 4)).toBe(30);
+        expect(mapBodyTimelineToSourceOffset(slices, 28.04, 116, 4)).toBe(30.04);
         // Dragging over photo gap snaps to nearest master-video slice edge
         expect(mapBodyTimelineToSourceOffset(slices, 51, 116, 4)).toBe(50);
         expect(mapBodyTimelineToSourceOffset(slices, 56, 116, 4)).toBe(65);

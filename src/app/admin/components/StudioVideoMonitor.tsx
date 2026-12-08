@@ -75,6 +75,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
+    const [isHookHandleDragging, setIsHookHandleDragging] = useState(false);
     const effectiveIsScrubbing = isScrubbing || externalIsScrubbing;
     const [scrubTime, setScrubTime] = useState<number | null>(null);
     const [activeToolTab, setActiveToolTab] = useState<'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume' | null>(null);
@@ -159,10 +160,11 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const isCurrentlyMuted = draft.isMuted ?? isMuted;
     const timelineStruct = getTimelineStructure(draft.scenes);
+    const masterClipDur = draft.videoDuration || draft.sourceFrameIndex?.duration || 0;
     const sceneBounds = getSceneBoundaries(draft.scenes);
     const bodyMediaSlices = useMemo(
-        () => getBodyMediaSlices(draft.scenes, draft.videoDuration),
-        [draft.scenes, draft.videoDuration]
+        () => getBodyMediaSlices(draft.scenes, masterClipDur),
+        [draft.scenes, masterClipDur]
     );
     const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
@@ -179,8 +181,9 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
     const sceneStarts = sceneBounds.map((b) => b.start);
     const updateSceneOffset = (i: number, nextOffset: number) => {
-        const next = setSceneClipStartOffset(draft, i, nextOffset);
-        if (next !== draft) updateDraft(next);
+        const cur = draftRef.current;
+        const next = setSceneClipStartOffset(cur, i, nextOffset);
+        if (next !== cur) updateDraft(next);
     };
 
     const timeBuffered = useBufferedInput({
@@ -428,9 +431,15 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const handleChangeHookOffset = (v: number) => updateSceneOffset(0, v);
     const handlePreviewHook = () => seekTo(0);
     const handleChangeRehookOffset = (v: number) => updateSceneOffset(1, v);
-    const handlePreviewRehook = () => seekTo(timelineStruct.hookDur);
-    const handleHookDragStart = (target: "hook" | "rehook") => beginScrub(target === "hook" ? 0 : timelineStruct.hookDur);
-    const handleHookDragEnd = (target: "hook" | "rehook") => endScrub(target === "hook" ? 0 : timelineStruct.hookDur);
+    const handlePreviewRehook = () => seekTo(getTimelineStructure(draftRef.current.scenes).hookDur);
+    const handleHookDragStart = (target: "hook" | "rehook") => {
+        setIsHookHandleDragging(true);
+        beginScrub(target === "hook" ? 0 : getTimelineStructure(draftRef.current.scenes).hookDur);
+    };
+    const handleHookDragEnd = (target: "hook" | "rehook") => {
+        setIsHookHandleDragging(false);
+        endScrub(target === "hook" ? 0 : getTimelineStructure(draftRef.current.scenes).hookDur);
+    };
 
     useEffect(() => {
         if (!showAvDiag) return;
@@ -572,7 +581,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     }}
                 >
                     <div className="tpe-monitor-scaler" style={{ width: `${dimensions.width}px`, height: `${dimensions.height}px`, transform: `scale(${scale})` }}>
-                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
+                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} exactScrub={isHookHandleDragging} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
                     </div>
                 </div>
 
@@ -603,7 +612,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         keyframes={draft.keyframes} outroDuration={draft.outroDuration} enableOutro={draft.enableOutro}
                         showKeyframesLane={activeToolTab === 'keyframes'}
                         waveformDraft={draft} audioPeaks={draft.sourceFrameIndex?.audioPeaks}
-                        clipDuration={draft.videoDuration} bodyMediaSlices={bodyMediaSlices} bodyStartSec={bodyStartSec}
+                        clipDuration={masterClipDur} bodyMediaSlices={bodyMediaSlices} bodyStartSec={bodyStartSec}
                         hookDuration={timelineStruct.hookDur} hookOffset={timelineStruct.hookOffset}
                         rehookDuration={timelineStruct.rehookDur} rehookOffset={timelineStruct.rehookOffset}
                         showHookHandles={Boolean(draft.videoUrl && draft.videoDuration && draft.scenes?.[0])}

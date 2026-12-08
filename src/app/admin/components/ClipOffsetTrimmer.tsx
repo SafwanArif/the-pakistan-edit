@@ -2,13 +2,11 @@
 
 import React from "react";
 import Image from "next/image";
-import { formatTimecode, parseTimeInput, round1 } from "@/types/news";
+import { formatCentisecondTimecode, formatTimecode, parseTimeInput, round2 } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
-type NudgeSpec = readonly [label: string, delta: number];
-const NEG_NUDGES: readonly NudgeSpec[] = [['-1s', -1], ['-.1', -0.1]];
-const POS_NUDGES: readonly NudgeSpec[] = [['+.1', 0.1], ['+1s', 1]];
+type NudgeSpec = readonly [label: string, delta: number, title: string];
 
 /** Shared Hook / Re-Hook glyph using the native Segoe UI Emoji PNG for desktop/mobile parity. */
 export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = ({ role, className }) => (
@@ -29,6 +27,7 @@ interface ClipOffsetTrimmerProps {
     mode: 'hook' | 'rehook' | 'setup' | 'angle';
     clipStartOffset?: number;
     sceneDuration: number;
+    frameStepSec?: number;
     currentMediaTime: number;
     getLiveMediaTime?: () => number;
     isCardActive?: boolean;
@@ -37,31 +36,37 @@ interface ClipOffsetTrimmerProps {
 
 /** Precision clip start-point trimmer for Hook, Re-Hook, Story, and custom-offset Angles. */
 export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
-    sceneIdx, mode, clipStartOffset, sceneDuration, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset,
+    sceneIdx, mode, clipStartOffset, sceneDuration, frameStepSec = 1 / 30, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset,
 }) => {
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
     const safeOffset = hasOffset ? Math.max(0, clipStartOffset) : 0;
+    const safeFrameStep = Number.isFinite(frameStepSec) && frameStepSec > 0 ? frameStepSec : 1 / 30;
+    const negNudges: readonly NudgeSpec[] = [['-1s', -1, 'Nudge -1s'], ['‹', -safeFrameStep, 'Nudge -1 frame']];
+    const posNudges: readonly NudgeSpec[] = [['›', safeFrameStep, 'Nudge +1 frame'], ['+1s', 1, 'Nudge +1s']];
     const isHook = mode === 'hook' || mode === 'rehook';
     const showRangeEnd = isHook || mode === 'angle';
     const buffered = useBufferedInput({
         resetKey: `${sceneIdx}:${hasOffset}`,
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
-            if (parsed !== null && Math.abs(parsed - safeOffset) > 0.001) onSetOffset(sceneIdx, parsed, true);
+            if (parsed !== null && Math.abs(parsed - safeOffset) > 0.0005) onSetOffset(sceneIdx, round2(parsed), true);
         },
     });
 
     const renderNudges = (nudges: readonly NudgeSpec[]) =>
-        nudges.map(([label, delta]) => (
+        nudges.map(([label, delta, tip]) => (
             <button
                 key={label}
                 type="button"
                 disabled={delta < 0 && safeOffset <= 0}
-                aria-label={`Nudge ${label}`}
-                title={`Nudge ${label}`}
+                aria-label={tip}
+                title={tip}
                 className="tpe-asset-btn tpe-offset-nudge-btn"
                 onClick={() => {
-                    const next = round1(Math.max(0, safeOffset + delta));
+                    let next = round2(Math.max(0, safeOffset + delta));
+                    if (next === safeOffset && (delta > 0 || safeOffset > 0)) {
+                        next = round2(Math.max(0, safeOffset + Math.sign(delta) * 0.01));
+                    }
                     if (next !== safeOffset) onSetOffset(sceneIdx, next, true);
                 }}
             >
@@ -76,8 +81,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                 {hasOffset && (
                     <button
                         type="button"
-                        aria-label="Reset clip start offset to 00:00.0"
-                        title="Reset to clip start (00:00.0)"
+                        aria-label="Reset clip start offset to 00:00.00"
+                        title="Reset to clip start (00:00.00)"
                         className="tpe-asset-btn tpe-icon-btn"
                         data-size="xs"
                         onClick={() => { buffered.clearEdit(); onSetOffset(sceneIdx, undefined, true); }}
@@ -90,16 +95,16 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
             <div className="tpe-row-between tpe-offset-controls">
                 {hasOffset ? (
                     <div className="tpe-offset-nudges">
-                        {renderNudges(NEG_NUDGES)}
+                        {renderNudges(negNudges)}
                         <input
                             {...buffered.baseInputProps}
                             aria-label="Clip start offset timecode"
-                            title="Type seconds (e.g. 19.7) or MM:SS.d (e.g. 00:19.7)"
+                            title="Type seconds (e.g. 19.75) or MM:SS.dd (e.g. 00:19.75)"
                             className="tpe-tabular-nums tpe-offset-input"
-                            value={buffered.draftText ?? formatTimecode(safeOffset)}
-                            onFocus={(e) => buffered.handleFocus(e, formatTimecode(safeOffset))}
+                            value={buffered.draftText ?? formatCentisecondTimecode(safeOffset)}
+                            onFocus={(e) => buffered.handleFocus(e, formatCentisecondTimecode(safeOffset))}
                         />
-                        {renderNudges(POS_NUDGES)}
+                        {renderNudges(posNudges)}
                     </div>
                 ) : (
                     <>
@@ -121,8 +126,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
 
             {hasOffset && (
                 <div className="tpe-hint tpe-tabular-nums">
-                    {isHook ? 'Hook clip:' : 'Starts at:'} <strong>{formatTimecode(safeOffset)}</strong>
-                    {showRangeEnd && <> → <strong>{formatTimecode(safeOffset + sceneDuration)}</strong></>}
+                    {isHook ? 'Hook clip:' : 'Starts at:'} <strong>{formatCentisecondTimecode(safeOffset)}</strong>
+                    {showRangeEnd && <> → <strong>{formatCentisecondTimecode(safeOffset + sceneDuration)}</strong></>}
                 </div>
             )}
         </div>

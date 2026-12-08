@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type VideoDraft, type TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round1 } from "@/types/news";
+import { type VideoDraft, type TimelineScene, timelineTimeToMediaTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveNativeFrameFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round2 } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -97,7 +97,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const [drawerSceneIndex, setDrawerSceneIndex] = useState<number | null>(null);
     const [sceneUploadWarning, setSceneUploadWarning] = useState<string | null>(null);
     const carouselSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const offsetSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const suppressScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const scheduleFocus = useSafeRaf();
     const handleCloseDrawer = (reason?: CloseReason) => {
@@ -122,6 +121,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const sceneBoundaries = getSceneBoundaries(scenes);
     const sceneSpans = getSceneMediaSpans(scenes);
     const clipDuration = draft.videoDuration || draft.sourceFrameIndex?.duration || 0;
+    const frameStepSec = 1 / resolveNativeFrameFps(draft);
     const { hasReHook, storyIdx, preStoryDur, storyOffset } = getTimelineStructure(scenes);
     const sceneSubtitlesList = useMemo(() => {
         if (!draft.subtitles?.length) return sceneBoundaries.map(() => []);
@@ -131,7 +131,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const sceneFadesList = scenes.map((_, idx) => resolveSceneFade(scenes, idx));
     const outroStart = sceneBoundaries.length > 0 ? sceneBoundaries[sceneBoundaries.length - 1]!.end : 0;
     const isOutroActive = Boolean(draft.enableOutro && currentTime >= outroStart);
-    const currentMediaTime = round1(timelineTimeToMediaTime(draft, currentTime));
+    const currentMediaTime = round2(timelineTimeToMediaTime(draft, currentTime));
 
     const derivedSceneIndex = (() => {
         if (draft.enableOutro && currentTime >= outroStart) return scenes.length;
@@ -166,7 +166,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const getLiveMediaTime = useCallback(() => {
         const liveT = liveClockRef.current ? liveClockRef.current.getTime() : currentTimeRef.current;
-        return round1(timelineTimeToMediaTime(draftRef.current, liveT));
+        return round2(timelineTimeToMediaTime(draftRef.current, liveT));
     }, []);
 
     const handleSeekTo = useCallback((time: number) => {
@@ -228,7 +228,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     useEffect(() => () => {
         if (carouselSeekTimeoutRef.current !== null) clearTimeout(carouselSeekTimeoutRef.current);
-        if (offsetSeekTimeoutRef.current !== null) clearTimeout(offsetSeekTimeoutRef.current);
         if (suppressScrollTimerRef.current !== null) clearTimeout(suppressScrollTimerRef.current);
     }, []);
 
@@ -285,17 +284,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const setSceneOffset = useCallback((sceneIdx: number, nextOffset?: number, snapToStart = false) => {
         const nextDraft = setSceneClipStartOffset(draftRef.current, sceneIdx, nextOffset);
-        if (nextDraft === draftRef.current) return;
-        onChangeRef.current(nextDraft);
-        if (snapToStart) {
-            const targetStart = sceneBoundariesRef.current[sceneIdx]?.start ?? 0;
-            if (offsetSeekTimeoutRef.current !== null) clearTimeout(offsetSeekTimeoutRef.current);
-            // Coalesce rapid consecutive nudger taps into one clean video seek while keeping UI numbers instant
-            offsetSeekTimeoutRef.current = setTimeout(() => {
-                offsetSeekTimeoutRef.current = null;
-                seekToRef.current(targetStart);
-            }, 110);
-        }
+        if (nextDraft !== draftRef.current) onChangeRef.current(nextDraft);
+        if (snapToStart) seekToRef.current(sceneBoundariesRef.current[sceneIdx]?.start ?? 0);
     }, []);
 
     const handleAddScene = () => {
@@ -555,6 +545,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 hasVideo={hasVideo}
                                 videoDuration={draft.videoDuration}
                                 clipDuration={clipDuration}
+                                frameStepSec={frameStepSec}
                                 mediaStart={sceneSpans[idx]?.mediaStart ?? 0}
                                 loopAnchorStart={sceneSpans[idx]?.loopAnchorStart ?? 0}
                                 audioPeaks={draft.sourceFrameIndex?.audioPeaks}
@@ -562,7 +553,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 globalShowSubtitles={globalShowSubtitles}
                                 keyframes={draft.keyframes}
                                 localTime={localTime}
-                                currentMediaTime={isSceneActive && scene.clipStartOffset === undefined ? currentMediaTime : 0}
+                                currentMediaTime={scene.clipStartOffset === undefined ? currentMediaTime : 0}
                                 getLiveMediaTime={getLiveMediaTime}
                                 liveClock={liveClock}
                                 isPlaying={isPlaying}

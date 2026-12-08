@@ -26,6 +26,7 @@ interface UseVideoElementSyncOptions {
     hasVideoElement?: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
+    exactScrub?: boolean;
     isOutro?: boolean;
     playbackMode?: 'play-all' | 'loop-angle';
     playbackProfile?: PlaybackSyncProfile;
@@ -58,6 +59,7 @@ export const useVideoElementSync = ({
     hasVideoElement = Boolean(videoSrc),
     isPlaying,
     isScrubbing,
+    exactScrub = false,
     isOutro = false,
     playbackMode = 'play-all',
     playbackProfile = 'standard',
@@ -90,7 +92,7 @@ export const useVideoElementSync = ({
     const isCameraGlidingRef = useRef(false);
 
     const ctxRef = useRef<VideoSyncRuntimeCtx>({
-        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, isOutro, playbackMode,
+        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode,
         playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
     });
     const currentTimeRef = useRef(currentTime);
@@ -181,7 +183,7 @@ export const useVideoElementSync = ({
     // Sync refs before paint so `useSmoothFramingLoop`'s `useLayoutEffect` reads fresh `audioOutputRef` & `engineStateRef`
     useLayoutEffect(() => {
         Object.assign(ctxRef.current, {
-            draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, isOutro, playbackMode,
+            draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode,
             playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
         });
         onTimeUpdateRef.current = onTimeUpdate;
@@ -291,7 +293,8 @@ export const useVideoElementSync = ({
             const ctx = ctxRef.current;
             if (!video || pending === null || !ctx.isScrubbing || ctx.isPlaying || video.readyState < 1 || video.seeking) return;
             pendingScrubTargetRef.current = null;
-            if (Math.abs(video.currentTime - pending) > 0.045) {
+            const scrubTol = ctx.exactScrub ? 0.005 : 0.045;
+            if (Math.abs(video.currentTime - pending) > scrubTol) {
                 lastMobileScrubSeekAtRef.current = performance.now();
                 safeSetMediaTime(video, pending);
             }
@@ -310,14 +313,16 @@ export const useVideoElementSync = ({
         if (pending !== null && video.readyState >= 1 && !ctx.isPlaying && !video.seeking && engineStateRef.current === 'idle') {
             if (ctx.isScrubbing) {
                 const nowMs = performance.now();
+                const shouldThrottle = isMobileOrBlob || (Boolean(ctx.exactScrub) && ctx.playbackProfile !== 'standard');
                 const remaining = MOBILE_SCRUB_THROTTLE_MS - (nowMs - lastMobileScrubSeekAtRef.current);
-                if (isMobileOrBlob && remaining > 0) {
+                if (shouldThrottle && remaining > 0) {
                     scheduleTrailingScrubFlush(remaining);
                     return;
                 }
                 clearTimerRef(scrubThrottleTimerRef);
                 pendingScrubTargetRef.current = null;
-                if (Math.abs(video.currentTime - pending) > 0.045) {
+                const scrubTol = ctx.exactScrub ? 0.005 : 0.045;
+                if (Math.abs(video.currentTime - pending) > scrubTol) {
                     lastMobileScrubSeekAtRef.current = nowMs;
                     safeSetMediaTime(video, pending);
                 }
@@ -542,15 +547,18 @@ export const useVideoElementSync = ({
             pauseAllDecks(video, standby);
             if (video.readyState < 1 || vDur === null) return;
             const clampedTarget = clampMediaTarget(wrapMediaTime(ctxRef.current.draft, t, vDur), vDur);
-            const scrubTarget = clampMediaTarget(resolveScrubSeekTarget(clampedTarget, ctxRef.current.keyframeTimes, ctxRef.current.playbackProfile !== 'standard'), vDur);
+            const useKfSnap = !ctxRef.current.exactScrub && ctxRef.current.playbackProfile !== 'standard';
+            const scrubTarget = clampMediaTarget(resolveScrubSeekTarget(clampedTarget, ctxRef.current.keyframeTimes, useKfSnap), vDur);
             const nowMs = performance.now();
-            const remainingThrottle = isMobileOrBlobCtx(ctxRef.current)
+            const shouldThrottle = isMobileOrBlobCtx(ctxRef.current) || (Boolean(ctxRef.current.exactScrub) && ctxRef.current.playbackProfile !== 'standard');
+            const remainingThrottle = shouldThrottle
                 ? MOBILE_SCRUB_THROTTLE_MS - (nowMs - lastMobileScrubSeekAtRef.current)
                 : 0;
+            const scrubTol = ctxRef.current.exactScrub ? 0.005 : 0.045;
             if (video.seeking || remainingThrottle > 0) {
                 pendingScrubTargetRef.current = scrubTarget;
                 if (!video.seeking && remainingThrottle > 0) scheduleTrailingScrubFlush(remainingThrottle);
-            } else if (Math.abs(video.currentTime - scrubTarget) > 0.045) {
+            } else if (Math.abs(video.currentTime - scrubTarget) > scrubTol) {
                 clearTimerRef(scrubThrottleTimerRef);
                 lastMobileScrubSeekAtRef.current = nowMs;
                 pendingScrubTargetRef.current = null;
@@ -568,7 +576,7 @@ export const useVideoElementSync = ({
             if (video.readyState < 1 || vDur === null) return;
             const targetMediaTime = wrapMediaTime(ctxRef.current.draft, currentTimeRef.current, vDur);
             const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
-            const pauseTol = wasPlaying && !isExplicitSeek && !wasScrubbing ? 0.25 : (isExplicitSeek && !wasScrubbing ? 0.001 : 0.045);
+            const pauseTol = wasPlaying && !isExplicitSeek && !wasScrubbing ? 0.25 : (isExplicitSeek && !wasScrubbing ? 0.001 : 0.005);
             if (Math.abs(video.currentTime - clampedTarget) > pauseTol || video.seeking) seekAndSync(video, targetMediaTime, false, pauseTol);
             else if (isDecoupledActive()) syncCompanionAudioToTime(video.currentTime, true);
             return;

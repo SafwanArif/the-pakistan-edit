@@ -229,6 +229,9 @@ const formatScaledTimecode = (seconds: number, scale: number, fracDigits: number
 /** Formats seconds as compact `MM:SS.d` for studio transport, scrubbers, and pills. */
 export const formatTimecode = (seconds: number): string => formatScaledTimecode(seconds, 10, 1);
 
+/** Formats seconds as centisecond `MM:SS.dd` for frame-level clip offsets and draggers. */
+export const formatCentisecondTimecode = (seconds: number): string => formatScaledTimecode(seconds, 100, 2);
+
 /** Formats seconds as high-precision `MM:SS.ssss` for frame-level keyframe editing. */
 export const formatPreciseTimecode = (seconds: number): string => formatScaledTimecode(seconds, 10_000, 4);
 

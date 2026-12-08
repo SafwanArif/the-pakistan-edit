@@ -81,6 +81,7 @@ interface VideoCardProps {
     draft: VideoDraft;
     isPlaying?: boolean;
     isScrubbing?: boolean;
+    exactScrub?: boolean;
     playbackMode?: 'play-all' | 'loop-angle';
     currentTime?: number;
     seekNonce?: number;
@@ -308,7 +309,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
 
 /** Interactive broadcast video monitor supporting 4:5 Contain, 9:16 Full-Bleed, and 16:9 Landscape formats. */
 const VideoCardInteractive: React.FC<VideoCardProps> = ({
-    draft, isPlaying = false, isScrubbing = false, playbackMode = 'play-all', currentTime = 0, seekNonce = 0,
+    draft, isPlaying = false, isScrubbing = false, exactScrub = false, playbackMode = 'play-all', currentTime = 0, seekNonce = 0,
     isMuted = false, isLoadingStream = false, ingestStatus = null, onTimeUpdate, onTogglePlay,
     onRegisterAudioUnlock, onMediaAspectChange, companionAudioUrl, showSafeZones = false, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
 }) => {
@@ -402,7 +403,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         handleCompanionAudioLoadedMetadata, refreshAmbientGlow, handleLoadedMetadata,
         handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
     } = useVideoElementSync({
-        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, isOutro, playbackMode, playbackProfile,
+        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
         activeCrop, ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });

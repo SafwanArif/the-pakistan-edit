@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { type VideoDraft, type VideoKeyframe, type BodyMediaSlice, formatTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
+import { type VideoDraft, type VideoKeyframe, type BodyMediaSlice, formatTimecode, formatCentisecondTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { TimelineWaveformCanvas } from "./TimelineWaveformCanvas";
@@ -205,7 +205,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                 }
             }
         }
-        setTextFast(pill, `${prefix}${formatTimecode(time)}`);
+        setTextFast(pill, `${prefix}${mode === "scrub" ? formatTimecode(time) : formatCentisecondTimecode(time)}`);
     };
 
     const hideHoverDom = () => {
@@ -288,14 +288,14 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         const startOffset = target === "hook" ? hookOffset : rehookOffset;
         const spanDuration = target === "hook" ? hookDuration : rehookDuration;
         const startVis = mapOffsetToVisual(startOffset, spanDuration);
-        const anchorX = trackLeft + (startVis.leftPct / 100) * trackWidth;
+        const anchorX = trackLeft + (clamp(startVis.leftPct, 2, 98) / 100) * trackWidth;
         handleDragRef.current = {
             target,
             pointerId: e.pointerId,
             startX: e.clientX,
             trackLeft,
             trackWidth,
-            grabOffsetPx: e.clientX - anchorX,
+            grabOffsetPx: clamp(e.clientX - anchorX, -14, 14),
             startOffset,
             maxOff: target === "hook" ? hookMax : rehookMax,
             spanDuration,
@@ -320,7 +320,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
             next = mapBodyTimelineToSourceOffset(bodyMediaSlices, targetTimeline, drag.maxOff, drag.spanDuration) ?? drag.lastSent;
         } else {
             const fallbackRatio = fallbackSpanPct > 0 ? clamp((targetPct - bodyStartPct) / fallbackSpanPct, 0, 1) : 0;
-            next = clamp(Math.round(fallbackRatio * clipDuration * 10) / 10, 0, drag.maxOff);
+            next = clamp(round2(fallbackRatio * clipDuration), 0, drag.maxOff);
         }
         if (next !== drag.lastSent) {
             drag.lastSent = next;
@@ -466,9 +466,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                         aria-valuemin={0}
                         aria-valuemax={round1(h.maxOff)}
                         aria-valuenow={round1(h.offset)}
-                        aria-valuetext={formatTimecode(h.offset)}
+                        aria-valuetext={formatCentisecondTimecode(h.offset)}
                         draggable={false}
-                        aria-label={`${h.label} in-point at ${formatTimecode(h.offset)}. Drag or press arrow keys to adjust, Enter to preview.`}
+                        aria-label={`${h.label} in-point at ${formatCentisecondTimecode(h.offset)}. Drag or press arrow keys to adjust, Enter to preview.`}
                         onPointerDown={(e) => startHandleDrag(e, h.role)}
                         onPointerMove={moveHandleDrag}
                         onPointerUp={(e) => { e.stopPropagation(); finishHandleDrag(e.currentTarget, e.pointerId); }}
@@ -481,16 +481,16 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                                 h.onPreview?.();
                                 return;
                             }
-                            const next = resolveSliderKeyValue(e, h.offset, 0, h.maxOff, 0.1, 1);
+                            const next = resolveSliderKeyValue(e, h.offset, 0, h.maxOff, 0.04, 1);
                             if (next === null) return;
                             e.preventDefault();
                             e.stopPropagation();
-                            const rounded = round1(next);
+                            const rounded = round2(next);
                             if (rounded !== h.offset) h.onChange?.(rounded);
                         }}
                         title={h.inRange
-                            ? `Drag to move ${h.label} in-point (${formatTimecode(h.offset)}) or click to preview`
-                            : `${h.label} in-point (${formatTimecode(h.offset)}) is outside trimmed body — drag to snap onto timeline or click to preview`}
+                            ? `Drag to move ${h.label} in-point (${formatCentisecondTimecode(h.offset)}) or click to preview`
+                            : `${h.label} in-point (${formatCentisecondTimecode(h.offset)}) is outside trimmed body — drag to snap onto timeline or click to preview`}
                         className="tpe-main-scrubber-handle-btn"
                         data-role={h.role}
                         data-parked={!h.inRange}

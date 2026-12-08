@@ -27,6 +27,7 @@ export interface VideoSyncRuntimeCtx {
     hasVideoElement: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
+    exactScrub?: boolean;
     isOutro: boolean;
     playbackMode: 'play-all' | 'loop-angle';
     playbackProfile: PlaybackSyncProfile;

@@ -83,6 +83,7 @@ interface SceneStoryboardCardProps {
     hasVideo: boolean;
     videoDuration?: number;
     clipDuration?: number;
+    frameStepSec?: number;
     mediaStart?: number;
     loopAnchorStart?: number;
     audioPeaks?: readonly number[];
@@ -153,6 +154,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     hasVideo,
     videoDuration,
     clipDuration,
+    frameStepSec,
     mediaStart,
     loopAnchorStart,
     audioPeaks,
@@ -324,7 +326,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     {(isSetup || (idx > 0 && !isReHook && typeof scene.clipStartOffset === "number")) && (() => {
                         const adaptClipDur = clipDuration || videoDuration || 0;
                         if (adaptClipDur <= 0) return null;
-                        const adaptedDur = Math.max(2, round1(adaptClipDur - (scene.clipStartOffset || 0)));
+                        const adaptedDur = Math.max(2, Math.floor((adaptClipDur - (scene.clipStartOffset || 0)) * 10 + 1e-6) / 10);
                         const isAdapted = Math.abs(scene.duration - adaptedDur) < 0.2;
                         return (
                             <button type="button" aria-pressed={isAdapted} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isAdapted} onClick={() => { if (scene.duration !== adaptedDur) onUpdateScene(idx, { duration: adaptedDur }); }} title={`Adapt ${sceneLabel} duration to match the remaining imported clip from its start offset`}>
@@ -400,6 +402,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         mode={idx === 0 ? 'hook' : (isReHook ? 'rehook' : (isSetup ? 'setup' : 'angle'))}
                         clipStartOffset={scene.clipStartOffset}
                         sceneDuration={scene.duration}
+                        frameStepSec={frameStepSec}
                         currentMediaTime={currentMediaTime}
                         getLiveMediaTime={getLiveMediaTime}
                         isCardActive={isSceneActive}
@@ -489,6 +492,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.hasVideo === next.hasVideo
     && prev.videoDuration === next.videoDuration
     && prev.clipDuration === next.clipDuration
+    && prev.frameStepSec === next.frameStepSec
     && prev.mediaStart === next.mediaStart
     && prev.loopAnchorStart === next.loopAnchorStart
     && prev.audioPeaks === next.audioPeaks

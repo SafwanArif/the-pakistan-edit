@@ -11,7 +11,7 @@ import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHe
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
 import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar } from "./EditorialTools";
-import { CommandRibbonMenu } from "./CommandRibbonMenu";
+import { CommandRibbonMenu, type CommandHistoryController } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
     draft: VideoDraft;
@@ -26,11 +26,12 @@ interface VideoDraftFormProps {
     onModeChange: (mode: PostMode) => void;
     activeSceneIndex?: number;
     isOutro?: boolean;
+    history?: CommandHistoryController;
 }
 
 /** Command ribbon interface for Video Post metadata, active scene copy, media upload, and exports. */
 export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
-    draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false,
+    draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, history,
 }) => {
     const exportMenuId = useId();
     const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
@@ -150,7 +151,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
             <div ref={headerRowRef} className="tpe-header-row" data-focused-field={focusedField || undefined}>
-                <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} />
+                <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} history={history} />
 
                 <div className="tpe-header-main tpe-video-ribbon-main">
                     <div className="tpe-header-tools" onBlurCapture={handleToolsBlurCapture}>

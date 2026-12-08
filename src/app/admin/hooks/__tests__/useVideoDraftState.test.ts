@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields } from "../../utils/videoIngestHelpers";
-import { VIDEO_HISTORY_LIMIT, pushVideoHistoryEntry, toVideoHistorySnapshot, type VideoHistoryState } from "../useVideoDraftState";
+import {
+    VIDEO_HISTORY_LIMIT,
+    createInitialVideoHistory,
+    describeVideoDraftDiff,
+    pushVideoHistoryEntry,
+    revertSingleHistoryEdit,
+    toVideoHistorySnapshot,
+    type VideoHistoryState,
+} from "../useVideoDraftState";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getVideoHeadingPreset } from "@/types/news";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as ingestPost } from "@/app/api/video/ingest/route";
@@ -160,21 +168,75 @@ describe("video aspect ratio presets", () => {
         expect(snap.sourceKeyframeTimes).toBeUndefined();
         expect(snap.headline).toBe("Step 1");
 
-        let state: VideoHistoryState = { stack: [toVideoHistorySnapshot(base)], index: 0 };
+        let state: VideoHistoryState = createInitialVideoHistory(base, 0);
         state = pushVideoHistoryEntry(state, withHeavyIndex);
         expect(state.index).toBe(1);
+        expect(state.entries[1]?.label).toBe("Headline edited");
         // Equivalent transient update deduplicates cleanly
         expect(pushVideoHistoryEntry(state, { ...withHeavyIndex, sourceKeyframeTimes: [0] })).toBe(state);
 
         // Truncates redo tail when branching from earlier index
-        const branched = pushVideoHistoryEntry({ stack: state.stack, index: 0 }, { ...base, headline: "Branched" });
-        expect(branched.stack.map((d) => d.headline)).toEqual([base.headline, "Branched"]);
+        const branched = pushVideoHistoryEntry({ entries: state.entries, index: 0 }, { ...base, headline: "Branched" });
+        expect(branched.entries.map((d) => d.snapshot.headline)).toEqual([base.headline, "Branched"]);
 
         // Caps strictly at VIDEO_HISTORY_LIMIT (20)
         for (let i = 0; i < VIDEO_HISTORY_LIMIT + 5; i++) {
             state = pushVideoHistoryEntry(state, { ...base, headline: `Edit ${i}` });
         }
-        expect(state.stack).toHaveLength(VIDEO_HISTORY_LIMIT);
+        expect(state.entries).toHaveLength(VIDEO_HISTORY_LIMIT);
         expect(state.index).toBe(VIDEO_HISTORY_LIMIT - 1);
+    });
+
+    it("labels edits clearly and selectively reverts one individual edit without undoing later work", () => {
+        const d0 = createDefaultVideoDraft();
+        const d1 = { ...d0, headline: "Breaking update" };
+        const d2 = {
+            ...d1,
+            keyframes: [{ id: "kf-1", time: 5, zoom: 130, posX: 60, easing: "snap" as const }],
+        };
+        const d3 = { ...d2, outroDuration: 8 };
+        const d4 = {
+            ...d3,
+            scenes: d3.scenes.map((s, i) => (i === 0 ? { ...s, duration: 6 } : s)),
+        };
+        const d5 = {
+            ...d4,
+            aspectRatio: "4:5" as const,
+            defaultFramingByRatio: {
+                ...d4.defaultFramingByRatio,
+                "4:5": { zoom: 40, posX: 55, posY: 80 },
+            },
+            scenes: d4.scenes.map((s, i) => (i === 0 ? { ...s, title: "Edited Hook Title" } : s)),
+        };
+        const d6 = {
+            ...d5,
+            defaultFramingByRatio: {
+                ...d5.defaultFramingByRatio,
+                "9:16": { zoom: 125, posX: 45, posY: 100 },
+            },
+        };
+
+        expect(describeVideoDraftDiff(d0, d1)).toBe("Headline edited");
+        expect(describeVideoDraftDiff(d1, d2)).toBe("Keyframe added @ 00:05.0");
+        expect(describeVideoDraftDiff(d2, d3)).toBe("Outro duration → 8s");
+        expect(describeVideoDraftDiff(d3, d4)).toBe("01. HOOK duration → 6s");
+        expect(describeVideoDraftDiff(d4, d5)).toBe("Aspect ratio → 4:5");
+
+        // Revert ONLY the keyframe addition (d1 -> d2) against latest d6: later edits must survive!
+        const withoutKf1 = revertSingleHistoryEdit(d6, d1, d2);
+        expect(withoutKf1.keyframes).toEqual([]);
+        expect(withoutKf1.headline).toBe("Breaking update");
+        expect(withoutKf1.outroDuration).toBe(8);
+        expect(withoutKf1.scenes[0]?.duration).toBe(6);
+
+        // Revert ONLY Hook duration (d3 -> d4): Hook title edited in d5 stays intact!
+        const restoredDurOnly = revertSingleHistoryEdit(d6, d3, d4);
+        expect(restoredDurOnly.scenes[0]?.duration).toBe(d3.scenes[0]?.duration);
+        expect(restoredDurOnly.scenes[0]?.title).toBe("Edited Hook Title");
+
+        // Revert ONLY 4:5 framing change (d4 -> d5 defaultFraming): 9:16 edit from d6 survives!
+        const reverted45 = revertSingleHistoryEdit(d6, { ...d4 }, { ...d4, defaultFramingByRatio: d5.defaultFramingByRatio });
+        expect(reverted45.defaultFramingByRatio?.["4:5"]).toEqual(d4.defaultFramingByRatio?.["4:5"]);
+        expect(reverted45.defaultFramingByRatio?.["9:16"]).toEqual({ zoom: 125, posX: 45, posY: 100 });
     });
 });

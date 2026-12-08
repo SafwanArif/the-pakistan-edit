@@ -1,0 +1,331 @@
+import {
+    ensureSortedKeyframes,
+    formatTimecode,
+    getSceneRoleLabel,
+    type SubtitleSegment,
+    type TimelineScene,
+    type VideoAspectRatio,
+    type VideoDraft,
+    type VideoKeyframe,
+} from "@/types/news";
+import { generateShortId } from "@/utils/idUtils";
+import { toPersistableDraft } from "./videoIngestHelpers";
+
+export const VIDEO_HISTORY_LIMIT = 20;
+
+export interface VideoHistoryEntry {
+    id: string;
+    label: string;
+    timestamp: number;
+    snapshot: VideoDraft;
+}
+
+export interface VideoHistoryState {
+    entries: VideoHistoryEntry[];
+    index: number;
+}
+
+const jsonEq = (a: unknown, b: unknown): boolean => {
+    if (a === b) return true;
+    if (a === undefined || b === undefined) return false;
+    return JSON.stringify(a) === JSON.stringify(b);
+};
+
+/** Strips bulky transient index arrays before recording a Video undo/redo snapshot. */
+export const toVideoHistorySnapshot = (draft: VideoDraft): VideoDraft => toPersistableDraft(draft);
+
+/** Creates a fresh single-entry Video history stack anchored at `"Session start"`. */
+export const createInitialVideoHistory = (draft: VideoDraft, timestamp = Date.now()): VideoHistoryState => ({
+    entries: [{
+        id: "hist-0",
+        label: "Session start",
+        timestamp,
+        snapshot: toVideoHistorySnapshot(draft),
+    }],
+    index: 0,
+});
+
+const describeSceneChange = (prevScenes: TimelineScene[], nextScenes: TimelineScene[]): string | null => {
+    const prevById = new Map(prevScenes.map((s) => [s.id, s]));
+    const nextById = new Map(nextScenes.map((s) => [s.id, s]));
+
+    for (let i = 0; i < nextScenes.length; i++) {
+        const ns = nextScenes[i]!;
+        if (!prevById.has(ns.id)) return `Added ${getSceneRoleLabel(nextScenes, i)}`;
+    }
+    for (let i = 0; i < prevScenes.length; i++) {
+        const ps = prevScenes[i]!;
+        if (!nextById.has(ps.id)) return `Deleted ${getSceneRoleLabel(prevScenes, i)}`;
+    }
+    for (let i = 0; i < nextScenes.length; i++) {
+        const ns = nextScenes[i]!;
+        const ps = prevById.get(ns.id);
+        if (!ps || jsonEq(ps, ns)) continue;
+        const role = getSceneRoleLabel(nextScenes, i);
+        if (ps.duration !== ns.duration) return `${role} duration → ${ns.duration}s`;
+        if (ps.clipStartOffset !== ns.clipStartOffset) {
+            return ns.clipStartOffset !== undefined ? `${role} in-point → ${formatTimecode(ns.clipStartOffset)}` : `${role} in-point reset`;
+        }
+        if (Boolean(ps.muteAudio) !== Boolean(ns.muteAudio)) return `${role} audio ${ns.muteAudio ? "muted" : "unmuted"}`;
+        if (ps.mediaUrl !== ns.mediaUrl) return ns.mediaUrl ? `${role} B-roll attached` : `${role} reverted to master`;
+        if (ps.mediaType !== ns.mediaType) return `${role} mode → ${(ns.mediaType || "video").toUpperCase()}`;
+        if (Boolean(ps.fadeIn) !== Boolean(ns.fadeIn) || Boolean(ps.fadeOut) !== Boolean(ns.fadeOut)
+            || ps.fadeInPreset !== ns.fadeInPreset || ps.fadeOutPreset !== ns.fadeOutPreset) {
+            return `${role} fade updated`;
+        }
+        if (ps.shareHookText !== ns.shareHookText) return ns.shareHookText === false ? "Un-anchored Re-Hook" : "Anchored Re-Hook";
+        if (ps.showSubtitles !== ns.showSubtitles) return `${role} captions ${ns.showSubtitles === false ? "OFF" : "ON"}`;
+        if (ps.title !== ns.title) return `${role} headline edited`;
+        if (ps.subtitle !== ns.subtitle) return `${role} subtitle edited`;
+        return `${role} updated`;
+    }
+    return null;
+};
+
+const describeKeyframeChange = (prevKfs: readonly VideoKeyframe[], nextKfs: readonly VideoKeyframe[]): string | null => {
+    if (prevKfs.length > 0 && nextKfs.length === 0) return "Cleared all keyframes";
+    const prevById = new Map(prevKfs.map((k) => [k.id, k]));
+    const nextById = new Map(nextKfs.map((k) => [k.id, k]));
+
+    for (const nk of nextKfs) {
+        if (!prevById.has(nk.id)) return `Keyframe added @ ${formatTimecode(nk.time)}`;
+    }
+    for (const pk of prevKfs) {
+        if (!nextById.has(pk.id)) return `Keyframe removed @ ${formatTimecode(pk.time)}`;
+    }
+    for (const nk of nextKfs) {
+        const pk = prevById.get(nk.id);
+        if (!pk || jsonEq(pk, nk)) continue;
+        if (pk.easing !== nk.easing) return `Keyframe → ${nk.easing === "snap" ? "SNAP" : "GLIDE"}`;
+        if (pk.time !== nk.time || pk.pre?.time !== nk.pre?.time) return `Keyframe moved @ ${formatTimecode(nk.time)}`;
+        return `Keyframe framing @ ${formatTimecode(nk.time)}`;
+    }
+    return null;
+};
+
+const describeSubtitleChange = (prevSubs: readonly SubtitleSegment[], nextSubs: readonly SubtitleSegment[]): string => {
+    if (prevSubs.length === 0 && nextSubs.length > 0) return "Subtitles generated";
+    if (prevSubs.length > 0 && nextSubs.length === 0) return "Subtitles cleared";
+    if (nextSubs.length > prevSubs.length) return "Subtitle line added";
+    if (nextSubs.length < prevSubs.length) return "Subtitle line removed";
+    return "Subtitle edited";
+};
+
+/** Derives a concise human-readable label for a single transition `prev → next` in Video history. */
+export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): string => {
+    if (prev.aspectRatio !== next.aspectRatio) return `Aspect ratio → ${next.aspectRatio}`;
+    if (!jsonEq(prev.keyframes ?? [], next.keyframes ?? [])) {
+        const kfMsg = describeKeyframeChange(prev.keyframes ?? [], next.keyframes ?? []);
+        if (kfMsg) return kfMsg;
+    }
+    if (!jsonEq(prev.scenes || [], next.scenes || [])) {
+        const sceneMsg = describeSceneChange(prev.scenes || [], next.scenes || []);
+        if (sceneMsg) return sceneMsg;
+    }
+    if (prev.headline !== next.headline) return "Headline edited";
+    if (prev.subtitle !== next.subtitle) return "Subtitle edited";
+    if (prev.category !== next.category) return "Category updated";
+    if (prev.creditName !== next.creditName || prev.creditPrefix !== next.creditPrefix) return "Footage credit updated";
+    if (prev.sourceName !== next.sourceName || prev.sourcePrefix !== next.sourcePrefix) return "Source updated";
+    if (prev.enableOutro !== next.enableOutro) return next.enableOutro ? "Outro enabled" : "Outro disabled";
+    if (prev.outroDuration !== next.outroDuration) return `Outro duration → ${next.outroDuration}s`;
+    if (prev.outroCta !== next.outroCta) return "Outro CTA edited";
+    if (prev.outroSheen !== next.outroSheen || prev.outroSheenDirection !== next.outroSheenDirection) return "Outro sheen updated";
+    if (!jsonEq(prev.subtitles ?? [], next.subtitles ?? [])) return describeSubtitleChange(prev.subtitles ?? [], next.subtitles ?? []);
+    if (prev.showSubtitles !== next.showSubtitles || prev.subtitlePosition !== next.subtitlePosition
+        || prev.subtitleFontSize !== next.subtitleFontSize || prev.subtitleFont !== next.subtitleFont
+        || prev.subtitleBackdrop !== next.subtitleBackdrop || prev.subtitleSpeakerColor !== next.subtitleSpeakerColor) {
+        return "Subtitle style updated";
+    }
+    if (!jsonEq(prev.defaultFramingByRatio, next.defaultFramingByRatio) || prev.zoom !== next.zoom || prev.posX !== next.posX || prev.posY !== next.posY) {
+        return "Default framing updated";
+    }
+    if (prev.headlinePreset !== next.headlinePreset || !jsonEq(prev.headingPresets, next.headingPresets)) return "Heading layout updated";
+    if (prev.enableAmbientBlur !== next.enableAmbientBlur) return `Ambient blur ${next.enableAmbientBlur === false ? "OFF" : "ON"}`;
+    if (Boolean(prev.isMuted) !== Boolean(next.isMuted)) return `Master audio ${next.isMuted ? "muted" : "unmuted"}`;
+    if (prev.volume !== next.volume) return `Volume → ${Math.round((next.volume ?? 1) * 100)}%`;
+    if (prev.normalizeAudio !== next.normalizeAudio) return `Broadcast LUFS ${next.normalizeAudio === false ? "OFF" : "ON"}`;
+    if (prev.enableMotion !== next.enableMotion || prev.enableLogo !== next.enableLogo
+        || prev.motionWordmark !== next.motionWordmark || prev.motionText !== next.motionText
+        || prev.showProgressBar !== next.showProgressBar || prev.progressBarAnchor !== next.progressBarAnchor
+        || !jsonEq(prev.starCues, next.starCues) || !jsonEq(prev.sheenCues, next.sheenCues)
+        || prev.sheenDirection !== next.sheenDirection || prev.starMorphDuration !== next.starMorphDuration
+        || prev.starHoldDuration !== next.starHoldDuration || prev.starScale !== next.starScale
+        || prev.starSpinMode !== next.starSpinMode || prev.starSequence !== next.starSequence
+        || prev.starHoldFeel !== next.starHoldFeel) {
+        return "Motion & branding updated";
+    }
+    return "Draft edited";
+};
+
+/** Appends a deduplicated labeled snapshot to bounded Video history (`max 20`), truncating any redo tail. */
+export const pushVideoHistoryEntry = (
+    prev: VideoHistoryState,
+    draft: VideoDraft,
+    options?: { label?: string; timestamp?: number }
+): VideoHistoryState => {
+    const snap = toVideoHistorySnapshot(draft);
+    const base = prev.entries.slice(0, prev.index + 1);
+    const head = base[base.length - 1];
+    if (head && (head.snapshot === snap || JSON.stringify(head.snapshot) === JSON.stringify(snap))) return prev;
+    const label = options?.label ?? (head ? describeVideoDraftDiff(head.snapshot, snap) : "Draft edited");
+    const entry: VideoHistoryEntry = {
+        id: generateShortId(),
+        label,
+        timestamp: options?.timestamp ?? Date.now(),
+        snapshot: snap,
+    };
+    const entries = [...base, entry].slice(-VIDEO_HISTORY_LIMIT);
+    return { entries, index: entries.length - 1 };
+};
+
+const RATIOS: readonly VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
+const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
+    "category", "headline", "subtitle", "sourceName", "sourcePrefix", "creditName", "creditPrefix",
+    "aspectRatio", "headlinePreset", "zoom", "posX", "posY", "volume", "isMuted", "normalizeAudio",
+    "enableOutro", "outroDuration", "outroCta", "outroSheen", "outroSheenDirection",
+    "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleSpeakerColor",
+    "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
+    "starCues", "sheenCues", "sheenDirection", "starMorphDuration", "starHoldDuration", "starScale",
+    "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur",
+];
+const SCENE_KEYS: readonly (keyof TimelineScene)[] = [
+    "title", "subtitle", "duration", "mediaType", "mediaUrl", "mediaName",
+    "sourceName", "creditName", "clipStartOffset", "fadeOut", "fadeOutPreset",
+    "fadeIn", "fadeInPreset", "showSubtitles", "shareHookText", "muteAudio",
+];
+
+const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[], nextScenes: TimelineScene[]): TimelineScene[] => {
+    const prevById = new Map(prevScenes.map((s, idx) => [s.id, { scene: s, idx }]));
+    const nextById = new Map(nextScenes.map((s) => [s.id, s]));
+    const addedIds = new Set(nextScenes.filter((s) => !prevById.has(s.id)).map((s) => s.id));
+    const removed = prevScenes.filter((s) => !nextById.has(s.id));
+
+    let out: TimelineScene[] = curScenes.filter((s) => !addedIds.has(s.id));
+    if (out.length === 0) out = curScenes.slice(0, 1);
+
+    for (const ps of removed) {
+        if (!out.some((s) => s.id === ps.id)) {
+            const origIdx = prevById.get(ps.id)?.idx ?? out.length;
+            out.splice(Math.min(origIdx, out.length), 0, ps);
+        }
+    }
+
+    return out.map((cs) => {
+        const pEntry = prevById.get(cs.id);
+        const ns = nextById.get(cs.id);
+        if (!pEntry || !ns || jsonEq(pEntry.scene, ns)) return cs;
+        const patched: TimelineScene = { ...cs };
+        for (const key of SCENE_KEYS) {
+            if (!jsonEq(pEntry.scene[key], ns[key])) {
+                if (pEntry.scene[key] === undefined) delete patched[key];
+                else (patched as unknown as Record<string, unknown>)[key] = pEntry.scene[key];
+            }
+        }
+        return patched;
+    });
+};
+
+const revertKeyframeList = (
+    curKfs: readonly VideoKeyframe[] | undefined,
+    prevKfs: readonly VideoKeyframe[] | undefined,
+    nextKfs: readonly VideoKeyframe[] | undefined
+): VideoKeyframe[] | undefined => {
+    const pList = prevKfs ?? [];
+    const nList = nextKfs ?? [];
+    if (jsonEq(pList, nList)) return curKfs ? [...curKfs] : undefined;
+
+    const prevById = new Map(pList.map((k) => [k.id, k]));
+    const nextById = new Map(nList.map((k) => [k.id, k]));
+    const addedIds = new Set(nList.filter((k) => !prevById.has(k.id)).map((k) => k.id));
+
+    const out: VideoKeyframe[] = (curKfs ?? [])
+        .filter((k) => !addedIds.has(k.id))
+        .map((ck) => {
+            const pk = prevById.get(ck.id);
+            const nk = nextById.get(ck.id);
+            return pk && nk && !jsonEq(pk, nk) ? pk : ck;
+        });
+
+    for (const pk of pList) {
+        if (!nextById.has(pk.id) && !out.some((k) => k.id === pk.id)) out.push(pk);
+    }
+    return [...ensureSortedKeyframes(out)];
+};
+
+const revertSubtitleList = (
+    curSubs: readonly SubtitleSegment[] | undefined,
+    prevSubs: readonly SubtitleSegment[] | undefined,
+    nextSubs: readonly SubtitleSegment[] | undefined
+): SubtitleSegment[] | undefined => {
+    const pList = prevSubs ?? [];
+    const nList = nextSubs ?? [];
+    if (jsonEq(pList, nList)) return curSubs ? [...curSubs] : undefined;
+    if (pList.length === 0 || nList.length === 0) return prevSubs ? [...prevSubs] : undefined;
+
+    const prevById = new Map(pList.map((s) => [s.id, s]));
+    const nextById = new Map(nList.map((s) => [s.id, s]));
+    const addedIds = new Set(nList.filter((s) => !prevById.has(s.id)).map((s) => s.id));
+
+    const out: SubtitleSegment[] = (curSubs ?? [])
+        .filter((s) => !addedIds.has(s.id))
+        .map((cs) => {
+            const ps = prevById.get(cs.id);
+            const ns = nextById.get(cs.id);
+            return ps && ns && !jsonEq(ps, ns) ? ps : cs;
+        });
+
+    for (const ps of pList) {
+        if (!nextById.has(ps.id) && !out.some((s) => s.id === ps.id)) out.push(ps);
+    }
+    return out.toSorted((a, b) => a.start - b.start);
+};
+
+/** Selectively undoes ONLY the delta introduced between `prevSnap → nextSnap` onto `current`, preserving later unrelated edits. */
+export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraft, nextSnap: VideoDraft): VideoDraft => {
+    const next: VideoDraft = { ...current };
+    const nextRec = next as unknown as Record<string, unknown>;
+
+    for (const key of REVERTABLE_SCALAR_KEYS) {
+        if (!jsonEq(prevSnap[key], nextSnap[key])) {
+            if (prevSnap[key] === undefined) delete nextRec[key];
+            else nextRec[key] = prevSnap[key];
+        }
+    }
+
+    if (!jsonEq(prevSnap.defaultFramingByRatio, nextSnap.defaultFramingByRatio)) {
+        const merged = { ...current.defaultFramingByRatio };
+        for (const r of RATIOS) {
+            if (!jsonEq(prevSnap.defaultFramingByRatio?.[r], nextSnap.defaultFramingByRatio?.[r])) {
+                const prevVal = prevSnap.defaultFramingByRatio?.[r];
+                if (prevVal === undefined) delete merged[r];
+                else merged[r] = prevVal;
+            }
+        }
+        next.defaultFramingByRatio = merged;
+    }
+
+    if (!jsonEq(prevSnap.headingPresets, nextSnap.headingPresets)) {
+        const merged = { ...current.headingPresets };
+        for (const r of RATIOS) {
+            if (!jsonEq(prevSnap.headingPresets?.[r], nextSnap.headingPresets?.[r])) {
+                const prevVal = prevSnap.headingPresets?.[r];
+                if (prevVal === undefined) delete merged[r];
+                else merged[r] = prevVal;
+            }
+        }
+        next.headingPresets = merged;
+    }
+
+    if (!jsonEq(prevSnap.scenes || [], nextSnap.scenes || [])) {
+        next.scenes = revertSceneList(current.scenes || [], prevSnap.scenes || [], nextSnap.scenes || []);
+    }
+    if (!jsonEq(prevSnap.keyframes, nextSnap.keyframes)) {
+        next.keyframes = revertKeyframeList(current.keyframes, prevSnap.keyframes, nextSnap.keyframes);
+    }
+    if (!jsonEq(prevSnap.subtitles, nextSnap.subtitles)) {
+        next.subtitles = revertSubtitleList(current.subtitles, prevSnap.subtitles, nextSnap.subtitles);
+    }
+
+    return next;
+};

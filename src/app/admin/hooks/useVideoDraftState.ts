@@ -27,29 +27,32 @@ import {
     uploadWithTelemetry,
 } from "../utils/videoIngestHelpers";
 
+import {
+    VIDEO_HISTORY_LIMIT,
+    createInitialVideoHistory,
+    describeVideoDraftDiff,
+    pushVideoHistoryEntry,
+    revertSingleHistoryEdit,
+    toVideoHistorySnapshot,
+    type VideoHistoryEntry,
+    type VideoHistoryState,
+} from "../utils/videoHistory";
+
+export {
+    VIDEO_HISTORY_LIMIT,
+    createInitialVideoHistory,
+    describeVideoDraftDiff,
+    pushVideoHistoryEntry,
+    revertSingleHistoryEdit,
+    toVideoHistorySnapshot,
+    type VideoHistoryEntry,
+    type VideoHistoryState,
+};
+
 const validDuration = (d?: number | null): number | undefined =>
     typeof d === "number" && Number.isFinite(d) && d > 0 ? d : undefined;
 
-export const VIDEO_HISTORY_LIMIT = 20;
 const VIDEO_HISTORY_DEBOUNCE_MS = 600;
-
-export interface VideoHistoryState {
-    stack: VideoDraft[];
-    index: number;
-}
-
-/** Strips bulky transient index arrays before recording a Video undo/redo snapshot. */
-export const toVideoHistorySnapshot = (draft: VideoDraft): VideoDraft => toPersistableDraft(draft);
-
-/** Appends a deduplicated snapshot to bounded Video history (`max 20`), truncating any redo tail. */
-export const pushVideoHistoryEntry = (prev: VideoHistoryState, draft: VideoDraft): VideoHistoryState => {
-    const snap = toVideoHistorySnapshot(draft);
-    const base = prev.stack.slice(0, prev.index + 1);
-    const head = base[base.length - 1];
-    if (head && (head === snap || JSON.stringify(head) === JSON.stringify(snap))) return prev;
-    const stack = [...base, snap].slice(-VIDEO_HISTORY_LIMIT);
-    return { stack, index: stack.length - 1 };
-};
 
 const mergeTransientClipData = (restored: VideoDraft, current: VideoDraft): VideoDraft => {
     if (!restored.videoUrl || restored.videoUrl !== current.videoUrl) return restored;
@@ -87,10 +90,7 @@ export const useVideoDraftState = () => {
     const [isOptimisingVideo, setIsOptimisingVideo] = useState(false);
     const [ingestStatus, setIngestStatus] = useState<string | null>(null);
     const [companionAudioUrl, setCompanionAudioUrl] = useState<string | undefined>(undefined);
-    const [historyState, setHistoryState] = useState<VideoHistoryState>(() => ({
-        stack: [toVideoHistorySnapshot(createDefaultVideoDraft())],
-        index: 0,
-    }));
+    const [historyState, setHistoryState] = useState<VideoHistoryState>(() => createInitialVideoHistory(createDefaultVideoDraft(), 0));
     const [hasPendingHistoryEdit, setHasPendingHistoryEdit] = useState(false);
 
     const companionAudioUrlRef = useRef<string | undefined>(undefined);
@@ -122,20 +122,31 @@ export const useVideoDraftState = () => {
 
     const resetHistory = (draft: VideoDraft) => {
         clearHistoryTimer();
-        const next: VideoHistoryState = { stack: [toVideoHistorySnapshot(draft)], index: 0 };
+        const next = createInitialVideoHistory(draft, 0);
         hasPendingHistoryRef.current = false;
         historyRef.current = next;
         setHasPendingHistoryEdit(false);
         setHistoryState(next);
     };
 
-    const flushHistorySnapshot = (draft: VideoDraft) => {
+    const flushHistorySnapshot = (draft: VideoDraft, label?: string) => {
         clearHistoryTimer();
-        const next = pushVideoHistoryEntry(historyRef.current, draft);
+        const next = pushVideoHistoryEntry(historyRef.current, draft, { label });
         hasPendingHistoryRef.current = false;
         historyRef.current = next;
         setHasPendingHistoryEdit(false);
         setHistoryState(next);
+    };
+
+    const flushPendingHistory = (): VideoHistoryState => {
+        clearHistoryTimer();
+        if (!hasPendingHistoryRef.current) return historyRef.current;
+        const next = pushVideoHistoryEntry(historyRef.current, videoDraftRef.current);
+        hasPendingHistoryRef.current = false;
+        historyRef.current = next;
+        setHasPendingHistoryEdit(false);
+        setHistoryState(next);
+        return next;
     };
 
     const scheduleHistorySnapshot = () => {
@@ -210,39 +221,55 @@ export const useVideoDraftState = () => {
     };
 
     const undo = () => {
-        clearHistoryTimer();
-        const base = hasPendingHistoryRef.current
-            ? pushVideoHistoryEntry(historyRef.current, videoDraftRef.current)
-            : historyRef.current;
-        if (base.index <= 0) {
-            if (hasPendingHistoryRef.current) {
-                hasPendingHistoryRef.current = false;
-                historyRef.current = base;
-                setHasPendingHistoryEdit(false);
-                setHistoryState(base);
-            }
-            return;
-        }
+        const base = flushPendingHistory();
+        if (base.index <= 0) return;
         const nextIdx = base.index - 1;
-        const nextHistory: VideoHistoryState = { stack: base.stack, index: nextIdx };
+        const nextHistory: VideoHistoryState = { entries: base.entries, index: nextIdx };
         hasPendingHistoryRef.current = false;
         historyRef.current = nextHistory;
         setHasPendingHistoryEdit(false);
         setHistoryState(nextHistory);
-        void commitDraft(mergeTransientClipData(base.stack[nextIdx]!, videoDraftRef.current));
+        void commitDraft(mergeTransientClipData(base.entries[nextIdx]!.snapshot, videoDraftRef.current));
     };
 
     const redo = () => {
         clearHistoryTimer();
         const base = historyRef.current;
-        if (base.index >= base.stack.length - 1) return;
+        if (base.index >= base.entries.length - 1) return;
         const nextIdx = base.index + 1;
-        const nextHistory: VideoHistoryState = { stack: base.stack, index: nextIdx };
+        const nextHistory: VideoHistoryState = { entries: base.entries, index: nextIdx };
         hasPendingHistoryRef.current = false;
         historyRef.current = nextHistory;
         setHasPendingHistoryEdit(false);
         setHistoryState(nextHistory);
-        void commitDraft(mergeTransientClipData(base.stack[nextIdx]!, videoDraftRef.current));
+        void commitDraft(mergeTransientClipData(base.entries[nextIdx]!.snapshot, videoDraftRef.current));
+    };
+
+    const jumpToHistoryIndex = (targetIndex: number) => {
+        const base = flushPendingHistory();
+        const nextIdx = Math.max(0, Math.min(base.entries.length - 1, Math.trunc(targetIndex)));
+        const entry = base.entries[nextIdx];
+        if (!entry || nextIdx === base.index) return;
+        const nextHistory: VideoHistoryState = { entries: base.entries, index: nextIdx };
+        hasPendingHistoryRef.current = false;
+        historyRef.current = nextHistory;
+        setHasPendingHistoryEdit(false);
+        setHistoryState(nextHistory);
+        void commitDraft(mergeTransientClipData(entry.snapshot, videoDraftRef.current));
+    };
+
+    const revertHistoryItem = (targetIndex: number) => {
+        const base = flushPendingHistory();
+        if (targetIndex <= 0 || targetIndex > base.index) return;
+        const prevEntry = base.entries[targetIndex - 1];
+        const targetEntry = base.entries[targetIndex];
+        if (!prevEntry || !targetEntry) return;
+        const reverted = mergeTransientClipData(
+            revertSingleHistoryEdit(videoDraftRef.current, prevEntry.snapshot, targetEntry.snapshot),
+            videoDraftRef.current
+        );
+        void commitDraft(reverted);
+        flushHistorySnapshot(reverted, `Reverted: ${targetEntry.label}`);
     };
 
     /** Uploads a video blob to `/api/video/ingest` for HTTP 206 byte-range streaming (or loads directly as `blob:` on serverless). */
@@ -568,7 +595,12 @@ export const useVideoDraftState = () => {
         undo,
         redo,
         canUndo: historyState.index > 0 || (hasPendingHistoryEdit && historyState.index >= 0),
-        canRedo: historyState.index < historyState.stack.length - 1,
+        canRedo: historyState.index < historyState.entries.length - 1,
+        historyEntries: historyState.entries,
+        historyIndex: historyState.index,
+        flushPendingHistory,
+        jumpToHistoryIndex,
+        revertHistoryItem,
         clearVideo,
         resetVideoDraft,
         isOptimisingVideo,

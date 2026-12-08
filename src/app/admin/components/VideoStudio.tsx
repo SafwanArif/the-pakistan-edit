@@ -39,6 +39,11 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         redo,
         canUndo,
         canRedo,
+        historyEntries,
+        historyIndex,
+        flushPendingHistory,
+        jumpToHistoryIndex,
+        revertHistoryItem,
         clearVideo,
         resetVideoDraft,
         isOptimisingVideo,
@@ -141,6 +146,24 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const totalVideoDuration = getTotalVideoDuration(videoDraft);
     const activeCompanionAudioUrl = videoDraft.videoUrl?.startsWith("blob:") ? companionAudioUrl : undefined;
     const isOverlayOpen = Boolean(exportStatus);
+    const ribbonHistory = {
+        items: historyEntries.map((entry, idx) => ({
+            id: entry.id,
+            label: entry.label,
+            timestamp: entry.timestamp,
+            index: idx,
+            isCurrent: idx === historyIndex,
+            isFuture: idx > historyIndex,
+            canRevertIndividual: idx > 0 && idx <= historyIndex,
+        })),
+        canUndo,
+        canRedo,
+        onUndo: undo,
+        onRedo: redo,
+        onJumpTo: jumpToHistoryIndex,
+        onRevertItem: revertHistoryItem,
+        onOpenHistory: () => { void flushPendingHistory(); },
+    };
 
     if (!isMounted) return null;
 
@@ -161,6 +184,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         onModeChange={onModeChange}
                         activeSceneIndex={activeVideoScene.sceneIndex}
                         isOutro={activeVideoScene.isOutro}
+                        history={ribbonHistory}
                     />
                 </div>
             </header>

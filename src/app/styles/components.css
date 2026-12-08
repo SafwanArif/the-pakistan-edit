@@ -743,7 +743,19 @@
 /* Command Ribbon Menu & Glossary */
 .tpe-ribbon-menu { flex-shrink: 0; }
 .tpe-ribbon-trigger { anchor-name: --ribbon-menu-trigger; }
-.tpe-ribbon-menu-tray { min-inline-size: 160px; gap: 6px; position-anchor: --ribbon-menu-trigger; }
+.tpe-ribbon-menu-tray { min-inline-size: 180px; gap: 6px; position-anchor: --ribbon-menu-trigger; &[data-tab="history"] { min-inline-size: 280px; max-inline-size: min(340px, calc(100vw - 24px)); } }
+.tpe-ribbon-tabs { inline-size: 100%; display: grid; grid-template-columns: repeat(2, 1fr); padding: 2px; gap: 2px; }
+.tpe-ribbon-tab-btn { justify-content: center; padding: 4px 6px; font-size: 8.5px; white-space: nowrap; box-shadow: none; }
+.tpe-history-panel { gap: 6px; }
+.tpe-history-toolbar { align-items: center; gap: 8px; padding-inline: 2px; }
+.tpe-history-empty { padding: 8px 6px; text-align: center; }
+.tpe-history-list { gap: 4px; max-block-size: 260px; overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 2px; }
+.tpe-history-row { align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 6px; background: var(--ui-surface-subtle); border: 1px solid var(--ui-border); &[data-current="true"] { background: var(--ui-accent-subtle); border-color: var(--ui-accent-border); } &[data-future="true"] { opacity: 0.48; border-style: dashed; } }
+.tpe-history-jump { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: start; &:disabled { cursor: default; } }
+.tpe-history-label { font-size: 10px; font-weight: 700; color: var(--ui-text); inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpe-history-meta { font-size: 8.5px; font-family: monospace; color: var(--ui-text-dim); }
+.tpe-history-now { color: var(--ui-accent); font-weight: 900; letter-spacing: 0.06em; }
+.tpe-history-undo-btn { padding: 2px 6px; font-size: 8px; font-weight: 900; flex-shrink: 0; color: var(--ui-accent); &:hover { border-color: var(--ui-accent); background: var(--ui-accent-subtle); } }
 .tpe-ribbon-menu-option,
 .tpe-ribbon-menu-reset { inline-size: 100%; justify-content: flex-start; padding: 7px 10px; }
 .tpe-ribbon-menu-reset { color: var(--ui-text-dim); &[data-confirm="true"] { color: var(--ui-danger); border-color: var(--ui-danger); } }

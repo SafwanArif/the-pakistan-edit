@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
-import { type VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, findSceneSpanAtTime, type PlaybackSyncProfile } from "@/types/news";
+import { type DetectedCropRect, type VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, findSceneSpanAtTime, type PlaybackSyncProfile } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
 import { clampMediaTarget, getNextCutMediaTarget, isStandbyReadyAt, preParkStandbyDeck } from "./dualDeckHelpers";
@@ -35,6 +35,7 @@ interface UseVideoElementSyncOptions {
     useStandbyDeck?: boolean;
     effectiveMuted: boolean;
     ambientBlurActive?: boolean;
+    activeCrop?: DetectedCropRect;
     ambientCrop?: AmbientCropRect;
     ambientVisibility?: AmbientVisibilityState;
     onTimeUpdate?: (current: number, duration: number) => void;
@@ -66,6 +67,7 @@ export const useVideoElementSync = ({
     useStandbyDeck = false,
     effectiveMuted,
     ambientBlurActive = false,
+    activeCrop,
     ambientCrop = DEFAULT_AMBIENT_CROP,
     ambientVisibility = DEFAULT_AMBIENT_VISIBILITY,
     onTimeUpdate,
@@ -194,7 +196,7 @@ export const useVideoElementSync = ({
     });
 
     const { ambientCropRef, ambientVisibilityRef, ambientCanvases, paintAmbientCanvas } = useAmbientCanvasPainter({
-        videoSrc, ambientBlurActive, ambientCrop, ambientVisibility,
+        videoSrc, ambientBlurActive, activeCrop, ambientCrop, ambientVisibility,
         ctxRef, isCameraGlidingRef, isHeavyVideo: playbackProfile !== 'standard', getActiveVideo,
     });
 

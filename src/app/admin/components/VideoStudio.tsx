@@ -46,8 +46,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         revertHistoryItem,
         clearVideo,
         resetVideoDraft,
-        cropVideoBlackBars,
-        dismissDetectedCrop,
         isOptimisingVideo,
         ingestStatus,
         ingestVideoBlob,
@@ -246,8 +244,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         onToggleMobileScenes={handleToggleMobileScenes}
                         externalIsScrubbing={isCardScrubbing}
                         externalScrubTime={cardScrubTime}
-                        onCropBlackBars={cropVideoBlackBars}
-                        onDismissCrop={dismissDetectedCrop}
                     />
                 </div>
             </main>

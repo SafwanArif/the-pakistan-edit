@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Image from "next/image";
-import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
+import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
@@ -68,13 +68,11 @@ interface StudioVideoMonitorProps {
     externalIsScrubbing?: boolean;
     externalScrubTime?: number | null;
     onRegisterAudioUnlock?: (unlock: (() => void) | null) => void;
-    onCropBlackBars?: () => void;
-    onDismissCrop?: () => void;
 }
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
 export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
-    draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock, onCropBlackBars, onDismissCrop,
+    draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
     const effectiveIsScrubbing = isScrubbing || externalIsScrubbing;
@@ -138,7 +136,11 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const isTopBox45 = draft.aspectRatio === '4:5';
     const isLetterboxActive = is45LetterboxZoom(draft.aspectRatio, activeFraming.zoom);
-    const knownMediaAspect = liveMediaAspect ?? (draft.sourceMediaInfo && draft.sourceMediaInfo.width > 0 && draft.sourceMediaInfo.height > 0 ? getInitialMediaAspect(draft) : null);
+    const activeCrop = getActiveSourceCrop(draft);
+    const isCropBarsActive = Boolean(activeCrop);
+    const knownMediaAspect = activeCrop
+        ? activeCrop.width / activeCrop.height
+        : (liveMediaAspect ?? (draft.sourceMediaInfo && draft.sourceMediaInfo.width > 0 && draft.sourceMediaInfo.height > 0 ? getInitialMediaAspect(draft) : null));
     const canPanForZoom = (zoom: number) =>
         knownMediaAspect !== null ? hasHorizontalPanSlack(draft.aspectRatio, knownMediaAspect, zoom) : !(isTopBox45 && Math.round(zoom) <= 0);
     const canPanDefault = canPanForZoom(defaultFraming.zoom);
@@ -426,7 +428,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const telemetryColor = getKeyframeTelemetryTint(sortedKeyframes, activeDisplayTime, effectiveEditSide, isCutKeyframe, true);
     const detectedCrop = draft.sourceMediaInfo?.detectedCrop;
-    const canCropBars = Boolean(detectedCrop && !isLoadingStream && onCropBlackBars && draft.videoUrl.startsWith("/api/video/ingest"));
 
     return (
         <section aria-label="Video Monitor" aria-busy={Boolean(isLoadingStream)} className="tpe-flex-col tpe-monitor-shell">
@@ -462,20 +463,24 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         className="tpe-monitor-status-pill tpe-tabular-nums"
                         data-tone="diag"
                         title={draft.sourceMediaInfo
-                            ? `Tap for live A/V sync diag · Source: ${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} @ ${draft.sourceMediaInfo.exactFps}fps${draft.sourceMediaInfo.videoCodec ? ` · ${draft.sourceMediaInfo.videoCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.audioCodec ? `+${draft.sourceMediaInfo.audioCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.maxGopSec ? ` · ${draft.sourceMediaInfo.maxGopSec}s GOP` : ''}${draft.sourceMediaInfo.videoBitrate ? ` · ${(draft.sourceMediaInfo.videoBitrate / 1_000_000).toFixed(1)} Mbps` : ''}${draft.sourceMediaInfo.isHdr ? ' · HDR→BT.709' : ''}`
+                            ? `Tap for live A/V sync diag · Source: ${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} @ ${draft.sourceMediaInfo.exactFps}fps${activeCrop ? ` · Active: ${activeCrop.width}×${activeCrop.height}` : ''}${draft.sourceMediaInfo.videoCodec ? ` · ${draft.sourceMediaInfo.videoCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.audioCodec ? `+${draft.sourceMediaInfo.audioCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.maxGopSec ? ` · ${draft.sourceMediaInfo.maxGopSec}s GOP` : ''}${draft.sourceMediaInfo.videoBitrate ? ` · ${(draft.sourceMediaInfo.videoBitrate / 1_000_000).toFixed(1)} Mbps` : ''}${draft.sourceMediaInfo.isHdr ? ' · HDR→BT.709' : ''}`
                             : `Tap for live A/V sync diag · Export canvas: ${dimensions.width}×${dimensions.height}`}
                     >
                         {showAvDiag ? (avDiagText || "DIAG...") : `${dimensions.width}×${dimensions.height}`}
                     </button>
-                    {canCropBars && detectedCrop && (
+                    {detectedCrop && !isLoadingStream && (
                         <button
                             type="button"
-                            onClick={onCropBlackBars}
+                            aria-pressed={isCropBarsActive}
+                            onClick={() => updateDraft({ ...draft, cropBlackBars: !isCropBarsActive })}
                             className="tpe-monitor-status-pill tpe-tabular-nums"
                             data-tone="crop"
-                            title={`Crop baked-in black bars (${draft.sourceMediaInfo?.width}×${draft.sourceMediaInfo?.height} → ${detectedCrop.width}×${detectedCrop.height}) for pixel-exact Fill & 4:5 Ambient Blur`}
+                            data-active={isCropBarsActive}
+                            title={isCropBarsActive
+                                ? `Active ${detectedCrop.width}×${detectedCrop.height} framing ON (click to restore full ${draft.sourceMediaInfo?.width}×${draft.sourceMediaInfo?.height})`
+                                : `Ignore baked-in black bars and frame to active ${detectedCrop.width}×${detectedCrop.height} picture (instant)`}
                         >
-                            ✂ CROP BARS
+                            ✂ {isCropBarsActive ? `${detectedCrop.width}×${detectedCrop.height}` : "CROP BARS"}
                         </button>
                     )}
                     <button
@@ -674,8 +679,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes}
                     onFramingSliderChange={handleFramingSliderChange} onDefaultFramingChange={handleDefaultFramingChange}
                     transcribe={transcribe}
-                    onCropBlackBars={canCropBars ? onCropBlackBars : undefined}
-                    onDismissCrop={onDismissCrop}
                 />
             </div>
         </section>

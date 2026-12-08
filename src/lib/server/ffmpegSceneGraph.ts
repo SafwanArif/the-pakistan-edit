@@ -1,4 +1,4 @@
-import { clamp, resolveAudioBoundaryModes, resolveSceneFade, type TimelineScene, type VideoDraft } from "@/types/news";
+import { clamp, resolveAudioBoundaryModes, resolveSceneFade, type DetectedCropRect, type TimelineScene, type VideoDraft } from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
 import { buildAudioFadeFilters, buildSceneFramingPlan, foldPiecewiseTimeExpr } from "./ffmpegFilters";
 import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
@@ -16,6 +16,7 @@ interface SceneFilterContext {
     isImage: boolean;
     srcWidth: number;
     srcHeight: number;
+    srcCrop?: DetectedCropRect;
     srcHasAudio: boolean;
     srcIsHdr?: boolean;
     mediaIdx: number;
@@ -270,8 +271,15 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
 
     const dur = Math.max(0.05, Number.isFinite(duration) ? duration : 0.05);
     const durStr = dur.toFixed(3);
-    const safeSrcW = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W;
-    const safeSrcH = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H;
+    const validCrop = !isImage && ctx.srcCrop
+        && Number.isFinite(ctx.srcCrop.width) && Number.isFinite(ctx.srcCrop.height)
+        && Number.isFinite(ctx.srcCrop.x) && Number.isFinite(ctx.srcCrop.y)
+        && ctx.srcCrop.width >= 64 && ctx.srcCrop.height >= 64
+        && ctx.srcCrop.x >= 0 && ctx.srcCrop.y >= 0
+        ? ctx.srcCrop
+        : undefined;
+    const safeSrcW = validCrop ? validCrop.width : (Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W);
+    const safeSrcH = validCrop ? validCrop.height : (Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H);
     const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p`;
 
     const filters: string[] = [];
@@ -285,9 +293,10 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const { posXExpr, zoomExpr, staticZoomFactor } = framingPlan;
     const vLabel = `v_base_${i}`;
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
+    const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}` : "";
     const mediaPrep = isImage
         ? `fps=${targetFps},setpts=PTS-STARTPTS`
-        : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${srcIsHdr ? HDR_TONEMAP : ""}`;
+        : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}`;
     const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {

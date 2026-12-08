@@ -3,7 +3,6 @@ import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, in
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
-    buildCropFfmpegArgs,
     buildIngestFfmpegArgs,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
@@ -412,36 +411,27 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         ], 1920, 1080)).toEqual({ x: 240, y: 0, width: 1440, height: 1080 });
     });
 
-    it("builds software libx264 crop FFmpeg args for SDR and conditional HDR Hable tonemap without hardware encoders", () => {
-        const sdrArgs = buildCropFfmpegArgs({
-            inputPath: "src.mp4",
-            outputPath: "out.mp4",
-            sidecarPath: "out.mp4.tpe-audio.m4a",
-            crop: { x: 0, y: 138, width: 1920, height: 804 },
-            isHdr: false,
-            hasAudio: true,
-            inlineAudioSidecar: true,
-        });
-        const sdrJoined = sdrArgs.join(" ");
-        expect(sdrJoined).toContain("crop=1920:804:0:138,format=yuv420p");
-        expect(sdrJoined).toContain("-c:v libx264 -crf 14 -preset fast -pix_fmt yuv420p");
-        expect(sdrJoined).toContain("-c:a copy");
-        expect(sdrJoined).toContain("out.mp4.tpe-audio.m4a");
-        expect(sdrJoined).not.toContain("tonemap=hable");
-        expect(sdrJoined).not.toContain("nvenc");
-        expect(sdrJoined).not.toContain("videotoolbox");
+    it("applies virtual srcCrop before HDR tonemap and 4:5 contain framing in buildSceneFilterStages while ignoring images", () => {
+        const draft = createDefaultVideoDraft();
+        draft.aspectRatio = "4:5";
+        draft.defaultFramingByRatio = { ...draft.defaultFramingByRatio, "4:5": { zoom: 0, posX: 50, posY: 100 } };
+        const ctx = makeSceneFilterCtx(draft);
+        ctx.width = 1080;
+        ctx.height = 1350;
+        ctx.is45 = true;
+        ctx.srcWidth = 1920;
+        ctx.srcHeight = 1080;
+        ctx.srcIsHdr = true;
+        ctx.srcCrop = { x: 0, y: 132, width: 1920, height: 816 };
 
-        const hdrArgs = buildCropFfmpegArgs({
-            inputPath: "hdr.mp4",
-            outputPath: "out.mp4",
-            crop: { x: 0, y: 138, width: 1920, height: 804 },
-            isHdr: true,
-            hasAudio: false,
-            inlineAudioSidecar: false,
-        });
-        const hdrJoined = hdrArgs.join(" ");
-        expect(hdrJoined).toContain("crop=1920:804:0:138,zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p");
-        expect(hdrJoined).toContain("-an");
-        expect(hdrJoined).not.toContain("nvenc");
+        const videoStage = buildSceneFilterStages(ctx);
+        const videoJoined = videoStage.filters.join("\n");
+        expect(videoJoined).toContain("crop=1920:816:0:132,zscale=t=linear");
+        // 4:5 Contain on 1920x816 resolves hContain = 459 -> snapped even boxH = 460 (not uncropped 16:9 608)
+        expect(videoJoined).toContain("scale=1080:460");
+
+        const imageCtx = { ...ctx, isImage: true, srcIsHdr: false };
+        const imageStage = buildSceneFilterStages(imageCtx);
+        expect(imageStage.filters.join("\n")).not.toContain("crop=1920:816:0:132");
     });
 });

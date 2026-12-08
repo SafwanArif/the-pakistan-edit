@@ -1,7 +1,8 @@
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { clamp, evaluateSceneTransition, getTopBoxOffsetY, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
+import { clamp, evaluateSceneTransition, getActiveSourceCrop, getTopBoxOffsetY, type DetectedCropRect, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
 
 export interface AmbientCropRect { xFrac: number; wFrac: number; yFrac: number; hFrac: number; }
+export interface ActiveCropMediaBox { left: number; top: number; width: number; height: number; originX: number; originY: number; }
 export interface AmbientVisibilityState { topVisible: boolean; botVisible: boolean; }
 export interface Frame45Layout { H_cont: number; effScale: number; containerH: number; panX: number; topY: number; mediaY: number; botInset: number; }
 export interface FullBleedLayout { coverW: number; coverH: number; finalScale: number; panX: number; }
@@ -27,10 +28,48 @@ export const computeProgressBarY = (
 
 export const sanitizeAspect = (aspect: number): number => (Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9);
 
-/** Resolves initial post-rotation aspect from `sourceMediaInfo` so export & preview share identical 4:5 scrims (`P208`). */
-export const getInitialMediaAspect = (draft: Pick<VideoDraft, 'sourceMediaInfo'>): number => {
+/** Resolves initial post-rotation aspect from active crop or `sourceMediaInfo` (`P208`). */
+export const getInitialMediaAspect = (draft: Pick<VideoDraft, 'sourceMediaInfo' | 'cropBlackBars'>): number => {
+    const activeCrop = getActiveSourceCrop(draft);
+    if (activeCrop) return sanitizeAspect(activeCrop.width / activeCrop.height);
     const info = draft.sourceMediaInfo;
     return info && info.width > 0 && info.height > 0 ? sanitizeAspect(info.width / info.height) : 16 / 9;
+};
+
+/** Computes un-scaled CSS box geometry & transformOrigin so `activeCrop` fills `[targetLeft, targetTop, targetWidth, targetHeight]` cleanly. */
+export const computeActiveCropMediaBox = (
+    targetLeft: number,
+    targetTop: number,
+    targetWidth: number,
+    targetHeight: number,
+    anchorCanvasX: number,
+    anchorCanvasY: number,
+    srcWidth: number,
+    srcHeight: number,
+    crop?: DetectedCropRect
+): ActiveCropMediaBox => {
+    if (!crop || srcWidth <= 0 || srcHeight <= 0 || crop.width <= 0 || crop.height <= 0) {
+        return {
+            left: targetLeft,
+            top: targetTop,
+            width: targetWidth,
+            height: targetHeight,
+            originX: anchorCanvasX - targetLeft,
+            originY: anchorCanvasY - targetTop,
+        };
+    }
+    const width = targetWidth * (srcWidth / crop.width);
+    const height = targetHeight * (srcHeight / crop.height);
+    const left = targetLeft - (crop.x / crop.width) * targetWidth;
+    const top = targetTop - (crop.y / crop.height) * targetHeight;
+    return {
+        left,
+        top,
+        width,
+        height,
+        originX: anchorCanvasX - left,
+        originY: anchorCanvasY - top,
+    };
 };
 
 /** Evaluates linear gain with transition breath-dip clamped to `[0, 1]`. */

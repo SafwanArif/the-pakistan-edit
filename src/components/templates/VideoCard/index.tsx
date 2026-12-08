@@ -7,6 +7,7 @@ import {
     SUBTITLE_FONT_OPTIONS,
     clamp,
     getActiveSceneAtTime,
+    getActiveSourceCrop,
     getSceneBoundaries,
     getTotalVideoDuration,
     getHookTransitionFade,
@@ -39,6 +40,7 @@ import { shouldUseStandbyDeck } from "./dualDeckHelpers";
 import {
     PROGRESS_BAR_HEIGHT_PX,
     compute45FrameLayout,
+    computeActiveCropMediaBox,
     computeAmbientCropInto,
     computeFullBleedLayout,
     computeKenBurnsMul,
@@ -280,7 +282,8 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
     const { scene: activeScene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, currentTime);
     const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
     const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, currentTime, defaultFraming) : defaultFraming);
-    const topOffsetY = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(draft), cardFraming).topY : 0;
+    const useMasterCrop = !activeScene?.mediaUrl || activeScene.mediaUrl === draft.videoUrl;
+    const topOffsetY = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(useMasterCrop ? draft : { sourceMediaInfo: draft.sourceMediaInfo, cropBlackBars: false }), cardFraming).topY : 0;
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
 
@@ -333,12 +336,15 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     const isImage = activeScene?.mediaType === 'image' || (Boolean(videoSrc) && (videoSrc.startsWith('data:image') || IMAGE_URL_RE.test(videoSrc)));
     const hasVideoElement = !isImage && hasMedia;
+    const isMasterMedia = !activeScene?.mediaUrl || activeScene.mediaUrl === draft.videoUrl;
+    const activeCrop = isMasterMedia && !isImage ? getActiveSourceCrop(draft) : undefined;
+    const effectiveAspect = activeCrop ? sanitizeAspect(activeCrop.width / activeCrop.height) : safeAspect;
     const kenBurnsMul = computeKenBurnsMul(isImage, staticFramingTime, sceneStart, sceneDuration);
 
     const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
     const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, staticFramingTime, defaultFraming) : defaultFraming);
-    const layout45 = is45 ? compute45FrameLayout(dimensions, safeAspect, cardFraming, kenBurnsMul) : null;
-    const layoutFull = is45 ? null : computeFullBleedLayout(dimensions, safeAspect, cardFraming, kenBurnsMul);
+    const layout45 = is45 ? compute45FrameLayout(dimensions, effectiveAspect, cardFraming, kenBurnsMul) : null;
+    const layoutFull = is45 ? null : computeFullBleedLayout(dimensions, effectiveAspect, cardFraming, kenBurnsMul);
 
     const effectiveScale = layout45 ? layout45.effScale : (layoutFull?.finalScale ?? 1);
     const containerHeightPx = layout45 ? layout45.containerH : dimensions.height;
@@ -375,7 +381,6 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const logoWordmarkDriveRef = useRef<((elapsedSec: number) => void) | null>(null);
 
     const isCompactOrTouch = useMediaQuery("(max-width: 900px), (pointer: coarse)");
-    const isMasterMedia = !activeScene?.mediaUrl || activeScene.mediaUrl === draft.videoUrl;
     const activeMediaInfo = isMasterMedia ? draft.sourceMediaInfo : undefined;
     const playbackProfile = classifyPlaybackProfile(activeMediaInfo, isCompactOrTouch, videoSrc.startsWith('blob:'));
     const useDecoupledAudioLock = hasVideoElement && playbackProfile === 'decoupled-audio-lock';
@@ -396,7 +401,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     } = useVideoElementSync({
         draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, isOutro, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
-        ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
+        activeCrop, ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });
 
     useEffect(() => {
@@ -406,8 +411,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     }, [onRegisterAudioUnlock, unlockCompanionAudio]);
 
     useSmoothFramingLoop({
-        draft, is45, is916, isImage, isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
-        mediaNaturalAspect: safeAspect, dimensions, liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
+        draft, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
+        mediaNaturalAspect: effectiveAspect, dimensions, liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
         videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, logoWordmarkDriveRef, liveClock,
     });
 
@@ -421,9 +426,29 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     const coverW = layoutFull?.coverW ?? dimensions.width;
     const coverH = layoutFull?.coverH ?? dimensions.height;
-    const mediaBoxStyle: React.CSSProperties = is45
-        ? { position: 'absolute', top: 0, left: 0, width: `${dimensions.width}px`, height: `${H_contain}px`, objectFit: 'cover', objectPosition: 'center center', transformOrigin: 'top center', transition: 'none' }
-        : { position: 'absolute', left: `${(dimensions.width - coverW) / 2}px`, top: `${(dimensions.height - coverH) / 2}px`, width: `${coverW}px`, height: `${coverH}px`, objectFit: 'cover', objectPosition: 'center center', transformOrigin: 'center center', transition: 'none' };
+    const srcW = draft.sourceMediaInfo?.width ?? 0;
+    const srcH = draft.sourceMediaInfo?.height ?? 0;
+    const cropBox45 = is45
+        ? (() => {
+            const targetCoverH = activeCrop ? Math.max(H_contain, dimensions.width / effectiveAspect) : H_contain;
+            return computeActiveCropMediaBox(0, (H_contain - targetCoverH) / 2, dimensions.width, targetCoverH, dimensions.width / 2, 0, srcW, srcH, activeCrop);
+        })()
+        : null;
+    const cropBoxFull = is45
+        ? null
+        : computeActiveCropMediaBox((dimensions.width - coverW) / 2, (dimensions.height - coverH) / 2, coverW, coverH, dimensions.width / 2, dimensions.height / 2, srcW, srcH, activeCrop);
+    const activeBox = is45 ? cropBox45! : cropBoxFull!;
+    const mediaBoxStyle: React.CSSProperties = {
+        position: 'absolute',
+        left: `${activeBox.left}px`,
+        top: `${activeBox.top}px`,
+        width: `${activeBox.width}px`,
+        height: `${activeBox.height}px`,
+        objectFit: activeCrop ? 'fill' : 'cover',
+        objectPosition: 'center center',
+        transformOrigin: `${activeBox.originX}px ${activeBox.originY}px`,
+        transition: 'none',
+    };
     const isMotionActive = isPlaying || isScrubbing;
     const staticTransform = isLiveMediaLoop ? undefined : is45
         ? `translate3d(${panXShift}px, ${mediaOffsetY45}px, 0) scale(${effectiveScale})`
@@ -504,7 +529,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             ref={clipWrapperRef}
                             className="tpe-video-clip-wrap"
                             data-transparent={is45 || undefined}
-                            style={is45 && isImage ? {
+                            style={is45 && (isImage || Boolean(activeCrop)) ? {
                                 ...(isLiveMediaLoop ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
                                 ...(isMotionActive ? { willChange: 'clip-path' } : {}),
                             } : undefined}

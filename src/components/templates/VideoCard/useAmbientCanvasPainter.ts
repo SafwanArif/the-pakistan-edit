@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type RefObject } from "react";
-import { clamp } from "@/types/news";
+import { clamp, type DetectedCropRect } from "@/types/news";
 import type { AmbientCropRect, AmbientVisibilityState } from "./videoCardGeometry";
 import type { VideoSyncRuntimeCtx } from "./useCompanionAudioLock";
 
@@ -57,6 +57,7 @@ interface AmbientCanvasRefs {
 interface UseAmbientCanvasPainterOptions {
     videoSrc: string;
     ambientBlurActive: boolean;
+    activeCrop?: DetectedCropRect;
     ambientCrop: AmbientCropRect;
     ambientVisibility: AmbientVisibilityState;
     ctxRef: RefObject<VideoSyncRuntimeCtx>;
@@ -70,7 +71,7 @@ interface UseAmbientCanvasPainterOptions {
  * and Hierarchical Temporal Rate Shading (`1/1` near, `1/2` mid, `1/4` far) plus instant `0% Energy` bypass.
  */
 export const useAmbientCanvasPainter = ({
-    videoSrc, ambientBlurActive, ambientCrop, ambientVisibility,
+    videoSrc, ambientBlurActive, activeCrop, ambientCrop, ambientVisibility,
     ctxRef, isCameraGlidingRef, isHeavyVideo = false, getActiveVideo,
 }: UseAmbientCanvasPainterOptions) => {
     const far = useRef<HTMLCanvasElement>(null);
@@ -88,13 +89,18 @@ export const useAmbientCanvasPainter = ({
     const paintedTopRef = useRef(false);
     const paintedBotRef = useRef(false);
     const prevBlurActiveRef = useRef(ambientBlurActive);
-    const configRef = useRef({ ambientBlurActive, isHeavyVideo });
+    const configRef = useRef<{ ambientBlurActive: boolean; isHeavyVideo: boolean; activeCrop?: DetectedCropRect }>({
+        ambientBlurActive,
+        isHeavyVideo,
+        activeCrop,
+    });
     const ambientCropRef = useRef<AmbientCropRect>({ ...ambientCrop });
     const ambientVisibilityRef = useRef<AmbientVisibilityState>({ ...ambientVisibility });
 
     useLayoutEffect(() => {
         configRef.current.ambientBlurActive = ambientBlurActive;
         configRef.current.isHeavyVideo = isHeavyVideo;
+        configRef.current.activeCrop = activeCrop;
         const mounted = mountedCanvasesRef.current;
         for (const ref of Object.values(ambientCanvases)) {
             if (ref.current) mounted.add(ref.current);
@@ -159,11 +165,17 @@ export const useAmbientCanvasPainter = ({
         try {
             const vw = video.videoWidth;
             const vh = video.videoHeight;
+            const crop = configRef.current.activeCrop;
+            const hasCrop = Boolean(crop && crop.x + crop.width <= vw && crop.y + crop.height <= vh);
+            const baseX = hasCrop ? clamp(crop!.x, 0, Math.max(0, vw - 1)) : 0;
+            const baseY = hasCrop ? clamp(crop!.y, 0, Math.max(0, vh - 1)) : 0;
+            const baseW = hasCrop ? clamp(crop!.width, 1, Math.max(1, vw - baseX)) : vw;
+            const baseH = hasCrop ? clamp(crop!.height, 1, Math.max(1, vh - baseY)) : vh;
             const { xFrac, wFrac, yFrac, hFrac } = ambientCropRef.current;
-            const sx = clamp(vw * xFrac, 0, Math.max(0, vw - 1));
-            const sw = clamp(vw * wFrac, 1, Math.max(1, vw - sx));
-            const visY = Math.max(0, vh * yFrac);
-            const visH = clamp(vh * hFrac, 1, Math.max(1, vh - visY));
+            const sx = clamp(baseX + baseW * xFrac, baseX, Math.max(baseX, baseX + baseW - 1));
+            const sw = clamp(baseW * wFrac, 1, Math.max(1, baseX + baseW - sx));
+            const visY = clamp(baseY + baseH * yFrac, baseY, Math.max(baseY, baseY + baseH - 1));
+            const visH = clamp(baseH * hFrac, 1, Math.max(1, baseY + baseH - visY));
 
             if (botVisible) {
                 const botSrcY = visY + visH * 0.55;
@@ -196,9 +208,10 @@ export const useAmbientCanvasPainter = ({
         if (video) paintAmbientCanvas(video, true);
     });
 
+    const activeCropKey = activeCrop ? `${activeCrop.x}:${activeCrop.y}:${activeCrop.width}:${activeCrop.height}` : "";
     useEffect(() => {
         onPaintPausedAmbient();
-    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible]);
+    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible, activeCropKey]);
 
     return { ambientCropRef, ambientVisibilityRef, ambientCanvases, paintAmbientCanvas };
 };

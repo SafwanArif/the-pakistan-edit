@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, getSubtitleVerticalLayout } from "@/types/news";
+import { createDefaultVideoDraft, getActiveSourceCrop, getSubtitleVerticalLayout } from "@/types/news";
 import {
     PROGRESS_BAR_HEIGHT_PX,
     compute45FrameLayout,
+    computeActiveCropMediaBox,
     computeAmbientCropInto,
     computeEffectiveVolume,
     computeFullBleedLayout,
@@ -123,5 +124,39 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(computeProgressBarY(false, true, false, 1350, 742.5, 607.5)).toBe(1346);
         expect(computeProgressBarY(false, true, true, 1350, 0, 607.5)).toBe(1346);
         expect(computeProgressBarY(false, true, false, 1350, 0, 607.5, true)).toBe(1346);
+    });
+
+    it("resolves active black-bar crop aspects and un-scaled CSS crop boxes while preserving transform-origin invariants", () => {
+        const draft = createDefaultVideoDraft();
+        draft.sourceMediaInfo = {
+            width: 1920,
+            height: 1080,
+            exactFps: 23.976,
+            nominalFps: 24,
+            isHdr: false,
+            detectedCrop: { x: 0, y: 132, width: 1920, height: 816 },
+        };
+        expect(getActiveSourceCrop(draft)).toBeUndefined();
+        expect(getInitialMediaAspect(draft)).toBeCloseTo(16 / 9, 6);
+
+        draft.cropBlackBars = true;
+        expect(getActiveSourceCrop(draft)).toEqual({ x: 0, y: 132, width: 1920, height: 816 });
+        expect(getInitialMediaAspect(draft)).toBeCloseTo(1920 / 816, 6);
+
+        // 4:5 letterbox box: target 1080x459 anchored at canvas (540, 0)
+        const box45 = computeActiveCropMediaBox(0, 0, 1080, 459, 540, 0, 1920, 1080, draft.sourceMediaInfo.detectedCrop);
+        expect(box45.width).toBeCloseTo(1080, 4);
+        expect(box45.height).toBeCloseTo(607.5, 4);
+        expect(box45.top).toBeCloseTo(-74.25, 4);
+        expect(box45.left + box45.originX).toBeCloseTo(540, 4);
+        expect(box45.top + box45.originY).toBeCloseTo(0, 4);
+
+        // 9:16 Full Bleed box anchored at canvas (540, 960)
+        const fb = computeFullBleedLayout(dims916, 1920 / 816, { zoom: 100, posX: 50 });
+        const box916 = computeActiveCropMediaBox((1080 - fb.coverW) / 2, 0, fb.coverW, fb.coverH, 540, 960, 1920, 1080, draft.sourceMediaInfo.detectedCrop);
+        expect(box916.height).toBeCloseTo(1920 * (1080 / 816), 4);
+        expect(box916.top).toBeCloseTo(-(132 / 816) * 1920, 4);
+        expect(box916.left + box916.originX).toBeCloseTo(540, 4);
+        expect(box916.top + box916.originY).toBeCloseTo(960, 4);
     });
 });

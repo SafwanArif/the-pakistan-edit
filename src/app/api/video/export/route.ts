@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { VideoDraft } from "@/types/news";
-import { clamp, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, wrapMediaTime } from "@/types/news";
+import { clamp, getActiveSourceCrop, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, wrapMediaTime } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import {
     assertDiskHeadroom, CACHE_DIR, computeExportVbvCeiling, createFfmpegProgressListener, createFileWebStream,
@@ -200,6 +200,13 @@ export async function POST(request: Request) {
                 return pending;
             };
             const masterInfo = await getCachedProbe(masterPath);
+            const rawMasterCrop = getActiveSourceCrop({ ...draft, sourceMediaInfo: draft.sourceMediaInfo });
+            const validMasterCrop = rawMasterCrop
+                && rawMasterCrop.x + rawMasterCrop.width <= masterInfo.width
+                && rawMasterCrop.y + rawMasterCrop.height <= masterInfo.height
+                && (rawMasterCrop.width < masterInfo.width || rawMasterCrop.height < masterInfo.height)
+                ? rawMasterCrop
+                : undefined;
 
             const { width: W, height: H } = format;
             const is45 = draft.aspectRatio === "4:5";
@@ -293,7 +300,8 @@ export async function POST(request: Request) {
                 }
 
                 if (!isImage && srcInfo.hasAudio && exportAudioVol > 0) hasAnyRealAudio = true;
-                sceneGeoms.push({ start: b.start, dur, srcWidth: srcInfo.width, srcHeight: srcInfo.height });
+                const sceneCrop = !isImage && srcPath === masterPath ? validMasterCrop : undefined;
+                sceneGeoms.push({ start: b.start, dur, srcWidth: sceneCrop ? sceneCrop.width : srcInfo.width, srcHeight: sceneCrop ? sceneCrop.height : srcInfo.height });
 
                 const mediaIdx = inputIdx++;
                 let loopTrim = "";
@@ -358,7 +366,7 @@ export async function POST(request: Request) {
                 const stage = buildSceneFilterStages({
                     index: i, scenes: quantizedScenes, draft: exportDraft, start: b.start, duration: dur,
                     width: W, height: H, targetFps, is45, isImage,
-                    srcWidth: srcInfo.width, srcHeight: srcInfo.height, srcHasAudio: srcInfo.hasAudio, srcIsHdr: !isImage && srcInfo.isHdr,
+                    srcWidth: srcInfo.width, srcHeight: srcInfo.height, srcCrop: sceneCrop, srcHasAudio: srcInfo.hasAudio, srcIsHdr: !isImage && srcInfo.isHdr,
                     mediaIdx, overlayLabel: sceneOverlayLabels[i]!, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
                 });
                 filters.push(...stage.filters);

@@ -79,6 +79,20 @@ export interface SourceMediaInfo {
     cropDetectVersion?: number;
 }
 
+/** Returns validated active crop rect when virtual black-bar cropping is enabled and smaller than source dims. */
+export const getActiveSourceCrop = (
+    draft: Pick<VideoDraft, "cropBlackBars" | "sourceMediaInfo">
+): DetectedCropRect | undefined => {
+    if (!draft.cropBlackBars) return undefined;
+    const info = draft.sourceMediaInfo;
+    const crop = info?.detectedCrop;
+    if (!info || !crop || info.width <= 0 || info.height <= 0) return undefined;
+    if (crop.width < 64 || crop.height < 64 || crop.x < 0 || crop.y < 0) return undefined;
+    if (crop.x + crop.width > info.width || crop.y + crop.height > info.height) return undefined;
+    if (crop.width >= info.width && crop.height >= info.height) return undefined;
+    return crop;
+};
+
 export interface TimelineScene {
     id: string; title: string; subtitle?: string; duration: number;
     mediaType?: "video" | "image"; mediaUrl?: string; mediaName?: string;
@@ -92,6 +106,7 @@ export const DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTI
 export interface VideoDraft {
     videoUrl: string; videoName?: string; videoDuration?: number; sourceFps?: number;
     sourceFrameLogUrl?: string; sourceFrameIndex?: SourceFrameIndex; sourceKeyframeTimes?: number[]; sourceMediaInfo?: SourceMediaInfo;
+    cropBlackBars?: boolean;
     category: string; headline: string; subtitle?: string;
     sourceName?: string; sourcePrefix?: string; creditName?: string; creditPrefix?: string;
     aspectRatio: VideoAspectRatio; headlinePreset: VideoHeadlinePreset;

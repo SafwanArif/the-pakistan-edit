@@ -704,41 +704,6 @@ export const resolveDetectedLetterboxCrop = (
     return { x, y, width: w, height: h };
 };
 
-export interface CropFfmpegArgsOptions {
-    inputPath: string;
-    outputPath: string;
-    sidecarPath?: string;
-    crop: DetectedCropRect;
-    isHdr: boolean;
-    hasAudio: boolean;
-    inlineAudioSidecar: boolean;
-}
-
-/** Builds software BT.709 `libx264 -crf 14` crop arguments (never hardware encoders), copying audio bit-for-bit. */
-export const buildCropFfmpegArgs = (opts: CropFfmpegArgsOptions): string[] => {
-    const cropExpr = `crop=${opts.crop.width}:${opts.crop.height}:${opts.crop.x}:${opts.crop.y}`;
-    const vf = opts.isHdr
-        ? `${cropExpr},zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p`
-        : `${cropExpr},format=yuv420p`;
-
-    return [
-        "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-        "-i", opts.inputPath,
-        "-map", "0:V:0",
-        ...(opts.hasAudio ? ["-map", "0:a:0?"] : []),
-        "-sn", "-dn",
-        "-vf", vf,
-        "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p",
-        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-        ...(opts.hasAudio ? ["-c:a", "copy"] : ["-an"]),
-        "-movflags", "+faststart",
-        opts.outputPath,
-        ...(opts.hasAudio && opts.inlineAudioSidecar && opts.sidecarPath
-            ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", opts.sidecarPath]
-            : []),
-    ];
-};
-
 /** Enforces a hard streaming byte ceiling even when an upstream response omits Content-Length. */
 export const createByteLimitTransform = (maxBytes: number): TransformStream<Uint8Array, Uint8Array> => {
     let seen = 0;

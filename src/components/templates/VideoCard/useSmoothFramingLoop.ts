@@ -30,6 +30,7 @@ interface SmoothFramingLoopOptions {
     is45: boolean;
     is916: boolean;
     isImage: boolean;
+    hasActiveCrop?: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
     isOutro: boolean;
@@ -128,6 +129,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         let cachedTotalDur = 1;
         let cachedDefaultFraming = { zoom: 100, posX: 50, posY: 100 };
         let lastAspect = NaN;
+        let lastHasActiveCrop = Boolean(optsRef.current.hasActiveCrop);
         let staticFramingApplied = false;
         const transitionOut = { fade: 0, audioGain: 1 };
         const frameOut = { zoom: 100, posX: 50, posY: 100 };
@@ -320,13 +322,17 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             const mediaEl = o.isImage ? o.imageRef.current : video;
             if (!mediaEl) return;
 
-            if (o.is45 !== lastIs45 || o.mediaNaturalAspect !== lastAspect) {
+            if (o.is45 !== lastIs45 || o.mediaNaturalAspect !== lastAspect || Boolean(o.hasActiveCrop) !== lastHasActiveCrop) {
                 lastIs45 = o.is45;
                 lastAspect = o.mediaNaturalAspect;
+                lastHasActiveCrop = Boolean(o.hasActiveCrop);
                 lastMediaEl = null;
                 staticFramingApplied = false;
                 topWrapCache.el = null;
                 botWrapCache.el = null;
+                if (!o.isImage && !o.hasActiveCrop && o.clipWrapperRef.current) {
+                    o.clipWrapperRef.current.style.clipPath = "";
+                }
             }
 
             // Skip redundant 120Hz framing geometry math when static video framing is already applied to this element
@@ -350,13 +356,11 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 if (topVisible || botVisible) computeAmbientCropInto(o.dimensions, H_cont, containerH, effScale, panX, o.ambientCropRef.current);
 
                 const transformMoved = syncMediaTransform(mediaEl, panX, mediaY, effScale, o.isCameraGlidingRef);
-                if (o.isImage) {
-                    if (blurEnabled && o.bgBlurImgRef.current && (transformMoved || !o.bgBlurImgRef.current.style.transform)) {
-                        o.bgBlurImgRef.current.style.transform = `translate3d(${panX}px, 0, 0) scale(${effScale * 2.16})`;
-                    }
-                    if (o.clipWrapperRef.current && (transformMoved || !o.clipWrapperRef.current.style.clipPath)) {
-                        o.clipWrapperRef.current.style.clipPath = `inset(${topY}px 0 ${botInset}px 0)`;
-                    }
+                if (o.isImage && blurEnabled && o.bgBlurImgRef.current && (transformMoved || !o.bgBlurImgRef.current.style.transform)) {
+                    o.bgBlurImgRef.current.style.transform = `translate3d(${panX}px, 0, 0) scale(${effScale * 2.16})`;
+                }
+                if ((o.isImage || o.hasActiveCrop) && o.clipWrapperRef.current && (transformMoved || !o.clipWrapperRef.current.style.clipPath)) {
+                    o.clipWrapperRef.current.style.clipPath = `inset(${topY}px 0 ${botInset}px 0)`;
                 }
                 if (!blurEnabled) {
                     topWrapCache.el = null; botWrapCache.el = null;

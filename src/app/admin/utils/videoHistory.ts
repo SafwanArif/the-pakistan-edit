@@ -141,6 +141,7 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
         return "Default framing updated";
     }
     if (prev.headlinePreset !== next.headlinePreset || !jsonEq(prev.headingPresets, next.headingPresets)) return "Heading layout updated";
+    if (Boolean(prev.cropBlackBars) !== Boolean(next.cropBlackBars)) return `Black-bar crop ${next.cropBlackBars ? "ON" : "OFF"}`;
     if (prev.enableAmbientBlur !== next.enableAmbientBlur) return `Ambient blur ${next.enableAmbientBlur === false ? "OFF" : "ON"}`;
     if (Boolean(prev.isMuted) !== Boolean(next.isMuted)) return `Master audio ${next.isMuted ? "muted" : "unmuted"}`;
     if (prev.volume !== next.volume) return `Volume → ${Math.round((next.volume ?? 1) * 100)}%`;
@@ -187,7 +188,7 @@ const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
     "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleSpeakerColor",
     "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
     "starCues", "sheenCues", "sheenDirection", "starMorphDuration", "starHoldDuration", "starScale",
-    "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur",
+    "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur", "cropBlackBars",
 ];
 const SCENE_KEYS: readonly (keyof TimelineScene)[] = [
     "title", "subtitle", "duration", "mediaType", "mediaUrl", "mediaName",

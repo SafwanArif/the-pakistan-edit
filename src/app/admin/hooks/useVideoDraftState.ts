@@ -15,7 +15,6 @@ import { del, get, set } from "idb-keyval";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";
 import { useVideoPlaybackClock } from "./useVideoPlaybackClock";
 import { canUseServerIngest, deleteServerCachedVideo } from "../utils/serverCapabilities";
-import { consumeNdjsonStream } from "../utils/ndjsonStream";
 import { extractKeyframeTimesFromFrameIndex, inspectVideoBlob, type LocatedIsoBmffMoov } from "../utils/clientMediaInspector";
 import { extractAudioM4aBlob } from "../utils/m4aAudioRemuxer";
 import { STORAGE_KEYS } from "../utils/storageKeys";
@@ -594,136 +593,6 @@ export const useVideoDraftState = () => {
         return current;
     };
 
-    const dismissDetectedCrop = () => {
-        const current = videoDraftRef.current;
-        if (!current.sourceMediaInfo?.detectedCrop) return;
-        const nextDraft: VideoDraft = {
-            ...current,
-            sourceMediaInfo: {
-                ...current.sourceMediaInfo,
-                detectedCrop: undefined,
-                cropChecked: true,
-                cropDetectVersion: CROP_DETECT_VERSION,
-            },
-        };
-        void commitDraft(nextDraft, true);
-    };
-
-    const cropVideoBlackBars = async () => {
-        const current = videoDraftRef.current;
-        const crop = current.sourceMediaInfo?.detectedCrop;
-        if (!crop || !current.videoUrl?.startsWith("/api/video/ingest")) return;
-        const mediaId = URL.canParse(current.videoUrl, "http://localhost")
-            ? new URL(current.videoUrl, "http://localhost").searchParams.get("id")
-            : null;
-        if (!mediaId) return;
-
-        abortInFlightIngest();
-        const controller = new AbortController();
-        ingestAbortRef.current = controller;
-        const previousUrl = current.videoUrl;
-        setIsOptimisingVideo(true);
-        setIngestStatus(`CROPPING BLACK BARS (${crop.width}×${crop.height})...`);
-
-        interface CropResponsePayload {
-            url: string;
-            fps: number;
-            duration: number;
-            frameIndexUrl?: string;
-            mediaInfo?: SourceMediaInfo;
-        }
-        let croppedServerUrl: string | undefined;
-        try {
-            const response = await fetch("/api/video/ingest", {
-                method: "PATCH",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Accept": "application/x-ndjson",
-                },
-                body: JSON.stringify({ id: mediaId, crop }),
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                const errPayload = await response.json().catch(() => null) as { error?: string } | null;
-                throw new Error(errPayload?.error || `Crop failed (${response.status})`);
-            }
-
-            const resultBox: { payload: CropResponsePayload | null } = { payload: null };
-            if (response.headers.get("content-type")?.includes("application/x-ndjson")) {
-                await consumeNdjsonStream<Partial<CropResponsePayload> & { stage?: string; error?: string }>(
-                    response,
-                    (evt) => {
-                        if (evt.error) throw new Error(evt.error);
-                        if (evt.stage) setIngestStatus(evt.stage);
-                        if (evt.url) {
-                            croppedServerUrl = evt.url;
-                            resultBox.payload = {
-                                url: evt.url,
-                                fps: evt.fps ?? 0,
-                                duration: evt.duration ?? 0,
-                                frameIndexUrl: evt.frameIndexUrl,
-                                mediaInfo: evt.mediaInfo,
-                            };
-                        }
-                    },
-                    controller.signal
-                );
-            } else {
-                resultBox.payload = await response.json() as CropResponsePayload;
-                croppedServerUrl = resultBox.payload.url;
-            }
-
-            const payload = resultBox.payload;
-            if (controller.signal.aborted || !payload?.url) return;
-            const latest = videoDraftRef.current;
-            if (latest.videoUrl !== previousUrl) return;
-
-            const sourceFrameIndex = payload.frameIndexUrl
-                ? await fetchSourceFrameIndex(payload.frameIndexUrl, controller.signal)
-                : undefined;
-            if (controller.signal.aborted || videoDraftRef.current.videoUrl !== previousUrl) return;
-
-            const committedUrl = payload.url;
-            croppedServerUrl = undefined;
-            if (previousUrl !== committedUrl) deleteServerCachedVideo(previousUrl);
-            replaceCompanionAudioUrl(undefined);
-
-            const baseMediaInfo = latest.sourceMediaInfo ?? current.sourceMediaInfo!;
-            const nextMediaInfo: SourceMediaInfo = payload.mediaInfo ?? {
-                ...baseMediaInfo,
-                width: crop.width,
-                height: crop.height,
-                isHdr: false,
-                detectedCrop: undefined,
-                cropChecked: true,
-                cropDetectVersion: CROP_DETECT_VERSION,
-            };
-            const committedDraft: VideoDraft = {
-                ...latest,
-                videoUrl: committedUrl,
-                videoDuration: validDuration(payload.duration) ?? latest.videoDuration,
-                sourceFps: payload.fps || latest.sourceFps,
-                sourceFrameLogUrl: payload.frameIndexUrl || undefined,
-                sourceFrameIndex,
-                sourceKeyframeTimes: extractKeyframeTimesFromFrameIndex(sourceFrameIndex),
-                sourceMediaInfo: nextMediaInfo,
-            };
-            resetHistory(committedDraft);
-            void commitDraft(committedDraft, true);
-        } catch (err) {
-            if (controller.signal.aborted) return;
-            if (err instanceof DOMException && err.name === "AbortError") return;
-            console.error("VIDEO_BLACK_BAR_CROP_ERROR:", err);
-        } finally {
-            if (croppedServerUrl) deleteServerCachedVideo(croppedServerUrl);
-            if (ingestAbortRef.current === controller) {
-                ingestAbortRef.current = null;
-                setIsOptimisingVideo(false);
-                setIngestStatus(null);
-            }
-        }
-    };
-
     const clearVideo = async () => {
         const current = releaseDraftMedia(false);
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
@@ -766,8 +635,6 @@ export const useVideoDraftState = () => {
         revertHistoryItem,
         clearVideo,
         resetVideoDraft,
-        cropVideoBlackBars,
-        dismissDetectedCrop,
         isOptimisingVideo,
         ingestStatus,
         ingestVideoBlob,

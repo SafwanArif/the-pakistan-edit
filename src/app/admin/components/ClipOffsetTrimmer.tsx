@@ -2,11 +2,13 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
-import { clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput, round2 } from "@/types/news";
+import { clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput, stepMediaTimeToNativeFrame, type SourceFrameIndex } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
-type NudgeSpec = readonly [label: string, delta: number, title: string];
+type NudgeSpec = readonly [label: string, kind: 'frame' | 'sec', delta: number, title: string];
+
+const roundUs = (v: number): number => Math.round(v * 1_000_000) / 1_000_000;
 
 /** Shared Hook / Re-Hook glyph using the native Segoe UI Emoji PNG for desktop/mobile parity. */
 export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = ({ role, className }) => (
@@ -31,6 +33,7 @@ interface ClipOffsetTrimmerProps {
     clipDuration?: number;
     maxDuration?: number;
     frameStepSec?: number;
+    sourceFrameIndex?: SourceFrameIndex;
     currentMediaTime: number;
     getLiveMediaTime?: () => number;
     isCardActive?: boolean;
@@ -41,7 +44,7 @@ interface ClipOffsetTrimmerProps {
 /** Unified precision clip START / END point trimmer (mirrors Fade IN / OUT control). */
 export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     sceneIdx, mode, clipStartOffset, mediaStart, sceneDuration, clipDuration = 0, maxDuration = 600,
-    frameStepSec = 1 / 30, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset, onSetSceneDuration,
+    frameStepSec = 1 / 30, sourceFrameIndex, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset, onSetSceneDuration,
 }) => {
     const [side, setSide] = useState<'start' | 'end'>('start');
     const isStart = side === 'start';
@@ -50,11 +53,12 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     const safeMediaStart = typeof mediaStart === "number" && Number.isFinite(mediaStart) && mediaStart >= 0 ? mediaStart : safeOffset;
     const safeDuration = Number.isFinite(sceneDuration) && sceneDuration > 0 ? sceneDuration : 2;
     const safeFrameStep = Number.isFinite(frameStepSec) && frameStepSec > 0 ? frameStepSec : 1 / 30;
+    const fps = 1 / safeFrameStep;
     const isHook = mode === 'hook' || mode === 'rehook';
 
-    const currentEnd = round2(safeMediaStart + safeDuration);
-    const minEnd = round2(safeMediaStart + 2);
-    const maxEnd = round2(safeMediaStart + Math.max(2, maxDuration));
+    const currentEnd = roundUs(safeMediaStart + safeDuration);
+    const minEnd = roundUs(safeMediaStart + 2);
+    const maxEnd = roundUs(safeMediaStart + Math.max(2, maxDuration));
     const canFitClip = !isHook && Number.isFinite(clipDuration) && clipDuration > 0;
     const fitRemainingDur = canFitClip ? Math.max(2, Math.floor((clipDuration - safeMediaStart) * 10 + 1e-6) / 10) : safeDuration;
     const canFitNow = canFitClip && Boolean(onSetSceneDuration) && Math.abs(safeDuration - fitRemainingDur) >= 0.15;
@@ -64,7 +68,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         resetKey: `${sceneIdx}:start:${hasOffset}`,
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
-            if (parsed !== null && Math.abs(parsed - safeOffset) > 0.0005) onSetOffset(sceneIdx, round2(parsed), true);
+            if (parsed !== null && Math.abs(parsed - safeOffset) > 0.0005) onSetOffset(sceneIdx, roundUs(parsed), true);
         },
     });
     const endBuffered = useBufferedInput({
@@ -72,13 +76,13 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed === null || !onSetSceneDuration) return;
-            const nextDur = clamp(round2(parsed - safeMediaStart), 2, maxDuration);
+            const nextDur = clamp(roundUs(parsed - safeMediaStart), 2, maxDuration);
             if (Math.abs(nextDur - safeDuration) > 0.0005) onSetSceneDuration(sceneIdx, nextDur, true);
         },
     });
 
-    const negNudges: readonly NudgeSpec[] = [['-1s', -1, 'Nudge -1s'], ['‹', -safeFrameStep, 'Nudge -1 frame']];
-    const posNudges: readonly NudgeSpec[] = [['›', safeFrameStep, 'Nudge +1 frame'], ['+1s', 1, 'Nudge +1s']];
+    const negNudges: readonly NudgeSpec[] = [['-1s', 'sec', -1, 'Nudge -1s'], ['‹', 'frame', -1, 'Nudge -1 frame']];
+    const posNudges: readonly NudgeSpec[] = [['›', 'frame', 1, 'Nudge +1 frame'], ['+1s', 'sec', 1, 'Nudge +1s']];
 
     const renderNudges = (
         nudges: readonly NudgeSpec[],
@@ -87,7 +91,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         maxVal: number,
         onStep: (nextVal: number) => void
     ) =>
-        nudges.map(([label, delta, tip]) => (
+        nudges.map(([label, kind, delta, tip]) => (
             <button
                 key={label}
                 type="button"
@@ -96,12 +100,10 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                 title={tip}
                 className="tpe-asset-btn tpe-offset-nudge-btn"
                 onClick={() => {
-                    let next = round2(clamp(currentVal + delta, minVal, maxVal));
-                    if (next === currentVal) {
-                        const fallback = round2(clamp(currentVal + Math.sign(delta) * 0.01, minVal, maxVal));
-                        if (fallback !== currentVal) next = fallback;
-                    }
-                    if (next !== currentVal) onStep(next);
+                    const next = kind === 'frame'
+                        ? clamp(stepMediaTimeToNativeFrame(currentVal, delta, fps, sourceFrameIndex), minVal, maxVal)
+                        : roundUs(clamp(currentVal + delta, minVal, maxVal));
+                    if (Math.abs(next - currentVal) > 1e-7) onStep(next);
                 }}
             >
                 {label}
@@ -209,7 +211,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                     <div className="tpe-row-between tpe-offset-controls">
                         <div className="tpe-offset-nudges">
                             {renderNudges(negNudges, currentEnd, minEnd, maxEnd, (nextEnd) => {
-                                onSetSceneDuration?.(sceneIdx, clamp(round2(nextEnd - safeMediaStart), 2, maxDuration), true);
+                                onSetSceneDuration?.(sceneIdx, clamp(roundUs(nextEnd - safeMediaStart), 2, maxDuration), true);
                             })}
                             <input
                                 {...endBuffered.baseInputProps}
@@ -220,7 +222,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                                 onFocus={(e) => endBuffered.handleFocus(e, formatCentisecondTimecode(currentEnd))}
                             />
                             {renderNudges(posNudges, currentEnd, minEnd, maxEnd, (nextEnd) => {
-                                onSetSceneDuration?.(sceneIdx, clamp(round2(nextEnd - safeMediaStart), 2, maxDuration), true);
+                                onSetSceneDuration?.(sceneIdx, clamp(roundUs(nextEnd - safeMediaStart), 2, maxDuration), true);
                             })}
                         </div>
                     </div>
@@ -231,7 +233,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                             title="Capture the current monitor timestamp as the clip end point"
                             onClick={() => {
                                 const liveT = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
-                                const nextDur = clamp(round2((Number.isFinite(liveT) ? liveT : currentEnd) - safeMediaStart), 2, maxDuration);
+                                const nextDur = clamp(roundUs((Number.isFinite(liveT) ? liveT : currentEnd) - safeMediaStart), 2, maxDuration);
                                 onSetSceneDuration?.(sceneIdx, nextDur, true);
                             }}
                         >

@@ -4,6 +4,7 @@ import React, { useId, useMemo, useRef, useState } from "react";
 import { ChecklistRow } from "./ChecklistRow";
 import {
     type VideoDraft,
+    applyScenesWithRipple,
     SUBTITLE_FONT_OPTIONS,
     SUBTITLE_BACKDROP_OPTIONS,
     getDefaultSubtitleFontSize,
@@ -126,10 +127,14 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             id: "lufs-audio",
             category: "rewards",
             label: "Clean Audio & -14 LUFS Mix",
-            detail: draft.isMuted ? "Muted — unmute original VO/audio for Creator Rewards" : draft.normalizeAudio !== false ? "FFmpeg loudnorm (-14 LUFS) active" : "Normalization OFF",
-            passed: !draft.isMuted && draft.normalizeAudio !== false,
+            detail: !(!draft.isMuted && (draft.volume ?? 1) > 0)
+                ? "Muted — unmute or raise volume above 0% for Creator Rewards"
+                : draft.normalizeAudio !== false
+                    ? "FFmpeg loudnorm (-14 LUFS) active"
+                    : "Normalization OFF",
+            passed: !draft.isMuted && (draft.volume ?? 1) > 0 && draft.normalizeAudio !== false,
             fixLabel: "Enable",
-            onFix: (d) => ({ ...d, isMuted: false, normalizeAudio: true }),
+            onFix: (d) => ({ ...d, isMuted: false, volume: (d.volume ?? 1) > 0 ? d.volume : 1, normalizeAudio: true }),
         },
         {
             id: "rewards-credit",
@@ -147,7 +152,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             detail: hook ? `${hook.duration}s • ${hook.title?.trim() ? "Headline set" : "Missing headline"}` : "No Hook scene",
             passed: Boolean(hook && hook.duration >= 3 && hook.duration <= 5 && hook.title?.trim()),
             fixLabel: hook && (hook.duration < 3 || hook.duration > 5) ? "Set 4s" : undefined,
-            onFix: hook ? (d) => ({ ...d, scenes: d.scenes.map((s, idx) => (idx === 0 ? { ...s, duration: 4 } : s)) }) : undefined,
+            onFix: hook ? (d) => applyScenesWithRipple(d, d.scenes.map((s, idx) => (idx === 0 ? { ...s, duration: 4 } : s))) : undefined,
         },
         {
             id: "rehook-anchor",

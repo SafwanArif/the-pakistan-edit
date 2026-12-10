@@ -31,6 +31,7 @@ import {
     resolveKeyframeSpan,
     snapTimeToSourceFrame,
     nudgeTimeToFrame,
+    stepMediaTimeToNativeFrame,
     stepTimelineToNativeFrame,
     timelineTimeToMediaTime,
     wrapMediaTime,
@@ -669,9 +670,36 @@ describe("starMorphMath", () => {
         expect(crescentHoldStill.expandFactor).toBe(1);
         expect(crescentHoldStill.angleDeg).toBeCloseTo(-360, 3);
 
+        // Drift mode glides crescent cleanly from Turkish orientation (3:00 = -315°) into sharp Pakistani hero pose (1:30 = -360°) via easeOutCubic BEFORE closing
+        const crescentArrive = evaluateEmblemCue(0.45 * 2 + 0.5, 0.45, 0.5, "ccw", "star-crescent", "drift");
+        expect(crescentArrive.angleDeg).toBeCloseTo(-315, 3);
+        const crescentHoldMid = evaluateEmblemCue(0.45 * 2 + 0.5 + 0.25, 0.45, 0.5, "ccw", "star-crescent", "drift");
+        expect(crescentHoldMid.angleDeg).toBeCloseTo(-354.375, 2);
+        const crescentHoldEnd = evaluateEmblemCue(0.45 * 2 + 0.5 * 2, 0.45, 0.5, "ccw", "star-crescent", "drift");
+        expect(crescentHoldEnd.angleDeg).toBeCloseTo(-360, 3);
+        const crescentExit = evaluateEmblemCue(2.349, 0.45, 0.5, "ccw", "star-crescent", "drift");
+        expect(crescentExit.angleDeg).toBeCloseTo(-360, 3);
+
         const crescentPath = buildLogoEmblemPath("crescent", "crescent", 1, 100);
         expect((crescentPath.match(/ C /g) || []).length).toBe(10);
         expect(crescentPath.endsWith(" Z")).toBe(true);
+
+        // Liquid crescent -> dot keeps horn anchors radially aligned with zero tangential twist and settles with damped cushion
+        const midClosePath = buildLogoEmblemPath("crescent", "dot", 0.5, 100);
+        const segMatches = Array.from(midClosePath.matchAll(/ C [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+)/g));
+        const seg5 = segMatches[4];
+        expect(segMatches).toHaveLength(10);
+        expect(seg5).toBeDefined();
+        const rMid = Math.hypot(Number(seg5![1]), Number(seg5![2]));
+        expect(rMid).toBeCloseTo(3.5869, 2);
+        const origHorn = Array.from(crescentPath.matchAll(/ C [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+)/g))[4]!;
+        expect(Math.atan2(Number(seg5![2]), Number(seg5![1]))).toBeCloseTo(Math.atan2(Number(origHorn[2]), Number(origHorn[1])), 3);
+
+        const settlePeakPath = buildLogoEmblemPath("crescent", "dot", 0.83, 100);
+        const settleSeg5 = Array.from(settlePeakPath.matchAll(/ C [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+)/g))[4]!;
+        const rSettle = Math.hypot(Number(settleSeg5[1]), Number(settleSeg5[2]));
+        expect(rSettle).toBeLessThan(3.0);
+        expect(rSettle).toBeGreaterThan(2.75);
     });
 });
 
@@ -1396,5 +1424,47 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         expect(evaluateSceneTransition(mutedDraft, 7.0).audioGain).toBe(0);
         expect(evaluateSceneTransition(mutedDraft, 9.95).audioGain).toBe(0);
         expect(evaluateSceneTransition(mutedDraft, 2.0).audioGain).toBe(1);
+    });
+
+    it("preserves microsecond clipStartOffset precision and steps native 23.976fps / VFR frames without centisecond loss", () => {
+        const draft = makeDraft({
+            videoDuration: 120,
+            scenes: [
+                { id: "scene-1", title: "Hook", subtitle: "S", duration: 6 },
+                { id: "scene-2", title: "Story", subtitle: "S", duration: 60 },
+            ],
+        });
+        const microHook = setSceneClipStartOffset(draft, 0, 81.998583);
+        expect(microHook.scenes[0]?.clipStartOffset).toBe(81.998583);
+
+        const fps23976 = 24000 / 1001;
+        let t = 81.998583;
+        const forwardFrames: number[] = [];
+        for (let i = 0; i < 4; i++) {
+            t = stepMediaTimeToNativeFrame(t, 1, fps23976);
+            forwardFrames.push(t);
+        }
+        // Every click must advance strictly by ~1/23.976s (~41.708ms) without getting stuck
+        for (let i = 1; i < forwardFrames.length; i++) {
+            expect(forwardFrames[i]! - forwardFrames[i - 1]!).toBeCloseTo(1001 / 24000, 5);
+        }
+        // Stepping back 1 frame returns cleanly to the previous frame
+        expect(stepMediaTimeToNativeFrame(forwardFrames[3]!, -1, fps23976)).toBeCloseTo(forwardFrames[2]!, 6);
+
+        // VFR sourceFrameIndex PTS steps strictly to adjacent container frames forward & backward
+        const vfrIdx: VideoDraft["sourceFrameIndex"] = {
+            mediaUrl: "/clip.mkv",
+            fps: 24000 / 1001,
+            nominalFps: 24000 / 1001,
+            startTime: 0,
+            duration: 10,
+            frameCount: 4,
+            cfr: false,
+            keyframes: [0],
+            pts: [0, 0.042, 0.083, 0.125],
+        };
+        expect(stepMediaTimeToNativeFrame(0.042, 1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
+        expect(stepMediaTimeToNativeFrame(0.083, 1, fps23976, vfrIdx)).toBeCloseTo(0.125, 6);
+        expect(stepMediaTimeToNativeFrame(0.125, -1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
     });
 });

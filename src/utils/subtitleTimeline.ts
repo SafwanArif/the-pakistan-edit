@@ -1,5 +1,5 @@
 import type { VideoAspectRatio, VideoDraft, SubtitleSegment, TimelineScene } from "../types/news";
-import { buildWrappedMediaSlices, findSceneSpanAtTime, finiteOr, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
+import { buildWrappedMediaSlices, findSceneSpanAtTime, finiteOr, getMasterClipDuration, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
 import { timelineTimeToMediaTime, wrapMediaTime } from "./videoTimeline";
 
 export const MIN_PROJECTED_CUE_SEC = 0.05;
@@ -146,7 +146,7 @@ export const getMediaSubtitleTimelineTime = (draft: VideoDraft, mediaStart: numb
     const bounds = getSceneBoundaries(scenes);
     const spans = getSceneMediaSpans(scenes);
     const { preStoryDur, storyOffset, hasPreStoryCut } = getTimelineStructure(scenes);
-    const masterDuration = finiteOr(draft.videoDuration, 0);
+    const masterDuration = getMasterClipDuration(draft);
     const globalCcOn = draft.showSubtitles !== false;
     const isCustom = (sc: TimelineScene | undefined) => Boolean(sc?.mediaUrl) || sc?.mediaType === "image";
 
@@ -197,7 +197,7 @@ export const projectSubtitlesToTimeline = (
 
     const effectiveDraft = options?.scenes ? { ...draft, scenes } : draft;
     const bounds = options?.bounds ?? getSceneBoundaries(scenes);
-    const rawMaster = options?.masterDuration ?? (draft.videoDuration || 0);
+    const rawMaster = options?.masterDuration ?? getMasterClipDuration(draft);
     const masterDuration = Number.isFinite(rawMaster) && rawMaster > 0 ? rawMaster : 0;
     const minCueDuration = options?.minCueDuration ?? 0;
     const { preStoryDur } = getTimelineStructure(scenes);
@@ -244,7 +244,7 @@ export const getSceneSubtitles = (draft: VideoDraft, startSec: number, endSec: n
     const { preStoryDur } = getTimelineStructure(scenes);
     const spans = getSceneMediaSpans(scenes);
     const activeSpan = findSceneSpanAtTime(spans, startSec);
-    const slices = resolveSceneMediaSlices(draft, startSec, endSec - startSec, finiteOr(draft.videoDuration, 0), activeSpan?.loopAnchorStart ?? 0, preStoryDur);
+    const slices = resolveSceneMediaSlices(draft, startSec, endSec - startSec, getMasterClipDuration(draft), activeSpan?.loopAnchorStart ?? 0, preStoryDur);
     return subs.filter((seg) => slices.some((sl) => seg.end > sl.mediaStart && seg.start < sl.mediaEnd));
 };
 

@@ -365,4 +365,37 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             { id: "sub-3", start: 4.32, end: 5.48, text: "پاکستان زندہ باد۔" },
         ]);
     });
+
+    it("locks word timings to Whisper DTW alignment (t_dtw), ignores trailing punctuation drift, and drops silence hallucinations", () => {
+        const dtwChunks = rechunkWhisperTranscript([
+            {
+                offsets: { from: 4500, to: 8500 },
+                text: "Hope he likes spaghetti.",
+                tokens: [
+                    { text: "[_BEG_]", offsets: { from: 4500, to: 4500 }, t_dtw: -1 },
+                    { text: " Hope", offsets: { from: 4500, to: 5200 }, t_dtw: 480 },
+                    { text: " he", offsets: { from: 5200, to: 6000 }, t_dtw: 495 },
+                    { text: " likes", offsets: { from: 6000, to: 7000 }, t_dtw: 520 },
+                    { text: " spaghetti", offsets: { from: 7000, to: 7900 }, t_dtw: 560 },
+                    // Trailing period smeared far into silence (t_dtw=840) must NOT pull spaghetti's end to 8.4s
+                    { text: ".", offsets: { from: 7900, to: 8500 }, t_dtw: 840 },
+                ],
+            },
+            {
+                // Silence hallucination: >= 3 content tokens collapsed to identical DTW timestamp 1992
+                offsets: { from: 13000, to: 30000 },
+                text: "So, I'm going to go.",
+                tokens: [
+                    { text: " So", offsets: { from: 13150, to: 15000 }, t_dtw: 1992 },
+                    { text: " going", offsets: { from: 16000, to: 22000 }, t_dtw: 1992 },
+                    { text: " to", offsets: { from: 22000, to: 25000 }, t_dtw: 1992 },
+                    { text: " go", offsets: { from: 25000, to: 29000 }, t_dtw: 1992 },
+                ],
+            },
+        ]);
+        expect(dtwChunks).toHaveLength(1);
+        expect(dtwChunks[0]!.text).toBe("Hope he likes spaghetti.");
+        expect(dtwChunks[0]!.start).toBeCloseTo(4.66, 2);
+        expect(dtwChunks[0]!.end).toBeCloseTo(5.72, 2);
+    });
 });

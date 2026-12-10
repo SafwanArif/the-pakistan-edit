@@ -2,6 +2,7 @@ import {
     ensureSortedKeyframes,
     formatTimecode,
     getSceneRoleLabel,
+    getVideoGradePresetId,
     type SubtitleSegment,
     type TimelineScene,
     type VideoAspectRatio,
@@ -147,7 +148,10 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (prev.sourceName !== next.sourceName || prev.sourcePrefix !== next.sourcePrefix) return "Source updated";
     if (prev.enableOutro !== next.enableOutro) return next.enableOutro ? "Outro enabled" : "Outro disabled";
     if (prev.outroDuration !== next.outroDuration) return `Outro duration → ${next.outroDuration}s`;
-    if (prev.outroCta !== next.outroCta) return "Outro CTA edited";
+    if (prev.outroCta !== next.outroCta) return "Outro statement edited";
+    if (prev.outroPrompt !== next.outroPrompt) return "Outro CTA edited";
+    if (prev.outroKicker !== next.outroKicker) return "Outro kicker edited";
+    if (prev.outroFiledUnder !== next.outroFiledUnder) return "Outro index edited";
     if (prev.outroSheen !== next.outroSheen || prev.outroSheenDirection !== next.outroSheenDirection) return "Outro sheen updated";
     if (!deepEqual(prev.subtitles ?? [], next.subtitles ?? [])) return describeSubtitleChange(prev.subtitles ?? [], next.subtitles ?? []);
     if (prev.showSubtitles !== next.showSubtitles || prev.subtitlePosition !== next.subtitlePosition
@@ -160,10 +164,17 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     }
     if (prev.headlinePreset !== next.headlinePreset || !deepEqual(prev.headingPresets, next.headingPresets)) return "Heading layout updated";
     if (Boolean(prev.cropBlackBars) !== Boolean(next.cropBlackBars)) return `Black-bar crop ${next.cropBlackBars ? "ON" : "OFF"}`;
+    if (!deepEqual(prev.cropBarTrim, next.cropBarTrim)) return "Crop bar edge trim updated";
     if (prev.enableAmbientBlur !== next.enableAmbientBlur) return `Ambient blur ${next.enableAmbientBlur === false ? "OFF" : "ON"}`;
     if (Boolean(prev.isMuted) !== Boolean(next.isMuted)) return `Master audio ${next.isMuted ? "muted" : "unmuted"}`;
     if (prev.volume !== next.volume) return `Volume → ${Math.round((next.volume ?? 1) * 100)}%`;
     if (prev.normalizeAudio !== next.normalizeAudio) return `Broadcast LUFS ${next.normalizeAudio === false ? "OFF" : "ON"}`;
+    if (prev.gradeGamma !== next.gradeGamma || prev.gradeContrast !== next.gradeContrast || prev.gradeSaturation !== next.gradeSaturation) {
+        const preset = getVideoGradePresetId(next);
+        if (preset === "original") return "Color grade reset";
+        if (preset === "mobile-pop") return "Grade preset → Mobile Pop";
+        return "Color grade updated";
+    }
     if (prev.enableMotion !== next.enableMotion || prev.enableLogo !== next.enableLogo
         || prev.motionWordmark !== next.motionWordmark || prev.motionText !== next.motionText
         || prev.showProgressBar !== next.showProgressBar || prev.progressBarAnchor !== next.progressBarAnchor
@@ -202,11 +213,12 @@ const RATIOS: readonly VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
 const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
     "category", "headline", "subtitle", "sourceName", "sourcePrefix", "creditName", "creditPrefix",
     "aspectRatio", "headlinePreset", "zoom", "posX", "posY", "volume", "isMuted", "normalizeAudio",
-    "enableOutro", "outroDuration", "outroCta", "outroSheen", "outroSheenDirection",
+    "gradeGamma", "gradeContrast", "gradeSaturation",
+    "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection",
     "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleSpeakerColor",
     "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
     "starCues", "sheenCues", "sheenDirection", "starMorphDuration", "starHoldDuration", "starScale",
-    "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur", "cropBlackBars",
+    "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur", "cropBlackBars", "cropBarTrim",
 ];
 const SCENE_KEYS: readonly (keyof TimelineScene)[] = [
     "title", "subtitle", "duration", "mediaType", "mediaUrl", "mediaName",

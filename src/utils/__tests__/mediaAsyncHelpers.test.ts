@@ -75,6 +75,41 @@ describe("mediaAsyncHelpers — AbortSignal-scoped media synchronization", () =>
         expect(currentTime).toBe(37.5);
     });
 
+    it("settles an in-flight seek immediately on seeked and re-seeks to the latest target without timing out", async () => {
+        const target = new EventTarget();
+        let currentTime = 10.0;
+        let seeking = true;
+        const writes: number[] = [];
+        Object.defineProperties(target, {
+            readyState: { value: 4 },
+            currentTime: {
+                get() { return currentTime; },
+                set(val: number) {
+                    writes.push(val);
+                    currentTime = val;
+                    seeking = true;
+                    queueMicrotask(() => {
+                        seeking = false;
+                        target.dispatchEvent(new Event("seeked"));
+                    });
+                },
+            },
+            seeking: { get() { return seeking; } },
+        });
+        const fakeEl = target as unknown as HTMLMediaElement;
+        const ac = new AbortController();
+
+        const p = seekMediaElement(fakeEl, 24.5, { signal: ac.signal, timeoutMs: 2500 });
+        // Finish the old in-flight seek at 10.0s on the next microtask
+        queueMicrotask(() => {
+            seeking = false;
+            target.dispatchEvent(new Event("seeked"));
+        });
+        expect(await p).toBe(true);
+        expect(writes).toEqual([24.5]);
+        expect(currentTime).toBe(24.5);
+    });
+
     it("falls back to video.currentTime when rVFC reports a non-finite mediaTime (P175)", async () => {
         const target = new EventTarget();
         const fakeVideo = Object.assign(target, {

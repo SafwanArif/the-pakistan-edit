@@ -84,7 +84,9 @@ export const seekMediaElement = async (
         const waitPromise = waitForMediaEvent(el, ["seeked"], {
             signal,
             timeoutMs: safeTimeoutMs,
-            predicate: () => !el.seeking && Math.abs(el.currentTime - safeTarget) <= safeTolerance,
+            predicate: alreadySeeking
+                ? () => !el.seeking
+                : () => !el.seeking && Math.abs(el.currentTime - safeTarget) <= safeTolerance,
         });
         if (!alreadySeeking && !safeSetMediaTime(el, safeTarget)) return false;
         await waitPromise;

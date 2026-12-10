@@ -1,4 +1,4 @@
-import { clamp, resolveAudioBoundaryModes, resolveSceneFade, type DetectedCropRect, type TimelineScene, type VideoDraft } from "@/types/news";
+import { clamp, resolveAudioBoundaryModes, resolveSceneFade, resolveVideoGrade, type DetectedCropRect, type TimelineScene, type VideoDraft } from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
 import { buildAudioFadeFilters, buildSceneFramingPlan, foldPiecewiseTimeExpr } from "./ffmpegFilters";
 import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
@@ -31,6 +31,19 @@ export const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
 export const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/90000";
 const HDR_TONEMAP = ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
 
+/** Builds the FFmpeg `eq` color-grade filter string matching preview SVG linear/gamma/saturate 1:1. */
+export const buildVideoGradeFilter = (
+    draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
+): string => {
+    const grade = resolveVideoGrade(draft);
+    if (grade.isNeutral) return "";
+    const parts: string[] = [];
+    if (grade.contrastPct !== 100) parts.push(`contrast=${grade.contrast.toFixed(2)}`);
+    if (grade.gammaPct !== 100) parts.push(`gamma=${grade.gamma.toFixed(2)}`);
+    if (grade.saturationPct !== 100) parts.push(`saturation=${grade.saturation.toFixed(2)}`);
+    return parts.length ? `,eq=${parts.join(":")}` : "";
+};
+
 const snapEven = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 
 const resolve45ContainGeometry = (srcW: number, srcH: number, canvasW: number, canvasH: number) => {
@@ -54,12 +67,61 @@ const buildScaledCropExpr = (
     return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='${cropYExpr}'`;
 };
 
-const buildAmbientSpillFilter = (
-    W: number, inputPad: string, outputPad: string, cropH: number, cropY: number, blurW: number, spillH: number, preScale = ""
-) => {
-    const blurH = snapEven(Math.max(16, spillH / 4));
-    const radius = clamp(Math.floor(Math.min(blurW, blurH) / 4), 1, 7);
-    return `[${inputPad}]${preScale}crop=${W}:${cropH}:0:${cropY},vflip,scale=${blurW}:${blurH}:flags=bilinear,boxblur=${radius}:2,scale=${W}:${spillH}:flags=bilinear,eq=brightness=-0.22:saturation=1.35[${outputPad}]`;
+const AMBIENT_HALO_H = 360;
+const AMBIENT_MID_H = 272;
+const AMBIENT_NEAR_H = 180;
+
+/**
+ * Builds the 1:1 FFmpeg equivalent of `AmbientBlurStack.tsx`:
+ * 3-tier progressive Gaussian blur (`far ~72px`, `mid ~24px`, `near ~3px`), multiplicative YUV LUT
+ * brightness/saturation, static 1-frame 1px-wide alpha masks (`alphamerge` + native YUV `overlay`),
+ * and the `0px -> 210px (52%) -> 360px (100% #000)` black fade scrim, cropped or black-padded to `spillH`.
+ */
+export const buildAmbientSpillFilter = (
+    W: number,
+    inputPad: string,
+    outputPad: string,
+    cropH: number,
+    cropY: number | string,
+    spillH: number,
+    isTop: boolean,
+    preScale = ""
+): string[] => {
+    const p = outputPad;
+    const safeSpillH = snapEven(Math.max(2, spillH));
+    const cropYArg = typeof cropY === "number" ? String(cropY) : `'${cropY}'`;
+    const farW = snapEven(Math.max(32, W / 6));
+    const midW = snapEven(Math.max(32, W / 4));
+    const nearW = snapEven(Math.max(64, W / 2));
+
+    const dMid = isTop ? `(${AMBIENT_MID_H - 1}-Y)` : "Y";
+    const dNear = isTop ? `(${AMBIENT_NEAR_H - 1}-Y)` : "Y";
+    const dScrim = isTop ? `(${AMBIENT_HALO_H - 1}-Y)` : "Y";
+    const midOverlayY = isTop ? AMBIENT_HALO_H - AMBIENT_MID_H : 0;
+    const nearOverlayY = isTop ? AMBIENT_HALO_H - AMBIENT_NEAR_H : 0;
+
+    const tailResize = safeSpillH < AMBIENT_HALO_H
+        ? `,crop=${W}:${safeSpillH}:0:${isTop ? AMBIENT_HALO_H - safeSpillH : 0}`
+        : safeSpillH > AMBIENT_HALO_H
+            ? `,pad=${W}:${safeSpillH}:0:${isTop ? safeSpillH - AMBIENT_HALO_H : 0}:color=black`
+            : "";
+
+    return [
+        `[${inputPad}]${preScale}crop=${W}:${cropH}:0:${cropYArg}:exact=1,vflip,split=3[${p}_sf][${p}_sm][${p}_sn]`,
+        `[${p}_sf]scale=${farW}:90:flags=bilinear,gblur=sigma=12,scale=${W}:${AMBIENT_HALO_H}:flags=bilinear,lutyuv=y='16+(val-16)*0.55':u='128+(val-128)*1.55':v='128+(val-128)*1.55',format=yuv420p[${p}_far]`,
+        `[${p}_sm]scale=${midW}:136:flags=bilinear,gblur=sigma=6,scale=${W}:${AMBIENT_MID_H}:flags=bilinear,lutyuv=y='16+(val-16)*0.75':u='128+(val-128)*1.30':v='128+(val-128)*1.30',format=yuva420p[${p}_my]`,
+        `color=c=black:s=1x${AMBIENT_MID_H}:r=1:d=1,format=gray,geq=lum='255*if(lte(${dMid},68),1,max(0,1-(${dMid}-68)/204))',scale=${W}:${AMBIENT_MID_H}:flags=fast_bilinear[${p}_ma]`,
+        `[${p}_my][${p}_ma]alphamerge=eof_action=repeat:repeatlast=1[${p}_mid]`,
+        `[${p}_far][${p}_mid]overlay=0:${midOverlayY}:format=yuv420[${p}_m1]`,
+        `[${p}_sn]scale=${nearW}:90:flags=bilinear,gblur=sigma=1.5,scale=${W}:${AMBIENT_NEAR_H}:flags=bilinear,format=yuva420p[${p}_ny]`,
+        `color=c=black:s=1x${AMBIENT_NEAR_H}:r=1:d=1,format=gray,geq=lum='255*if(lte(${dNear},32),1-0.32*(${dNear}/32),if(lte(${dNear},86),0.68-0.44*((${dNear}-32)/54),if(lte(${dNear},162),0.24*(1-(${dNear}-86)/76),0)))',scale=${W}:${AMBIENT_NEAR_H}:flags=fast_bilinear[${p}_na]`,
+        `[${p}_ny][${p}_na]alphamerge=eof_action=repeat:repeatlast=1[${p}_near]`,
+        `[${p}_m1][${p}_near]overlay=0:${nearOverlayY}:format=yuv420[${p}_m2]`,
+        `color=c=#000000:s=${W}x${AMBIENT_HALO_H}:r=1:d=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[${p}_sc]`,
+        `color=c=black:s=1x${AMBIENT_HALO_H}:r=1:d=1,format=gray,geq=lum='255*if(lte(${dScrim},210),0.52*(${dScrim}/210),0.52+0.48*min(1,(${dScrim}-210)/150))',scale=${W}:${AMBIENT_HALO_H}:flags=fast_bilinear[${p}_sa]`,
+        `[${p}_sc][${p}_sa]alphamerge[${p}_scrim]`,
+        `[${p}_m2][${p}_scrim]overlay=0:0:format=yuv420:eof_action=repeat:repeatlast=1${tailResize}[${outputPad}]`,
+    ];
 };
 
 const buildSpriteCropFilter = (inputIdx: number, meta: SpriteTrackMeta, idxExpr: string, outLabel: string): string => {
@@ -294,10 +356,11 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const { posXExpr, panYExpr, zoomExpr, staticZoomFactor } = framingPlan;
     const vLabel = `v_base_${i}`;
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
-    const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}` : "";
+    const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}:exact=1` : "";
+    const gradeFilter = buildVideoGradeFilter(draft);
     const mediaPrep = isImage
-        ? `fps=${targetFps},setpts=PTS-STARTPTS`
-        : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}`;
+        ? `fps=${targetFps},setpts=PTS-STARTPTS${gradeFilter}`
+        : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${gradeFilter}`;
     const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {
@@ -306,13 +369,12 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         const topYInfo = framingPlan.topYInfo!;
         const staticTopY = Math.round(topYInfo.minY);
         const needsTopSpill = topYInfo.maxY > 2;
-        const blurW = snapEven(Math.max(32, W / 4));
 
         if (!boxHInfo.isConstant) {
             const fgScale = `scale=w='ceil(${W}*(${scale45Info.expr})${kbMulExpr}/2)*2':h='ceil(${hContain}*(${scale45Info.expr})${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`;
             const fgOverlayY = panYExpr === "0.5000"
-                ? `(${topYInfo.expr})-(h-(${boxHInfo.expr}))/2`
-                : `(${topYInfo.expr})-(h-(${boxHInfo.expr}))*(${panYExpr})`;
+                ? `round((${topYInfo.expr})-(h-(${boxHInfo.expr}))/2)`
+                : `round((${topYInfo.expr})-(h-(${boxHInfo.expr}))*(${panYExpr}))`;
             const fgOverlay = `overlay=x='-(w-${W})*(${posXExpr})':y='${fgOverlayY}'`;
 
             if (draft.enableAmbientBlur === false) {
@@ -326,31 +388,29 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                 );
                 if (needsTopSpill) filters.push(`[bot_masked_${i}][top_bar_${i}]overlay=0:'(${topYInfo.expr})-${H}'[${vLabel}]`);
             } else {
-                const spillSrcH = Math.min(hContain, snapEven(hContain * 0.45));
+                const spillSrcH = snapEven(Math.max(2, Math.min(Math.floor(boxHInfo.minH), Math.round(hContain * 0.45))));
+                const maxCropY = Math.max(0, H - spillSrcH);
+                const botCropYExpr = `max(0,min(${maxCropY},round((${topYInfo.expr})+(${boxHInfo.expr}))-${spillSrcH}-2))`;
+                const topCropYExpr = `max(0,min(${maxCropY},round(${topYInfo.expr})+2))`;
                 const bottomSpillH = snapEven(Math.max(2, H - Math.floor(topYInfo.minY) - Math.floor(boxHInfo.minH) + 2));
-                const preScale = `scale=${W}:${hContain}:force_original_aspect_ratio=increase:flags=bilinear`;
                 if (needsTopSpill) {
                     const topSpillH = snapEven(Math.ceil(topYInfo.maxY) + 2);
-                    // Pre-scale ambient source once, then split into bottom + top spill (50% less pre-scale CPU)
                     filters.push(
-                        `${vInputPad}${mediaPrep},split=2[fg_raw_${i}][bg_raw_${i}]`,
-                        `[fg_raw_${i}]${fgScale}[fg_main_${i}]`,
+                        `${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`,
                         `${matte}[canvas_${i}]`,
-                        `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
-                        `[bg_raw_${i}]${preScale},split=2[bg_bot_raw_${i}][bg_top_raw_${i}]`,
-                        buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH),
-                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr}))'[bg_bot_ready_${i}]`,
-                        buildAmbientSpillFilter(W, `bg_top_raw_${i}`, `bg_top_spill_${i}`, spillSrcH, 0, blurW, topSpillH),
-                        `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'(${topYInfo.expr})-${topSpillH}'[${vLabel}]`,
+                        `[canvas_${i}][fg_main_${i}]${fgOverlay},split=3[fg_placed_${i}][bg_bot_raw_${i}][bg_top_raw_${i}]`,
+                        ...buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, botCropYExpr, bottomSpillH, false),
+                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,round((${topYInfo.expr})+(${boxHInfo.expr}))-1)'[bg_bot_ready_${i}]`,
+                        ...buildAmbientSpillFilter(W, `bg_top_raw_${i}`, `bg_top_spill_${i}`, spillSrcH, topCropYExpr, topSpillH, true),
+                        `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'round(${topYInfo.expr})-${topSpillH}'[${vLabel}]`,
                     );
                 } else {
                     filters.push(
-                        `${vInputPad}${mediaPrep},split=2[fg_raw_${i}][bg_bot_raw_${i}]`,
-                        `[fg_raw_${i}]${fgScale}[fg_main_${i}]`,
+                        `${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`,
                         `${matte}[canvas_${i}]`,
-                        `[canvas_${i}][fg_main_${i}]${fgOverlay}[fg_placed_${i}]`,
-                        buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, hContain - spillSrcH), blurW, bottomSpillH, `${preScale},`),
-                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,(${topYInfo.expr})+(${boxHInfo.expr}))'[${vLabel}]`,
+                        `[canvas_${i}][fg_main_${i}]${fgOverlay},split=2[fg_placed_${i}][bg_bot_raw_${i}]`,
+                        ...buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, botCropYExpr, bottomSpillH, false),
+                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,round((${topYInfo.expr})+(${boxHInfo.expr}))-1)'[${vLabel}]`,
                     );
                 }
             }
@@ -368,7 +428,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                     const botOverlayY = topYInfo.isConstant ? String(Math.max(0, staticTopY + boxH - 2)) : `'max(0,(${topYInfo.expr})+${boxH}-2)'`;
                     filters.push(
                         `${vInputPad}${mediaPrep},${fgBox},split=${needsTopSpill ? 3 : 2}[fg_main_${i}][fg_src_${i}]${needsTopSpill ? `[fg_top_src_${i}]` : ""}`,
-                        buildAmbientSpillFilter(W, `fg_src_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, boxH - spillSrcH), blurW, bottomSpillH),
+                        ...buildAmbientSpillFilter(W, `fg_src_${i}`, `bg_spill_${i}`, spillSrcH, Math.max(0, boxH - spillSrcH), bottomSpillH, false),
                         `${matte}[canvas_${i}]`,
                         `[canvas_${i}][bg_spill_${i}]overlay=0:${botOverlayY}[bg_ready_${i}]`,
                     );
@@ -376,7 +436,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                         const topSpillH = snapEven(Math.ceil(topYInfo.maxY) + 2);
                         const topOverlayY = topYInfo.isConstant ? "0" : `'(${topYInfo.expr})+2-${topSpillH}'`;
                         filters.push(
-                            buildAmbientSpillFilter(W, `fg_top_src_${i}`, `bg_top_spill_${i}`, spillSrcH, 0, blurW, topSpillH),
+                            ...buildAmbientSpillFilter(W, `fg_top_src_${i}`, `bg_top_spill_${i}`, spillSrcH, 0, topSpillH, true),
                             `[bg_ready_${i}][bg_top_spill_${i}]overlay=0:${topOverlayY}[bg_top_ready_${i}]`,
                             `[bg_top_ready_${i}][fg_main_${i}]overlay=0:${fgOverlayY}[${vLabel}]`,
                         );

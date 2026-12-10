@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
-import { type DetectedCropRect, type VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, findSceneSpanAtTime, type PlaybackSyncProfile } from "@/types/news";
+import { clamp, type DetectedCropRect, resolveNativeFrameFps, type VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, getSceneMediaSpans, findSceneSpanAtTime, type PlaybackSyncProfile } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
 import { clampMediaTarget, getNextCutMediaTarget, isStandbyReadyAt, preParkStandbyDeck } from "./dualDeckHelpers";
@@ -86,6 +86,7 @@ export const useVideoElementSync = ({
     const preParkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const standbySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingScrubTargetRef = useRef<number | null>(null);
+    const pendingStandbyTargetRef = useRef<number | null>(null);
     const lastSeekNonceRef = useRef(seekNonce);
     const wasPlayingRef = useRef(isPlaying);
     const wasScrubbingRef = useRef(isScrubbing);
@@ -146,10 +147,14 @@ export const useVideoElementSync = ({
 
     const preParkNextCut = (deck?: HTMLVideoElement | null) => {
         const ctx = ctxRef.current;
-        preParkStandbyDeck(
-            deck === undefined ? getStandbyVideo() : deck,
-            getNextCutMediaTarget(ctx.draft, currentTimeRef.current, ctx.playbackMode === 'loop-angle')
-        );
+        const standby = deck === undefined ? getStandbyVideo() : deck;
+        const target = getNextCutMediaTarget(ctx.draft, currentTimeRef.current, ctx.playbackMode === 'loop-angle');
+        if (standby?.seeking) {
+            pendingStandbyTargetRef.current = target;
+            return;
+        }
+        pendingStandbyTargetRef.current = null;
+        preParkStandbyDeck(standby, target);
     };
 
     /** Plays a `<video>` natively with consistent `AbortSignal` / `engineStateRef` / diagnostic error handling. */
@@ -217,6 +222,7 @@ export const useVideoElementSync = ({
         clearTimerRef(standbySyncTimerRef);
         clearTimerRef(scrubThrottleTimerRef);
         pendingScrubTargetRef.current = null;
+        pendingStandbyTargetRef.current = null;
     };
 
     const onUnmountCleanup = useEffectEvent(() => {
@@ -303,6 +309,15 @@ export const useVideoElementSync = ({
 
     const refreshAmbientGlow = (e?: SyntheticEvent<HTMLVideoElement>) => {
         const video = getActiveVideo();
+        const standby = getStandbyVideo();
+        if (e && standby && e.currentTarget === standby && standby !== video) {
+            const pendingStandby = pendingStandbyTargetRef.current;
+            if (pendingStandby !== null && !standby.seeking) {
+                pendingStandbyTargetRef.current = null;
+                preParkStandbyDeck(standby, pendingStandby);
+            }
+            return;
+        }
         if (!video || (e && e.currentTarget !== video)) return;
         const ctx = ctxRef.current;
         const isMobileOrBlob = isMobileOrBlobCtx(ctx);
@@ -343,6 +358,14 @@ export const useVideoElementSync = ({
         onTimeUpdateRef.current?.(timelineTime ?? currentTimeRef.current, getFiniteDuration(video, ctxRef.current.draft) ?? 0);
     };
 
+    /** Biases exact paused seeks (~35% of 1 native frame, clamped 3–16ms) inside frame k so MKV 1ms PTS jitter never paints frame k-1. */
+    const computePausedFrameTarget = (clampedTarget: number, vDur: number, tol: number, draft: VideoDraft): number => {
+        if (tol > 0.005) return clampedTarget;
+        const fps = resolveNativeFrameFps(draft);
+        const bias = clamp(0.35 / fps, 0.003, 0.016);
+        return Math.min(Math.max(0, vDur - 0.005), clampedTarget + bias);
+    };
+
     /** Single linear `AbortSignal`-scoped seek & playback orchestrator (`A7`). */
     const seekAndSync = (video: HTMLVideoElement, targetMediaTime: number, shouldPlay: boolean, toleranceSec?: number) => {
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
@@ -350,11 +373,10 @@ export const useVideoElementSync = ({
 
         const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
         const tol = toleranceSec ?? (shouldPlay ? 0.08 : 0.045);
-        const needsSeek = Math.abs(video.currentTime - clampedTarget) > tol;
-        // Bias sub-frame paused seeks slightly (+2ms) into the frame presentation window so the decoder paints frame k, not k-1
-        const pausedTarget = !shouldPlay && tol <= 0.005
-            ? Math.min(Math.max(0, vDur - 0.005), clampedTarget + 0.002)
+        const pausedTarget = !shouldPlay
+            ? computePausedFrameTarget(clampedTarget, vDur, tol, ctxRef.current.draft)
             : clampedTarget;
+        const needsSeek = Math.abs(video.currentTime - (shouldPlay ? clampedTarget : pausedTarget)) > tol;
         const decoupled = isDecoupledActive();
 
         video.playbackRate = 1;
@@ -577,7 +599,8 @@ export const useVideoElementSync = ({
             const targetMediaTime = wrapMediaTime(ctxRef.current.draft, currentTimeRef.current, vDur);
             const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
             const pauseTol = wasPlaying && !isExplicitSeek && !wasScrubbing ? 0.25 : (isExplicitSeek && !wasScrubbing ? 0.001 : 0.005);
-            if (Math.abs(video.currentTime - clampedTarget) > pauseTol || video.seeking) seekAndSync(video, targetMediaTime, false, pauseTol);
+            const pausedSeekTarget = computePausedFrameTarget(clampedTarget, vDur, pauseTol, ctxRef.current.draft);
+            if (Math.abs(video.currentTime - pausedSeekTarget) > pauseTol || video.seeking) seekAndSync(video, targetMediaTime, false, pauseTol);
             else if (isDecoupledActive()) syncCompanionAudioToTime(video.currentTime, true);
             return;
         }
@@ -727,11 +750,16 @@ export const useVideoElementSync = ({
         seekAndSync(video, target, ctxRef.current.isPlaying);
     };
 
+    const paintAmbientOnGlide = () => {
+        const v = getActiveVideo();
+        if (v && !v.seeking) paintAmbientCanvas(v, false);
+    };
+
     return {
         videoRef, standbyVideoRef, companionAudioRef, activeVideoRef, audioOutputRef,
         engineStateRef, currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
         ambientCanvases, isCompanionFallback, unlockCompanionAudio,
         handleCompanionAudioError, handleCompanionAudioEnded, handleCompanionAudioLoadedMetadata,
-        refreshAmbientGlow, handleLoadedMetadata, handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
+        refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata, handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
     };
 };

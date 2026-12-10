@@ -23,10 +23,13 @@ const NO_TRAILING_WORDS = new Set([
 
 const NON_SPEECH_BRACKET_RE = /(?:\[[^\]]*\]|\([^)]*\)|[♪♫]+)/g;
 const WHISPER_SPECIAL_TOKEN_RE = /^\[_[^\]]*\]$/;
+const PURE_PUNCT_RE = /^[\s.,!?;:—–\-'"”’()[\]،؛۔؟…]+$/;
 
 export interface WhisperJsonToken {
     text?: string;
     offsets?: { from?: number; to?: number };
+    /** Token-level DTW alignment anchor in centiseconds (`whisper-cli -nfa -dtw`, `-1` when unavailable). */
+    t_dtw?: number;
 }
 
 export interface WhisperJsonSegment {
@@ -39,6 +42,15 @@ interface TimedWord {
     word: string;
     start: number;
     end: number;
+}
+
+interface GroupedDtwWord {
+    word: string;
+    dtwStart: number;
+    dtwEnd: number;
+    hasDtw: boolean;
+    fallbackFrom: number;
+    fallbackTo: number;
 }
 
 export const round1 = (n: number): number => Math.round(n * 10) / 10;
@@ -64,36 +76,157 @@ const appendProportionalWords = (words: TimedWord[], text: string, spanFrom: num
     }
 };
 
+/**
+ * Extracts word timings from Whisper JSON tokens.
+ * Returns `null` when DTW stamps collapse onto a single frame (silence hallucination),
+ * or `TimedWord[]` using DTW centers when present and `offsets` fallback otherwise.
+ */
 const extractTimedWordsFromTokens = (
     tokens: readonly WhisperJsonToken[],
     segFrom: number,
     segTo: number
-): TimedWord[] => {
-    const words: TimedWord[] = [];
+): TimedWord[] | null => {
+    let totalContentTokens = 0;
+    let dtwContentTokens = 0;
+    let minDtwCs = Infinity;
+    let maxDtwCs = -Infinity;
+
+    for (const tok of tokens) {
+        const rawText = typeof tok.text === "string" ? tok.text : "";
+        if (!rawText || WHISPER_SPECIAL_TOKEN_RE.test(rawText.trim())) continue;
+        const cleaned = cleanRawText(rawText);
+        if (!cleaned || PURE_PUNCT_RE.test(cleaned)) continue;
+        totalContentTokens++;
+        if (typeof tok.t_dtw === "number" && Number.isFinite(tok.t_dtw) && tok.t_dtw > 0) {
+            dtwContentTokens++;
+            if (tok.t_dtw < minDtwCs) minDtwCs = tok.t_dtw;
+            if (tok.t_dtw > maxDtwCs) maxDtwCs = tok.t_dtw;
+        }
+    }
+
+    // Silence hallucinations collapse all DTW alignment heads onto the same single frame
+    if (dtwContentTokens >= 3 && maxDtwCs - minDtwCs <= 2) return null;
+
+    const useDtw = dtwContentTokens > 0 && dtwContentTokens >= Math.ceil(totalContentTokens * 0.5);
+    if (!useDtw) {
+        const words: TimedWord[] = [];
+        for (const tok of tokens) {
+            const rawText = typeof tok.text === "string" ? tok.text : "";
+            if (!rawText || WHISPER_SPECIAL_TOKEN_RE.test(rawText.trim())) continue;
+            const cleaned = cleanRawText(rawText);
+            if (!cleaned) continue;
+
+            const rawFrom = Number(tok.offsets?.from) / 1000;
+            const rawTo = Number(tok.offsets?.to) / 1000;
+            const prevEnd = words.length > 0 ? words[words.length - 1]!.end : segFrom;
+            const tokFrom = Number.isFinite(rawFrom) ? Math.min(Math.max(segFrom, rawFrom), segTo) : prevEnd;
+            const tokTo = Number.isFinite(rawTo) ? Math.min(segTo, Math.max(tokFrom, rawTo)) : tokFrom;
+            const startsWithSpace = /^\s/.test(rawText);
+
+            if (cleaned.includes(" ")) {
+                appendProportionalWords(words, cleaned, tokFrom, tokTo);
+                continue;
+            }
+            const prev = words[words.length - 1];
+            if (!startsWithSpace && prev) {
+                prev.word += cleaned;
+                prev.end = Math.max(prev.end, tokTo);
+            } else {
+                words.push({ word: cleaned, start: tokFrom, end: tokTo });
+            }
+        }
+        return words;
+    }
+
+    const grouped: GroupedDtwWord[] = [];
+    const softMin = Math.max(0, segFrom - 0.5);
+    const softMax = segTo + 0.5;
+    let lastDtwSec = segFrom;
+
     for (const tok of tokens) {
         const rawText = typeof tok.text === "string" ? tok.text : "";
         if (!rawText || WHISPER_SPECIAL_TOKEN_RE.test(rawText.trim())) continue;
         const cleaned = cleanRawText(rawText);
         if (!cleaned) continue;
 
-        const rawFrom = Number(tok.offsets?.from) / 1000;
-        const rawTo = Number(tok.offsets?.to) / 1000;
-        const prevEnd = words.length > 0 ? words[words.length - 1]!.end : segFrom;
-        const tokFrom = Number.isFinite(rawFrom) ? Math.min(Math.max(segFrom, rawFrom), segTo) : prevEnd;
-        const tokTo = Number.isFinite(rawTo) ? Math.min(segTo, Math.max(tokFrom, rawTo)) : tokFrom;
         const startsWithSpace = /^\s/.test(rawText);
-
-        if (cleaned.includes(" ")) {
-            appendProportionalWords(words, cleaned, tokFrom, tokTo);
+        const prev = grouped[grouped.length - 1];
+        // Attach pure punctuation without advancing DTW end into trailing silence
+        if (PURE_PUNCT_RE.test(cleaned) && prev && !startsWithSpace) {
+            prev.word += cleaned;
             continue;
         }
-        const prev = words[words.length - 1];
+
+        const rawFrom = Number(tok.offsets?.from) / 1000;
+        const rawTo = Number(tok.offsets?.to) / 1000;
+        const prevFallbackEnd = prev ? prev.fallbackTo : segFrom;
+        const tokFrom = Number.isFinite(rawFrom) ? Math.min(Math.max(segFrom, rawFrom), segTo) : prevFallbackEnd;
+        const tokTo = Number.isFinite(rawTo) ? Math.min(segTo, Math.max(tokFrom, rawTo)) : tokFrom;
+
+        const hasTokDtw = typeof tok.t_dtw === "number" && Number.isFinite(tok.t_dtw) && tok.t_dtw > 0;
+        const rawDtwSec = hasTokDtw ? tok.t_dtw! / 100 : (prev?.hasDtw ? prev.dtwEnd : (tokFrom + tokTo) / 2);
+        const dtwSec = Math.max(lastDtwSec, Math.min(softMax, Math.max(softMin, rawDtwSec)));
+        if (hasTokDtw) lastDtwSec = dtwSec;
+
+        if (cleaned.includes(" ")) {
+            const parts = cleaned.split(" ");
+            const spanStart = Math.max(0, dtwSec - 0.08);
+            const spanEnd = Math.max(spanStart + 0.05, hasTokDtw ? dtwSec + 0.1 * parts.length : tokTo);
+            const totalW = parts.reduce((sum, p) => sum + Math.max(1, p.length), 0);
+            let cur = spanStart;
+            for (let i = 0; i < parts.length; i++) {
+                const part = parts[i]!;
+                const dur = (Math.max(1, part.length) / totalW) * (spanEnd - spanStart);
+                const end = i === parts.length - 1 ? spanEnd : cur + dur;
+                const center = (cur + end) / 2;
+                grouped.push({ word: part, dtwStart: center, dtwEnd: center, hasDtw: true, fallbackFrom: cur, fallbackTo: end });
+                cur = end;
+            }
+            continue;
+        }
+
         if (!startsWithSpace && prev) {
             prev.word += cleaned;
-            prev.end = Math.max(prev.end, tokTo);
+            prev.fallbackTo = Math.max(prev.fallbackTo, tokTo);
+            if (hasTokDtw) {
+                if (!prev.hasDtw) prev.dtwStart = dtwSec;
+                prev.dtwEnd = Math.max(prev.dtwEnd, dtwSec);
+                prev.hasDtw = true;
+            }
         } else {
-            words.push({ word: cleaned, start: tokFrom, end: tokTo });
+            grouped.push({
+                word: cleaned,
+                dtwStart: dtwSec,
+                dtwEnd: dtwSec,
+                hasDtw: hasTokDtw,
+                fallbackFrom: tokFrom,
+                fallbackTo: tokTo,
+            });
         }
+    }
+
+    if (!grouped.length) return [];
+    const starts: number[] = new Array<number>(grouped.length);
+    for (let i = 0; i < grouped.length; i++) {
+        const w = grouped[i]!;
+        if (i === 0) {
+            const floorStart = segFrom <= w.dtwStart ? segFrom : Math.max(0, w.dtwStart - 0.14);
+            starts[0] = Math.max(0, Math.max(floorStart, w.dtwStart - 0.14));
+        } else {
+            const prevW = grouped[i - 1]!;
+            const ideal = Math.max(w.dtwStart - 0.12, (prevW.dtwEnd + w.dtwStart) / 2);
+            starts[i] = Math.max(starts[i - 1]! + 0.04, ideal);
+        }
+    }
+
+    const words: TimedWord[] = [];
+    for (let i = 0; i < grouped.length; i++) {
+        const w = grouped[i]!;
+        const start = starts[i]!;
+        const end = i < grouped.length - 1
+            ? Math.min(starts[i + 1]!, Math.max(start + 0.05, w.dtwEnd + 0.10))
+            : Math.max(start + 0.05, Math.min(segTo >= w.dtwEnd ? segTo : w.dtwEnd + 0.12, w.dtwEnd + 0.12));
+        words.push({ word: w.word, start, end });
     }
     return words;
 };
@@ -107,6 +240,7 @@ const extractWordsFromWhisper = (items: readonly WhisperJsonSegment[]): TimedWor
 
         if (Array.isArray(seg.tokens) && seg.tokens.length > 0) {
             const tokenWords = extractTimedWordsFromTokens(seg.tokens, segFrom, segTo);
+            if (tokenWords === null) continue;
             if (tokenWords.length > 0) {
                 words.push(...tokenWords);
                 continue;

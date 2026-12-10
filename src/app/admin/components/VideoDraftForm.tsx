@@ -2,7 +2,7 @@
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import { del } from "idb-keyval";
-import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
+import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
@@ -36,11 +36,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const exportMenuId = useId();
     const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
-    const [prevIsOutro, setPrevIsOutro] = useState(isOutro);
-    if (isOutro !== prevIsOutro) {
-        setPrevIsOutro(isOutro);
-        if (isOutro && focusedField === 'subtitle') setFocusedField(null);
-    }
 
     const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
     const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -56,7 +51,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const draftRef = useLatestRef(draft);
 
     const hasVideo = !!draft.videoUrl;
-    const outroDur = draft.outroDuration || 5;
     const sceneRoleLabel = isOutro ? "🏁 OUTRO" : getSceneRoleLabel(draft.scenes, activeSceneIndex);
 
     const detectAspectRatioFromMedia = (url: string, videoName: string) => {
@@ -105,7 +99,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     };
 
     const handleHeadlineChange = (val: string) => (isOutro ? onChange({ ...draft, outroCta: val }) : updateActiveSceneText({ title: val }));
-    const handleSubtitleChange = (val: string) => { if (!isOutro) updateActiveSceneText({ subtitle: val }); };
+    const handleSubtitleChange = (val: string) => (isOutro ? onChange({ ...draft, outroPrompt: val }) : updateActiveSceneText({ subtitle: val }));
 
     const getElasticProps = (field: string, expandedFlex: number, idleFlex: number, disabled = false) => {
         const isFocused = focusedField === field;
@@ -119,16 +113,16 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     };
 
     const currentHeadlineValue = isOutro ? (draft.outroCta || "") : (textScene ? textScene.title : (draft.headline || ""));
-    const currentSubtitleValue = isOutro ? `BRANDED OUTRO STINGER (${outroDur}s)` : (textScene ? (textScene.subtitle ?? "") : (draft.subtitle || ""));
+    const currentSubtitleValue = isOutro ? (draft.outroPrompt ?? DEFAULT_OUTRO_PROMPT) : (textScene ? (textScene.subtitle ?? "") : (draft.subtitle || ""));
 
     const ribbonTextFields = [
         {
             key: 'headline' as const,
             fieldId: 'video-headline',
-            ariaLabel: 'Scene headline',
+            ariaLabel: isOutro ? 'Outro closing statement' : 'Scene headline',
             idleFlex: 0.9,
             extraClass: 'tpe-uppercase tpe-video-ribbon-hl',
-            placeholder: isOutro ? "OUTRO CALL TO ACTION..." : `${sceneRoleLabel} HEADLINE...`,
+            placeholder: isOutro ? "OUTRO CLOSING STATEMENT..." : `${sceneRoleLabel} HEADLINE...`,
             value: currentHeadlineValue,
             disabled: false,
             showEmoji: true,
@@ -137,13 +131,13 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
         {
             key: 'subtitle' as const,
             fieldId: 'video-subtitle',
-            ariaLabel: 'Scene subtitle',
+            ariaLabel: isOutro ? 'Outro call to action' : 'Scene subtitle',
             idleFlex: 1.15,
-            extraClass: 'tpe-video-ribbon-sub',
-            placeholder: isOutro ? `Outro stinger screen (${outroDur}s)` : (activeSceneIndex === 0 ? "Hook subheading / juicy punchline..." : `${sceneRoleLabel} subheading...`),
+            extraClass: isOutro ? 'tpe-uppercase tpe-video-ribbon-sub' : 'tpe-video-ribbon-sub',
+            placeholder: isOutro ? "CALL TO ACTION (CLEAR TO HIDE)..." : (activeSceneIndex === 0 ? "Hook subheading / juicy punchline..." : `${sceneRoleLabel} subheading...`),
             value: currentSubtitleValue,
-            disabled: isOutro,
-            showEmoji: !isOutro,
+            disabled: false,
+            showEmoji: true,
             onUpdate: handleSubtitleChange,
         },
     ];
@@ -218,8 +212,8 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             )}
                             <div className="tpe-flex-col tpe-asset-tray-meta">
                                 <div className="tpe-source-row-wrapper">
-                                    <VideoCreditToolbar prefix={draft.creditPrefix || "FOOTAGE:"} onPrefixChange={(p) => onChange({ ...draft, creditPrefix: p })} />
-                                    <input id="input-video-creditName" aria-label="Footage credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="FOOTAGE CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />
+                                    <VideoCreditToolbar prefix={draft.creditPrefix || "CREDIT:"} onPrefixChange={(p) => onChange({ ...draft, creditPrefix: p })} />
+                                    <input id="input-video-creditName" aria-label="Credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />
                                 </div>
                                 <div className="tpe-source-row-wrapper">
                                     <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p) => onChange({ ...draft, sourcePrefix: p })} />

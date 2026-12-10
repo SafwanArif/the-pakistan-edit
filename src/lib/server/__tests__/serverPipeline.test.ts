@@ -2,21 +2,24 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, interpolateKeyframe } from "@/types/news";
+import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, getVideoGradePresetId, interpolateKeyframe, resolveVideoGrade } from "@/types/news";
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
     buildIngestFfmpegArgs,
     buildPreviewProxyFfmpegArgs,
+    buildSpeechChunksFromSilence,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
     createFileWebStream,
     parseCropdetectBoxes,
+    parseFfmpegSilences,
     parseFfmpegProgressPercent,
     parseVideoFrameRate,
     parseWhisperProgressLine,
     resolveDetectedLetterboxCrop,
+    resolveWhisperDtwPreset,
     withExportSlot,
 } from "@/lib/server/videoMedia";
 import {
@@ -26,7 +29,7 @@ import {
     buildSceneFramingPlan,
     escapeFfmpegFilterPath,
 } from "@/lib/server/ffmpegFilters";
-import { build45ProgressBarYExpr, buildProgressBarFilters, buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
+import { build45ProgressBarYExpr, buildAmbientSpillFilter, buildProgressBarFilters, buildSceneFilterStages, buildVideoGradeFilter } from "@/lib/server/ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -227,7 +230,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(sharedOverlayStage.filters.some((f) => f.includes("[ov_u0_1]overlay=0:0"))).toBe(true);
     });
 
-    it("shares a single bilinear pre-scale on dynamic 4:5 dual-spill and bypasses no-op Lanczos on native-res 9:16/16:9", () => {
+    it("samples zoomed/panned [fg_placed] edges directly on dynamic 4:5 dual-spill (zero unzoomed pre-scale) and bypasses no-op Lanczos on native-res 9:16/16:9", () => {
         const dyn45 = createDefaultVideoDraft();
         dyn45.aspectRatio = "4:5";
         dyn45.keyframes = [
@@ -235,9 +238,15 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
             { id: "k2", time: 4, zoom: 80, posX: 50, posY: 50, easing: "smooth" },
         ];
         const dynStage = buildSceneFilterStages(makeSceneFilterCtx(dyn45, { overlayLabel: "ov_u0_0" }));
-        const preScaleFilters = dynStage.filters.filter((f) => f.includes("scale=1080:608:force_original_aspect_ratio=increase:flags=bilinear"));
-        expect(preScaleFilters).toHaveLength(1);
-        expect(preScaleFilters[0]).toContain("split=2[bg_bot_raw_0][bg_top_raw_0]");
+        const joinedDyn = dynStage.filters.join("\n");
+        expect(joinedDyn).not.toContain("scale=1080:608:force_original_aspect_ratio=increase:flags=bilinear");
+        expect(joinedDyn).toContain("split=3[fg_placed_0][bg_bot_raw_0][bg_top_raw_0]");
+        expect(joinedDyn).toMatch(/\[bg_bot_raw_0\]crop=1080:274:0:'max\(0,min\(/);
+        expect(joinedDyn).toMatch(/\[bg_top_raw_0\]crop=1080:274:0:'max\(0,min\(/);
+        expect(joinedDyn).toContain("-274-2))':exact=1");
+        expect(joinedDyn).toContain("+2))':exact=1");
+        expect(joinedDyn).toContain("overlay=0:'max(0,round((");
+        expect(joinedDyn).toContain("y='round((");
 
         // Native 1080x1920 -> 9:16 at 100% zoom bypasses no-op Lanczos scale+crop
         const native916 = createDefaultVideoDraft();
@@ -252,6 +261,30 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         zoomed916.defaultFramingByRatio = { ...zoomed916.defaultFramingByRatio, "9:16": { zoom: 120, posX: 50, posY: 100 } };
         const zoomedStage = buildSceneFilterStages(makeSceneFilterCtx(zoomed916, { srcWidth: 1080, srcHeight: 1920, overlayLabel: "ov_u0_0" }));
         expect(zoomedStage.filters[0]).toContain("flags=lanczos,crop=1080:1920");
+    });
+
+    it("builds exact 1:1 FFmpeg eq color grade filter only on non-neutral drafts after HDR tonemap and before overlays", () => {
+        const neutral = createDefaultVideoDraft();
+        expect(buildVideoGradeFilter(neutral)).toBe("");
+
+        const mobilePop = { ...neutral, gradeGamma: 106, gradeContrast: 105, gradeSaturation: 106 };
+        expect(getVideoGradePresetId(neutral)).toBe("original");
+        expect(getVideoGradePresetId(mobilePop)).toBe("mobile-pop");
+        expect(getVideoGradePresetId({ ...mobilePop, gradeContrast: 110 })).toBe("custom");
+        expect(resolveVideoGrade(mobilePop)).toMatchObject({ gammaPct: 106, contrastPct: 105, saturationPct: 106, isNeutral: false });
+        expect(buildVideoGradeFilter(mobilePop)).toBe(",eq=contrast=1.05:gamma=1.06:saturation=1.06");
+
+        const hdrGraded = buildSceneFilterStages(makeSceneFilterCtx(mobilePop, {
+            srcWidth: 1080, srcHeight: 1920, srcIsHdr: true, overlayLabel: "ov_u0_0",
+        }));
+        const mediaPrepFilter = hdrGraded.filters[0]!;
+        const tonemapPos = mediaPrepFilter.indexOf("tonemap=hable:desat=0");
+        const eqPos = mediaPrepFilter.indexOf(",eq=contrast=1.05:gamma=1.06:saturation=1.06");
+        expect(tonemapPos).toBeGreaterThan(-1);
+        expect(eqPos).toBeGreaterThan(tonemapPos);
+
+        const monoClamped = { ...neutral, gradeSaturation: 0, gradeGamma: Number.NaN, gradeContrast: 999 };
+        expect(buildVideoGradeFilter(monoClamped)).toBe(",eq=contrast=1.30:saturation=0.00");
     });
 });
 
@@ -431,9 +464,12 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
 
         const videoStage = buildSceneFilterStages(ctx);
         const videoJoined = videoStage.filters.join("\n");
-        expect(videoJoined).toContain("crop=1920:816:0:132,zscale=t=linear");
+        expect(videoJoined).toContain("crop=1920:816:0:132:exact=1,zscale=t=linear");
         // 4:5 Contain on 1920x816 resolves hContain = 459 -> snapped even boxH = 460 (not uncropped 16:9 608)
         expect(videoJoined).toContain("scale=1080:460");
+
+        const oddTrimStage = buildSceneFilterStages({ ...ctx, srcIsHdr: false, srcCrop: { x: 0, y: 133, width: 1920, height: 815 } });
+        expect(oddTrimStage.filters.join("\n")).toContain("crop=1920:815:0:133:exact=1");
 
         const imageCtx = { ...ctx, isImage: true, srcIsHdr: false };
         const imageStage = buildSceneFilterStages(imageCtx);
@@ -495,5 +531,67 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         const noAudio = buildPreviewProxyFfmpegArgs("master.mp4", "master.mp4.tpe-preview.mp4", 60, false).join(" ");
         expect(noAudio).toContain("-an -sn -dn");
         expect(noAudio).toContain("-g 60 -keyint_min 60");
+    });
+
+    it("parses speech-band silencedetect intervals, isolates long non-speech gaps against Whisper 30s drift, and resolves DTW presets", () => {
+        const stderr = [
+            "[Parsed_silencedetect_2] silence_start: 11.4",
+            "[Parsed_silencedetect_2] silence_end: 40.8 | silence_duration: 29.4",
+            "[Parsed_silencedetect_2] silence_start: 58.6",
+            "[Parsed_silencedetect_2] silence_end: 59.8 | silence_duration: 1.2",
+            "[Parsed_silencedetect_2] silence_start: 72.8",
+            "[Parsed_silencedetect_2] silence_end: 74.8 | silence_duration: 2.0",
+            "[Parsed_silencedetect_2] silence_start: 98.5",
+        ].join("\n");
+        const silences = parseFfmpegSilences(stderr, 101.7);
+        expect(silences).toEqual([
+            { start: 11.4, end: 40.8 },
+            { start: 58.6, end: 59.8 },
+            { start: 72.8, end: 74.8 },
+            { start: 98.5, end: 101.7 },
+        ]);
+
+        const chunks = buildSpeechChunksFromSilence(silences, 101.7);
+        // Must split before/after the 29.4s gap and split dialogue windows at <=24s boundaries without overlap
+        expect(chunks).toHaveLength(4);
+        expect(chunks[0]!.start).toBe(0);
+        expect(chunks[0]!.end).toBeCloseTo(11.65, 2);
+        expect(chunks[1]!.start).toBeCloseTo(40.55, 2);
+        for (let i = 1; i < chunks.length; i++) {
+            expect(chunks[i]!.start).toBeGreaterThanOrEqual(chunks[i - 1]!.end);
+            expect(chunks[i]!.end - chunks[i]!.start).toBeLessThanOrEqual(24.5);
+        }
+
+        // All-silent clip must still produce a single fallback window rather than empty array
+        expect(buildSpeechChunksFromSilence([{ start: 0, end: 45 }], 45)).toEqual([{ start: 0, end: 45 }]);
+
+        expect(resolveWhisperDtwPreset("ggml-small.bin")).toBe("small");
+        expect(resolveWhisperDtwPreset("ggml-large-v3-turbo-q8_0.bin")).toBe("large.v3.turbo");
+        expect(resolveWhisperDtwPreset("ggml-medium.en.bin")).toBe("medium.en");
+        expect(resolveWhisperDtwPreset("custom-model.bin")).toBeNull();
+    });
+
+    it("builds 1:1 3-tier Gaussian ambient blur + scrim filters matching AmbientBlurStack geometry", () => {
+        const bot = buildAmbientSpillFilter(1080, "fg_src", "bg_spill", 274, 334, 744, false).join("\n");
+        expect(bot).toContain("gblur=sigma=12");
+        expect(bot).toContain("gblur=sigma=6");
+        expect(bot).toContain("gblur=sigma=1.5");
+        expect(bot).toContain("lutyuv=y='16+(val-16)*0.55':u='128+(val-128)*1.55'");
+        expect(bot).toContain("lutyuv=y='16+(val-16)*0.75':u='128+(val-128)*1.30'");
+        expect(bot).toContain("alphamerge");
+        expect(bot).toContain("pad=1080:744:0:0:color=black[bg_spill]");
+        expect(bot).not.toContain("boxblur");
+        expect(bot).not.toContain("brightness=-0.22");
+
+        const topPadded = buildAmbientSpillFilter(1080, "fg_top", "bg_top", 274, 0, 420, true).join("\n");
+        expect(topPadded).toContain("(359-Y)");
+        expect(topPadded).toContain("(271-Y)");
+        expect(topPadded).toContain("(179-Y)");
+        expect(topPadded).toContain("overlay=0:88:format=yuv420");
+        expect(topPadded).toContain("overlay=0:180:format=yuv420");
+        expect(topPadded).toContain("pad=1080:420:0:60:color=black[bg_top]");
+
+        const topCropped = buildAmbientSpillFilter(1080, "fg_top", "bg_top", 274, 0, 120, true).join("\n");
+        expect(topCropped).toContain(",crop=1080:120:0:240[bg_top]");
     });
 });

@@ -192,9 +192,9 @@ export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: Video
     if (is45) {
         if (preset === 'center') return { justify: 'center', top: '200px', bottom: '200px' };
         if (preset === 'top') return { justify: 'flex-start', top: '200px', bottom: '160px' };
-        return { justify: 'flex-end', top: '160px', bottom: '200px' };
+        return { justify: 'flex-end', top: '160px', bottom: '115px' };
     }
     if (preset === 'center') return { justify: 'center', top: is916 ? '200px' : '100px', bottom: is916 ? '200px' : '100px' };
     if (preset === 'top') return { justify: 'flex-start', top: is916 ? '390px' : '260px', bottom: '140px' };
-    return { justify: 'flex-end', top: is916 ? '200px' : '120px', bottom: is916 ? '460px' : '160px' };
+    return { justify: 'flex-end', top: is916 ? '200px' : '120px', bottom: is916 ? '460px' : '125px' };
 };

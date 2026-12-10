@@ -118,7 +118,7 @@ export const measureMotionAnchorsFromDom = (rootEl: HTMLElement): MeasuredMotion
     const svgRect = svgEl.getBoundingClientRect();
     if (svgRect.width <= 0 || svgRect.height <= 0) return null;
     const logoScale = svgRect.width / 72;
-    const dotCenterX = svgRect.left - cardRect.left + 44 * logoScale;
+    const dotCenterX = svgRect.left - cardRect.left + 45.25 * logoScale;
     const dotCenterY = svgRect.top - cardRect.top + 39 * logoScale;
     const wordmarkOriginX = svgRect.left - cardRect.left + 36 * logoScale;
     const wordmarkOriginY = svgRect.top - cardRect.top + 55 * logoScale;
@@ -228,13 +228,15 @@ const drawWordmarkFrame = (
         ctx.font = `800 ${(fontPx * scale).toFixed(2)}px ${family}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "alphabetic";
-        ctx.letterSpacing = `${fontPx * trackEm * scale}px`;
+        const trackPx = fontPx * trackEm * scale;
+        ctx.letterSpacing = `${trackPx}px`;
+        const textX = cx + trackPx / 2;
         const textY = oy + (baseY + (1 - p) * 2.5) * scale;
         let fill: string | CanvasGradient = baseColor;
         if (sheenProgress >= 0 && sheenProgress < 1) {
             // Match SVG linearGradient objectBoundingBox (0%,0% -> 100%,20% LTR / reversed RTL) per text line
             const m = ctx.measureText(text);
-            const halfW = Math.max(1, m.width / 2);
+            const halfW = Math.max(1, (m.width - trackPx) / 2);
             const ascent = m.actualBoundingBoxAscent || fontPx * scale * 0.75;
             const descent = m.actualBoundingBoxDescent || fontPx * scale * 0.15;
             const topY = textY - ascent;
@@ -249,7 +251,7 @@ const drawWordmarkFrame = (
             fill = grad;
         }
         ctx.fillStyle = fill;
-        ctx.fillText(text, cx, textY);
+        ctx.fillText(text, textX, textY);
         ctx.restore();
     };
     drawLine("PAKISTAN", 13, anchors.pakistanFont, 0.02, 0, -16, 23, wipe.p1, anchors.accentColor, "#fff7df", -0.22 + sheenProgress * 1.44);

@@ -9,7 +9,7 @@ import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSync
 import { VideoCard } from "@/components/templates/VideoCard/index";
 import { getInitialMediaAspect, hasHorizontalPanSlack, hasVerticalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { PlayIcon, PauseIcon, MobileScenesIcon } from "@/components/icons/TPEIcons";
+import { PlayIcon, PauseIcon, MobileScenesIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useFitScale } from "../hooks/useContainerScale";
@@ -78,7 +78,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const [isHookHandleDragging, setIsHookHandleDragging] = useState(false);
     const effectiveIsScrubbing = isScrubbing || externalIsScrubbing;
     const [scrubTime, setScrubTime] = useState<number | null>(null);
-    const [activeToolTab, setActiveToolTab] = useState<'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume' | null>(null);
+    const [activeToolTab, setActiveToolTab] = useState<'layout' | 'keyframes' | 'subtitles' | 'motion' | 'master' | null>(null);
     const [kfEditSide, setKfEditSide] = useState<'post' | 'pre'>('post');
     const [starPreviewNonce, setStarPreviewNonce] = useState(0);
     const [sheenPreviewNonce, setSheenPreviewNonce] = useState(0);
@@ -97,10 +97,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const transcribe = useWhisperTranscribe(draft, updateDraft);
     const wasPlayingBeforeScrubRef = useRef(false);
     const optimisticPlayingRef = useRef(isPlaying);
+    const lastNonZeroVolumeRef = useRef(draft.volume && draft.volume > 0 ? draft.volume : 1);
     const draftRef = useRef(draft);
     useLayoutEffect(() => {
         optimisticPlayingRef.current = isPlaying;
         draftRef.current = draft;
+        if ((draft.volume ?? 1) > 0) lastNonZeroVolumeRef.current = draft.volume ?? 1;
     }, [isPlaying, draft]);
     const timeInputRef = useRef<HTMLInputElement>(null);
     const telemetryBtnRef = useRef<HTMLButtonElement>(null);
@@ -159,6 +161,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const zoomMax = 200;
 
     const isCurrentlyMuted = draft.isMuted ?? isMuted;
+    const effectiveVolume = isCurrentlyMuted ? 0 : (draft.volume ?? 1);
+    const volumePercent = Math.round(effectiveVolume * 100);
     const timelineStruct = getTimelineStructure(draft.scenes);
     const masterClipDur = getMasterClipDuration(draft);
     const sceneBounds = getSceneBoundaries(draft.scenes);
@@ -200,7 +204,24 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         optimisticPlayingRef.current = !optimisticPlayingRef.current;
         togglePlay();
     };
-    const handleToggleToolTab = (tab: 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume') => {
+    const handleToggleMute = () => {
+        const shouldUnmute = isCurrentlyMuted || (draft.volume ?? 1) <= 0;
+        if (shouldUnmute) {
+            const restoredVol = lastNonZeroVolumeRef.current > 0 ? lastNonZeroVolumeRef.current : 1;
+            updateDraft({ ...draft, volume: restoredVol, isMuted: false });
+        } else {
+            lastNonZeroVolumeRef.current = draft.volume ?? 1;
+            updateDraft({ ...draft, isMuted: true });
+        }
+    };
+    const handleVolumeChange = (rawValue: string) => {
+        const volume = parseFloat(rawValue);
+        if (!Number.isFinite(volume)) return;
+        const clamped = clamp(volume, 0, 1);
+        if (clamped > 0) lastNonZeroVolumeRef.current = clamped;
+        updateDraft({ ...draft, volume: clamped, isMuted: clamped === 0 });
+    };
+    const handleToggleToolTab = (tab: 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'master') => {
         setActiveToolTab((p) => (p === tab ? null : tab));
     };
     const handleKeyframesToggle = () => handleToggleToolTab('keyframes');
@@ -401,7 +422,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         };
     }), [draft.scenes, duration, timelineStruct.hasReHook, timelineStruct.storyIdx]);
 
-    const getLiveShortcutTime = () => (isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime);
+    const getLiveShortcutTime = () => (!isScrubbing && liveClock ? liveClock.getTime() : activeDisplayTime);
 
     const handleFrameStep = (direction: -1 | 1) => {
         if (isPlaying) {
@@ -699,11 +720,39 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                             </div>
                         )}
                     </div>
+                    <div className="tpe-flex-row tpe-transport-volume" data-keep-tool-tab="true" role="group" aria-label="Master volume">
+                        <button
+                            type="button"
+                            aria-pressed={volumePercent === 0}
+                            aria-label={volumePercent === 0 ? "Unmute Audio" : "Mute Audio"}
+                            onClick={handleToggleMute}
+                            className="tpe-transport-vol-btn"
+                            data-muted={volumePercent === 0 || undefined}
+                            title={volumePercent === 0 ? "Unmute Audio" : "Mute Audio"}
+                        >
+                            {volumePercent === 0 ? <VolumeMuteIcon width={12} height={12} aria-hidden="true" /> : <VolumeIcon width={12} height={12} aria-hidden="true" />}
+                        </button>
+                        <input
+                            type="range"
+                            aria-label="Master volume"
+                            aria-valuetext={`${volumePercent}%`}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={effectiveVolume}
+                            onChange={(e) => handleVolumeChange(e.target.value)}
+                            className="tpe-transport-vol-range"
+                            title={`Master volume (${volumePercent}%) — 0% mutes preview & export`}
+                        />
+                        <span aria-hidden="true" className="tpe-tabular-nums tpe-transport-vol-pct" data-muted={volumePercent === 0 || undefined}>
+                            {volumePercent}%
+                        </span>
+                    </div>
                 </div>
 
                 {/* Unified Camera, Keyframes & Framing Row */}
                 <StudioFramingControls
-                    draft={draft} duration={duration} aspectRatio={draft.aspectRatio} defaultFraming={defaultFraming} isPlaying={isPlaying && !effectiveIsScrubbing} liveClock={liveClock} isCurrentlyMuted={isCurrentlyMuted} isTopBox45={isTopBox45} isLetterboxActive={isLetterboxActive} canPanDefault={canPanDefault} canPanActive={canPanActive} canPanYDefault={canPanYDefault} canPanYActive={canPanYActive}
+                    draft={draft} duration={duration} aspectRatio={draft.aspectRatio} defaultFraming={defaultFraming} isPlaying={isPlaying && !effectiveIsScrubbing} liveClock={liveClock} isTopBox45={isTopBox45} isLetterboxActive={isLetterboxActive} canPanDefault={canPanDefault} canPanActive={canPanActive} canPanYDefault={canPanYDefault} canPanYActive={canPanYActive}
                     activeFraming={activeFraming} zoomMin={zoomMin} zoomMax={zoomMax}
                     existingKeyframeIndex={existingKeyframeIndex} activePreTime={activeKf?.easing === 'snap' ? (activeKf.pre?.time ?? activeKf.time) : undefined} activePostTime={activeKf?.time} activeKeyframeEasing={activeKf?.easing}
                     kfEditSide={effectiveEditSide} activeDisplayTime={activeDisplayTime} storyStart={timelineStruct.preStoryDur} activeToolTab={activeToolTab} onToggleToolTab={handleToggleToolTab} onCloseToolTab={handleCloseToolTab} seekTo={seekTo} onUpdateDraft={updateDraft}

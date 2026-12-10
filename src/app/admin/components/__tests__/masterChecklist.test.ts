@@ -98,6 +98,16 @@ describe("getMasterChecklistItems", () => {
         expect(fixedNoReHook?.scenes[0]?.fadeOut).toBe(true);
         expect(fixedNoReHook?.scenes[1]?.fadeIn).toBe(true);
     });
+
+    it("flags 0% volume as muted in lufs-audio checklist item and restores volume=1 on Fix", () => {
+        const zeroVolDraft = makeDraft({ volume: 0, isMuted: false, normalizeAudio: true });
+        const audioItem = getMasterChecklistItems(zeroVolDraft).find((i) => i.id === "lufs-audio");
+        expect(audioItem?.passed).toBe(false);
+        const fixed = audioItem?.onFix?.(zeroVolDraft);
+        expect(fixed?.isMuted).toBe(false);
+        expect(fixed?.volume).toBe(1);
+        expect(fixed?.normalizeAudio).toBe(true);
+    });
 });
 
 describe("getSceneCheckItems & normalizeEditorialPrefix (Portion E Stage 2)", () => {

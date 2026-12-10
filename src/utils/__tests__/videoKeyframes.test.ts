@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, interpolateKeyframe, type VideoDraft, type VideoKeyframe } from "../../types/news";
+import { applyScenesWithRipple, createDefaultVideoDraft, interpolateKeyframe, rippleKeyframesForScenes, type VideoDraft, type VideoKeyframe } from "../../types/news";
 import {
     findParkedKeyframe,
     toggleKeyframeEasing,
@@ -169,5 +169,59 @@ describe("videoKeyframes pure mutation engine", () => {
         });
         // Timeline 0.055 -> media 10.075s -> snaps to media 10.08s -> timeline 0.06s
         expect(nudged?.seekTime).toBeCloseTo(0.06, 6);
+    });
+
+    it("ripples Story keyframes & snap PRE times cleanly when inserting or deleting a Re-Hook or resizing Hook", () => {
+        const baseScenes = [
+            { id: "scene-1", title: "Hook", duration: 7.5 },
+            { id: "scene-2", title: "Story", duration: 50 },
+        ];
+        const baseKfs: VideoKeyframe[] = [
+            { id: "kf-hook", time: 3.0, zoom: 120, posX: 50, easing: "smooth" },
+            { id: "kf-cut", time: 7.5, zoom: 140, posX: 40, easing: "snap", pre: { zoom: 120, posX: 50 } },
+            { id: "kf-story", time: 12.5, zoom: 100, posX: 50, easing: "snap", pre: { time: 7.5, zoom: 140, posX: 40 } },
+        ];
+        const baseDraft = { ...makeDraft(baseKfs), scenes: baseScenes };
+
+        // 1. Insert 2.5s Re-Hook after 7.5s Hook -> Hook kf stays 3.0s; Story boundary & interior + PRE shift +2.5s
+        const withRehookScenes = [
+            baseScenes[0]!,
+            { id: "rehook-1", title: "Re-Hook", duration: 2.5, shareHookText: true },
+            baseScenes[1]!,
+        ];
+        const withRehook = applyScenesWithRipple(baseDraft, withRehookScenes);
+        expect(withRehook.keyframes?.map((k) => k.time)).toEqual([3.0, 10.0, 15.0]);
+        expect(withRehook.keyframes?.[2]?.easing === "snap" && withRehook.keyframes[2].pre?.time).toBe(10.0);
+
+        // 2. Deleting Re-Hook drops keyframes inside Re-Hook, collapses cross-scene PRE onto 7.5s, shifts Story back -2.5s
+        const editedWithRehook: VideoKeyframe[] = [
+            { id: "kf-hook", time: 3.0, zoom: 120, posX: 50, easing: "smooth" },
+            { id: "kf-in-rehook", time: 8.5, zoom: 160, posX: 60, easing: "smooth" },
+            { id: "kf-story-cross", time: 11.5, zoom: 110, posX: 50, easing: "snap", pre: { time: 9.0, zoom: 160, posX: 60 } },
+            { id: "kf-story", time: 15.0, zoom: 100, posX: 50, easing: "snap", pre: { time: 12.5, zoom: 110, posX: 50 } },
+        ];
+        const afterDelete = applyScenesWithRipple({ ...withRehook, keyframes: editedWithRehook }, baseScenes);
+        expect(afterDelete.keyframes?.map((k) => k.id)).toEqual(["kf-hook", "kf-story-cross", "kf-story"]);
+        expect(afterDelete.keyframes?.map((k) => k.time)).toEqual([3.0, 9.0, 12.5]);
+        expect(afterDelete.keyframes?.[1]?.easing === "snap" && afterDelete.keyframes[1].pre?.time).toBe(7.5);
+        expect(afterDelete.keyframes?.[2]?.easing === "snap" && afterDelete.keyframes[2].pre?.time).toBe(10.0);
+
+        // 3. Resizing Hook (7.5s -> 4.0s) shifts Story keyframes -3.5s and clamps Hook keyframes past 4.0s
+        const clampedHookDraft = {
+            ...baseDraft,
+            keyframes: [
+                { id: "kf-late-hook", time: 6.0, zoom: 120, posX: 50, easing: "smooth" as const },
+                ...baseKfs.slice(1),
+            ],
+        };
+        const resized = applyScenesWithRipple(clampedHookDraft, [
+            { id: "scene-1", title: "Hook", duration: 4.0 },
+            { id: "scene-2", title: "Story", duration: 50 },
+        ]);
+        expect(resized.keyframes?.map((k) => k.time)).toEqual([4.0, 4.0, 9.0]);
+
+        // 4. Non-timing scene edit preserves keyframes array reference (zero churn)
+        const renamedScenes = baseScenes.map((s, i) => (i === 0 ? { ...s, title: "NEW HOOK" } : s));
+        expect(rippleKeyframesForScenes(baseKfs, baseScenes, renamedScenes)).toBe(baseKfs);
     });
 });

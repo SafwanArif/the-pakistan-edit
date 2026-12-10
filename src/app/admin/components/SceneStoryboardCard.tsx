@@ -7,6 +7,7 @@ import {
     round2,
     shouldShowSceneSubtitles,
     type ResolvedSceneFade,
+    type SourceFrameIndex,
     type SubtitleSegment,
     type TimelineScene,
     type VideoDraft,
@@ -20,7 +21,7 @@ import { FadePresetControl, SceneChecklistPopover } from "./SceneChecklistPopove
 import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { useNativePopover } from "./EditorialTools";
-import { ChecklistIcon, CloseIcon } from "@/components/icons/TPEIcons";
+import { ChecklistIcon, CloseIcon, UploadIcon } from "@/components/icons/TPEIcons";
 
 const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = ({ value, sceneId, onCommit }) => {
     const buffered = useBufferedInput({
@@ -37,7 +38,7 @@ const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (
             {...buffered.baseInputProps}
             inputMode="url"
             aria-label="Scene media override URL"
-            placeholder="Override URL or upload clip/photo..."
+            placeholder="Paste clip/photo URL..."
             value={buffered.draftText ?? value}
             onFocus={(e) => buffered.handleFocus(e, value)}
             className="tpe-scene-broll-input"
@@ -84,6 +85,7 @@ interface SceneStoryboardCardProps {
     videoDuration?: number;
     clipDuration?: number;
     frameStepSec?: number;
+    sourceFrameIndex?: SourceFrameIndex;
     mediaStart?: number;
     loopAnchorStart?: number;
     audioPeaks?: readonly number[];
@@ -156,6 +158,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     videoDuration,
     clipDuration,
     frameStepSec,
+    sourceFrameIndex,
     mediaStart,
     loopAnchorStart,
     audioPeaks,
@@ -189,6 +192,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     onSeekSceneSubtitle,
 }) => {
     const checklistPop = useNativePopover();
+    const mediaPop = useNativePopover();
     const handleCommitDuration = (nextDur: number) => onUpdateScene(idx, { duration: nextDur });
     const handleChecklistUpdate = (patch: Partial<TimelineScene>) => onUpdateScene(idx, patch);
     const handleSeekSub = (ms: number) => onSeekSceneSubtitle(idx, ms);
@@ -275,6 +279,100 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             </div>
                         </>
                     )}
+                    {idx > 0 && (
+                        <>
+                            <button
+                                type="button"
+                                popoverTarget={mediaPop.popoverId}
+                                className="tpe-asset-btn tpe-icon-btn"
+                                data-active={Boolean(scene.mediaUrl) || mediaPop.open}
+                                aria-label={scene.mediaUrl ? "Custom scene media attached — edit or revert" : "Override scene media (Upload or URL)"}
+                                aria-expanded={mediaPop.open}
+                                aria-haspopup="dialog"
+                                style={mediaPop.triggerStyle}
+                                title={scene.mediaUrl ? "Custom clip/photo attached — click to edit, mute, or revert" : "Override scene clip/photo (Upload or URL)"}
+                            >
+                                <UploadIcon width={12} height={12} />
+                            </button>
+                            <div
+                                id={mediaPop.popoverId}
+                                popover="auto"
+                                role="dialog"
+                                aria-label="Scene media override"
+                                onClick={stopEventPropagation}
+                                onKeyDown={stopEventPropagation}
+                                onToggle={mediaPop.onToggle}
+                                data-anchor-pos="bottom-end"
+                                className="tpe-popover-surface tpe-scene-broll-popover"
+                                style={mediaPop.popoverStyle}
+                            >
+                                <div className="tpe-row-between tpe-scene-broll-pop-head">
+                                    <span className="tpe-scene-broll-tag" data-custom={Boolean(scene.mediaUrl)}>
+                                        {scene.mediaUrl ? "CUSTOM MEDIA" : "MASTER CLIP"}
+                                    </span>
+                                    <div className="tpe-flex-row tpe-scene-broll-pop-actions">
+                                        {isVideoMode && Boolean(scene.mediaUrl) && (
+                                            <button
+                                                type="button"
+                                                aria-pressed={Boolean(scene.muteAudio)}
+                                                onClick={() => onUpdateScene(idx, { muteAudio: !scene.muteAudio })}
+                                                className="tpe-mode-btn tpe-scene-pill-btn"
+                                                data-active={Boolean(scene.muteAudio)}
+                                                title="Mute or unmute custom B-roll clip audio for this scene"
+                                            >
+                                                {scene.muteAudio ? "🔇 MUTED" : "🔊 AUDIO"}
+                                            </button>
+                                        )}
+                                        {scene.mediaUrl && (
+                                            <button
+                                                type="button"
+                                                aria-label="Revert to master clip"
+                                                onClick={(e) => {
+                                                    onUpdateScene(idx, { mediaUrl: undefined, mediaName: undefined, muteAudio: undefined, ...(hasVideo ? { mediaType: 'video' } : {}) });
+                                                    (e.currentTarget.closest('[popover]') as HTMLElement | null)?.hidePopover?.();
+                                                }}
+                                                className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn"
+                                                data-size="xs"
+                                                title="Revert to master clip"
+                                            >
+                                                ✕
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                                <div className="tpe-flex-row tpe-scene-broll-bar" data-custom={Boolean(scene.mediaUrl)}>
+                                    <SceneMediaUrlInput
+                                        value={scene.mediaUrl || ''}
+                                        sceneId={scene.id}
+                                        onCommit={(nextUrl) => {
+                                            const isImplicitImage = Boolean(nextUrl && (/^data:image\//i.test(nextUrl) || /\.(png|jpe?g|webp|gif|svg|avif)(?:[?#]|$)/i.test(nextUrl)));
+                                            onUpdateScene(idx, {
+                                                mediaUrl: nextUrl,
+                                                mediaName: undefined,
+                                                ...(isImplicitImage ? { mediaType: 'image' as const } : hasVideo && !nextUrl ? { mediaType: 'video' as const } : {}),
+                                            });
+                                        }}
+                                    />
+                                    <label className="tpe-upload-label tpe-scene-broll-upload" title="Upload custom video or photo for this angle">
+                                        UPLOAD
+                                        <input
+                                            type="file"
+                                            className="tpe-sr-only"
+                                            accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,image/png,image/jpeg,image/webp"
+                                            onChange={(e) => {
+                                                const f = e.target.files?.[0];
+                                                if (f) {
+                                                    onSceneMediaUpload(idx, f);
+                                                    (e.currentTarget.closest('[popover]') as HTMLElement | null)?.hidePopover?.();
+                                                }
+                                                e.target.value = '';
+                                            }}
+                                        />
+                                    </label>
+                                </div>
+                            </div>
+                        </>
+                    )}
                     <div className="tpe-mode-cluster tpe-scene-media-cluster" role="group" aria-label="Scene media mode">
                         <button type="button" aria-pressed={isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={isVideoMode} onClick={() => { if (!isVideoMode) onUpdateScene(idx, { mediaType: 'video' }); }} title="Loop native video footage">🎬 VIDEO</button>
                         <button type="button" aria-pressed={!isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={!isVideoMode} onClick={() => { if (isVideoMode) onUpdateScene(idx, { mediaType: 'image' }); }} title="Kinetic Ken Burns drift (100% to 104% continuous zoom)">🖼️ PHOTO</button>
@@ -298,8 +396,16 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                 <div className="tpe-flex-row tpe-scene-meta-actions">
                     {!isVideoMode && <span className="tpe-scene-kb-badge">KEN BURNS ✨</span>}
                     {Boolean(hasSubtitles && bounds) && (
-                        <button type="button" aria-expanded={isSubsOpen} className="tpe-mode-btn tpe-scene-pill-btn tpe-tabular-nums" data-active={isSubsOpen} onClick={() => onToggleSubs(idx)} title="View & edit subtitles playing during this angle card">
-                            {cardCcOn ? `💬 CC (${cardSubs.length})` : "💬 CC · OFF"}
+                        <button
+                            type="button"
+                            aria-expanded={isSubsOpen}
+                            className="tpe-mode-btn tpe-scene-pill-btn tpe-scene-cc-btn tpe-tabular-nums"
+                            data-active={cardCcOn}
+                            data-open={isSubsOpen || undefined}
+                            onClick={() => onToggleSubs(idx)}
+                            title={cardCcOn ? "Subtitles ON for this card — click to view or toggle" : "Subtitles OFF for this card — click to enable"}
+                        >
+                            {cardSubs.length > 0 ? `💬 CC (${cardSubs.length})` : "💬 CC"}
                         </button>
                     )}
                     {idx === 0 && (
@@ -397,6 +503,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         clipDuration={clipDuration ?? videoDuration}
                         maxDuration={maxDur}
                         frameStepSec={frameStepSec}
+                        sourceFrameIndex={sourceFrameIndex}
                         currentMediaTime={currentMediaTime}
                         getLiveMediaTime={getLiveMediaTime}
                         isCardActive={isSceneActive}
@@ -419,55 +526,6 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     onUpdate={onUpdateScene}
                 />
             </div>
-
-            {/* Per-Scene Media Override (Scenes 02+) */}
-            {idx > 0 && (
-                <div className="tpe-flex-row tpe-scene-broll-bar" data-custom={Boolean(scene.mediaUrl)} onClick={stopEventPropagation}>
-                    <span className="tpe-scene-broll-tag" data-custom={Boolean(scene.mediaUrl)}>
-                        {scene.mediaUrl ? 'CUSTOM' : 'MASTER'}
-                    </span>
-                    <SceneMediaUrlInput
-                        value={scene.mediaUrl || ''}
-                        sceneId={scene.id}
-                        onCommit={(nextUrl) => {
-                            const isImplicitImage = Boolean(nextUrl && (/^data:image\//i.test(nextUrl) || /\.(png|jpe?g|webp|gif|svg|avif)(?:[?#]|$)/i.test(nextUrl)));
-                            onUpdateScene(idx, {
-                                mediaUrl: nextUrl,
-                                mediaName: undefined,
-                                ...(isImplicitImage ? { mediaType: 'image' as const } : hasVideo && !nextUrl ? { mediaType: 'video' as const } : {}),
-                            });
-                        }}
-                    />
-                    <label className="tpe-upload-label tpe-scene-broll-upload" title="Upload custom video or photo for this angle">
-                        UPLOAD
-                        <input type="file" className="tpe-sr-only" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,image/png,image/jpeg,image/webp" onChange={(e) => { const f = e.target.files?.[0]; if (f) onSceneMediaUpload(idx, f); e.target.value = ''; }} />
-                    </label>
-                    {isVideoMode && Boolean(scene.mediaUrl) && (
-                        <button
-                            type="button"
-                            aria-pressed={Boolean(scene.muteAudio)}
-                            onClick={() => onUpdateScene(idx, { muteAudio: !scene.muteAudio })}
-                            className="tpe-mode-btn tpe-scene-pill-btn"
-                            data-active={Boolean(scene.muteAudio)}
-                            title="Mute or unmute custom B-roll clip audio for this scene"
-                        >
-                            {scene.muteAudio ? "🔇 MUTED" : "🔊 AUDIO"}
-                        </button>
-                    )}
-                    {scene.mediaUrl && (
-                        <button
-                            type="button"
-                            aria-label="Revert to master clip"
-                            onClick={() => onUpdateScene(idx, { mediaUrl: undefined, mediaName: undefined, muteAudio: undefined, ...(hasVideo ? { mediaType: 'video' } : {}) })}
-                            className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn"
-                            data-size="xs"
-                            title="Revert to master clip"
-                        >
-                            ✕
-                        </button>
-                    )}
-                </div>
-            )}
         </div>
     );
 }, (prev, next) =>
@@ -488,6 +546,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.videoDuration === next.videoDuration
     && prev.clipDuration === next.clipDuration
     && prev.frameStepSec === next.frameStepSec
+    && prev.sourceFrameIndex === next.sourceFrameIndex
     && prev.mediaStart === next.mediaStart
     && prev.loopAnchorStart === next.loopAnchorStart
     && prev.audioPeaks === next.audioPeaks

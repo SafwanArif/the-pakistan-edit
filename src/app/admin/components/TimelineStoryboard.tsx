@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type VideoDraft, type TimelineScene, timelineTimeToMediaTime, getMasterClipDuration, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveNativeFrameFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round2 } from "@/types/news";
+import { type VideoDraft, type TimelineScene, applyScenesWithRipple, timelineTimeToMediaTime, getMasterClipDuration, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveNativeFrameFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round2 } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -260,7 +260,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         if (!prev) return;
         if ('mediaUrl' in patch && patch.mediaUrl !== prev.mediaUrl) releaseSceneMedia(prev.mediaUrl);
         updated[index] = { ...prev, ...patch };
-        onChangeRef.current({ ...curDraft, scenes: updated });
+        onChangeRef.current(applyScenesWithRipple(curDraft, updated));
     }, []);
 
     const updateSceneById = useCallback((sceneId: string, patch: Partial<TimelineScene>): boolean => {
@@ -281,7 +281,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         ingestAbortsRef.current.delete(removed.id);
         setOpenSubSceneId((prev) => (prev === removed.id ? null : prev));
         setOpenChecklistSceneId((prev) => (prev === removed.id ? null : prev));
-        onChangeRef.current({ ...curDraft, scenes: curScenes.filter((_, i) => i !== index) });
+        onChangeRef.current(applyScenesWithRipple(curDraft, curScenes.filter((_, i) => i !== index)));
     }, []);
 
     const setSceneOffset = useCallback((sceneIdx: number, nextOffset?: number, snapToStart = false) => {
@@ -294,7 +294,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         updateScene(sceneIdx, { duration: nextDuration });
         if (snapToEnd) {
             const start = sceneBoundariesRef.current[sceneIdx]?.start ?? 0;
-            const stepMargin = Math.max(0.04, frameStepSecRef.current);
+            const stepMargin = frameStepSecRef.current > 0 ? frameStepSecRef.current : 1 / 30;
             seekToRef.current(start + Math.max(0, nextDuration - stepMargin));
         }
     }, [updateScene]);
@@ -302,7 +302,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const handleAddScene = () => {
         const curDraft = draftRef.current;
         const curScenes = curDraft.scenes || [];
-        onChange({ ...curDraft, scenes: [...curScenes, { id: `scene-${generateShortId()}`, title: `KEY ANGLE ${curScenes.length + 1}: STRATEGIC ANALYSIS`, subtitle: "Verified intelligence breakdown and future market impact.", duration: 15, mediaType: 'video' }] });
+        onChange(applyScenesWithRipple(curDraft, [...curScenes, { id: `scene-${generateShortId()}`, title: `KEY ANGLE ${curScenes.length + 1}: STRATEGIC ANALYSIS`, subtitle: "Verified intelligence breakdown and future market impact.", duration: 15, mediaType: 'video' }]));
     };
 
     const handleAddOutro = () => {
@@ -337,13 +337,21 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         onChange({ ...draftRef.current, outroDuration: clamp(Math.round(nextDur), 2, 10) });
     };
 
+    const handleChangeOutroKicker = (val: string) => {
+        onChange({ ...draftRef.current, outroKicker: val || undefined });
+    };
+
+    const handleChangeOutroFiledUnder = (val: string) => {
+        onChange({ ...draftRef.current, outroFiledUnder: val || undefined });
+    };
+
     const handleAddReHook = useCallback(() => {
         const curDraft = draftRef.current;
         const curScenes = curDraft.scenes || [];
         if (getTimelineStructure(curScenes).hasReHook) return;
         const updated = [...curScenes];
         updated.splice(1, 0, { id: `rehook-${generateShortId()}`, title: "WAIT — HERE IS ==THE REAL SHIFT==", subtitle: "The overlooked turning point right before the full picture emerged.", duration: 4, mediaType: 'video', shareHookText: true });
-        onChangeRef.current({ ...curDraft, scenes: updated });
+        onChangeRef.current(applyScenesWithRipple(curDraft, updated));
     }, []);
 
     const handleJumpToReHook = useCallback(() => {
@@ -557,6 +565,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 videoDuration={draft.videoDuration}
                                 clipDuration={clipDuration}
                                 frameStepSec={frameStepSec}
+                                sourceFrameIndex={!scene.mediaUrl ? draft.sourceFrameIndex : undefined}
                                 mediaStart={sceneSpans[idx]?.mediaStart ?? 0}
                                 loopAnchorStart={sceneSpans[idx]?.loopAnchorStart ?? 0}
                                 audioPeaks={draft.sourceFrameIndex?.audioPeaks}
@@ -602,13 +611,16 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                             <TimelineOutroCard
                                 sceneCount={scenes.length}
                                 outroDuration={draft.outroDuration}
-                                outroCta={draft.outroCta}
+                                outroKicker={draft.outroKicker}
+                                outroFiledUnder={draft.outroFiledUnder}
                                 outroSheen={draft.outroSheen !== false}
                                 outroSheenDirection={draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr"}
                                 outroStart={outroStart}
                                 isOutroActive={isOutroActive}
                                 onSeekOutro={seekTo}
                                 onChangeOutroDuration={handleChangeOutroDuration}
+                                onChangeOutroKicker={handleChangeOutroKicker}
+                                onChangeOutroFiledUnder={handleChangeOutroFiledUnder}
                                 onToggleOutroSheen={handleToggleOutroSheen}
                                 onToggleOutroSheenDirection={handleToggleOutroSheenDirection}
                                 onRemoveOutro={handleRemoveOutro}

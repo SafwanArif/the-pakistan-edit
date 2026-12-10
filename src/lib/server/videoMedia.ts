@@ -771,6 +771,128 @@ export const resolveDetectedLetterboxCrop = (
     return { x, y, width: w, height: h };
 };
 
+export interface SpeechWindow {
+    start: number;
+    end: number;
+}
+
+const SILENCE_START_RE = /silence_start:\s*(-?\d+(?:\.\d+)?)/;
+const SILENCE_END_RE = /silence_end:\s*(-?\d+(?:\.\d+)?)/;
+const roundSecMs = (n: number): number => Math.round(n * 1000) / 1000;
+
+/** Parses FFmpeg `silencedetect` stderr lines into clamped, sorted silence intervals. */
+export const parseFfmpegSilences = (stderr: string, totalDurationSec: number): SpeechWindow[] => {
+    if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0 || !stderr) return [];
+    const out: SpeechWindow[] = [];
+    let openStart: number | null = null;
+    for (const line of stderr.split(/\r?\n/)) {
+        const startMatch = SILENCE_START_RE.exec(line);
+        if (startMatch) {
+            const raw = Number(startMatch[1]);
+            if (Number.isFinite(raw)) openStart = clamp(raw, 0, totalDurationSec);
+        }
+        const endMatch = SILENCE_END_RE.exec(line);
+        if (endMatch) {
+            const rawEnd = Number(endMatch[1]);
+            if (Number.isFinite(rawEnd)) {
+                const start = openStart ?? 0;
+                const end = clamp(rawEnd, 0, totalDurationSec);
+                if (end > start + 0.001) out.push({ start: roundSecMs(start), end: roundSecMs(end) });
+            }
+            openStart = null;
+        }
+    }
+    if (openStart !== null && totalDurationSec > openStart + 0.001) {
+        out.push({ start: roundSecMs(openStart), end: roundSecMs(totalDurationSec) });
+    }
+    return out.sort((a, b) => a.start - b.start);
+};
+
+/**
+ * Inverts speech-band silence intervals into <= 24s speech windows for Whisper so long
+ * non-speech gaps never trigger 30s decoder-window timing drift. Falls back to `[0, total]` on quiet clips.
+ */
+export const buildSpeechChunksFromSilence = (
+    silences: readonly SpeechWindow[],
+    totalDurationSec: number,
+    opts?: { maxChunkSec?: number; hardSplitSilenceSec?: number; padSec?: number; minSpeechSec?: number }
+): SpeechWindow[] => {
+    if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) return [];
+    const maxChunkSec = opts?.maxChunkSec ?? 24;
+    const hardSplitSilenceSec = opts?.hardSplitSilenceSec ?? 1.6;
+    const padSec = opts?.padSec ?? 0.25;
+    const minSpeechSec = opts?.minSpeechSec ?? 0.15;
+
+    const mergedSilences: SpeechWindow[] = [];
+    const sortedSilences = silences
+        .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
+        .map((s) => ({ start: clamp(s.start, 0, totalDurationSec), end: clamp(s.end, 0, totalDurationSec) }))
+        .filter((s) => s.end > s.start)
+        .sort((a, b) => a.start - b.start);
+    for (const s of sortedSilences) {
+        const prev = mergedSilences[mergedSilences.length - 1];
+        if (prev && s.start <= prev.end + 0.01) prev.end = Math.max(prev.end, s.end);
+        else mergedSilences.push({ ...s });
+    }
+
+    const rawSpeech: SpeechWindow[] = [];
+    let cursor = 0;
+    for (const s of mergedSilences) {
+        if (s.start - cursor >= minSpeechSec) rawSpeech.push({ start: cursor, end: s.start });
+        cursor = Math.max(cursor, s.end);
+    }
+    if (totalDurationSec - cursor >= minSpeechSec) rawSpeech.push({ start: cursor, end: totalDurationSec });
+    if (rawSpeech.length === 0) return [{ start: 0, end: roundSecMs(totalDurationSec) }];
+
+    const grouped: SpeechWindow[] = [{ ...rawSpeech[0]! }];
+    for (let i = 1; i < rawSpeech.length; i++) {
+        const sp = rawSpeech[i]!;
+        const cur = grouped[grouped.length - 1]!;
+        const gap = sp.start - cur.end;
+        if (gap >= hardSplitSilenceSec || sp.end - cur.start > maxChunkSec) {
+            grouped.push({ ...sp });
+        } else {
+            cur.end = sp.end;
+        }
+    }
+
+    const padded = grouped.map((w) => ({
+        start: Math.max(0, w.start - padSec),
+        end: Math.min(totalDurationSec, w.end + padSec),
+    }));
+    for (let i = 1; i < padded.length; i++) {
+        const prev = padded[i - 1]!;
+        const cur = padded[i]!;
+        if (prev.end > cur.start) {
+            const mid = (prev.end + cur.start) / 2;
+            prev.end = mid;
+            cur.start = mid;
+        }
+    }
+    if (padded.length === 1 && padded[0]!.start < 1.2 && totalDurationSec - padded[0]!.end < 1.2 && totalDurationSec <= 28) {
+        return [{ start: 0, end: roundSecMs(totalDurationSec) }];
+    }
+    return padded.map((w) => ({ start: roundSecMs(w.start), end: roundSecMs(w.end) }));
+};
+
+/** Maps a Whisper GGML model filename to its native `-dtw` token-alignment preset (`null` if unknown). */
+export const resolveWhisperDtwPreset = (modelFilename: string): string | null => {
+    const base = path.basename(modelFilename).toLowerCase();
+    if (base.includes("large-v3-turbo")) return "large.v3.turbo";
+    if (base.includes("large-v3")) return "large.v3";
+    if (base.includes("large-v2")) return "large.v2";
+    if (base.includes("large-v1")) return "large.v1";
+    if (base.includes("medium.en")) return "medium.en";
+    if (base.includes("medium")) return "medium";
+    if (base.includes("small.en")) return "small.en";
+    if (base.includes("small")) return "small";
+    if (base.includes("base.en")) return "base.en";
+    if (base.includes("base")) return "base";
+    if (base.includes("tiny.en")) return "tiny.en";
+    if (base.includes("tiny")) return "tiny";
+    return null;
+};
+
 /** Enforces a hard streaming byte ceiling even when an upstream response omits Content-Length. */
 export const createByteLimitTransform = (maxBytes: number): TransformStream<Uint8Array, Uint8Array> => {
     let seen = 0;

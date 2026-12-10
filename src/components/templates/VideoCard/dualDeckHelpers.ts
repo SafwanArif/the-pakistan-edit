@@ -55,5 +55,5 @@ export const preParkStandbyDeck = (standby: HTMLVideoElement | null, targetMedia
 export const isStandbyReadyAt = (standby: HTMLVideoElement | null, targetMediaTime: number): boolean => {
     if (!standby || standby.readyState < 2 || standby.seeking) return false;
     const clamped = clampMediaTarget(targetMediaTime, standby.duration);
-    return Math.abs(standby.currentTime - clamped) <= 0.14;
+    return Math.abs(standby.currentTime - clamped) <= 0.04;
 };

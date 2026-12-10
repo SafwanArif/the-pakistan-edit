@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import {
     type VideoDraft,
@@ -8,6 +8,7 @@ import {
     clamp,
     getActiveSceneAtTime,
     getActiveSourceCrop,
+    getMasterClipDuration,
     getSceneBoundaries,
     getTotalVideoDuration,
     getHookTransitionFade,
@@ -26,6 +27,7 @@ import {
     getDefaultVideoFraming,
     has45LetterboxFraming,
     is45LetterboxZoom,
+    resolveVideoGrade,
     type TimelineScene,
 } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
@@ -135,7 +137,7 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
 }) => {
     const captionsOn = !hideSubtitles && !isOutro && shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false);
     const activeSubtitle = captionsOn && draft.subtitles?.length
-        ? findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, currentTime, draft.videoDuration || 0))
+        ? findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, currentTime, getMasterClipDuration(draft)))
         : undefined;
     if (!activeSubtitle) return null;
 
@@ -238,7 +240,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
                         {sourceText && <span dir="auto"><span className="tpe-meta-label">{draft.sourcePrefix || "SOURCE:"}</span> <HighlightedText text={sourceText} /></span>}
                     </div>
                     <div className="tpe-metadata-cluster tpe-flex-row tpe-video-footer-end">
-                        {creditText && <span dir="auto"><span className="tpe-meta-label">{draft.creditPrefix || "FOOTAGE:"}</span> <HighlightedText text={creditText} /></span>}
+                        {creditText && <span dir="auto"><span className="tpe-meta-label">{draft.creditPrefix || "CREDIT:"}</span> <HighlightedText text={creditText} /></span>}
                     </div>
                 </div>
             )}
@@ -294,7 +296,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
             data-playing={isPlaying ? 'true' : 'false'} data-overlay-only="true" data-step={1}
             style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px` } as React.CSSProperties}
         >
-            {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={false} motionConfig={outroMotionConfig} exportMask={exportMotionMask} />}
+            {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} is916={is916} enableMotion={false} motionConfig={outroMotionConfig} exportMask={exportMotionMask} />}
             <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-transparent={!isOutro || undefined} data-hidden={isOutro || undefined}>
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
@@ -316,6 +318,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
     const is45 = draft.aspectRatio === '4:5';
+    const grade = resolveVideoGrade(draft);
+    const rawGradeId = useId();
+    const gradeFilterId = `tpe-grade-${rawGradeId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const gradeFilterCss = grade.isNeutral ? undefined : `url(#${gradeFilterId})`;
     const [mediaNaturalAspect, setMediaNaturalAspect] = useState<number>(() => getInitialMediaAspect(draft));
     const handleAspectDetected = (aspect: number) => {
         if (!Number.isFinite(aspect) || aspect <= 0) return;
@@ -403,7 +409,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         videoRef, standbyVideoRef, companionAudioRef, activeVideoRef, audioOutputRef, engineStateRef,
         currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef, ambientCanvases,
         isCompanionFallback, unlockCompanionAudio, handleCompanionAudioError, handleCompanionAudioEnded,
-        handleCompanionAudioLoadedMetadata, refreshAmbientGlow, handleLoadedMetadata,
+        handleCompanionAudioLoadedMetadata, refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata,
         handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
     } = useVideoElementSync({
         draft, videoSrc: previewVideoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode, playbackProfile,
@@ -420,7 +426,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     useSmoothFramingLoop({
         draft, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
         mediaNaturalAspect: effectiveAspect, dimensions, liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
-        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, logoWordmarkDriveRef, liveClock,
+        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
     });
 
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
@@ -462,8 +468,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const staticTransform = isLiveMediaLoop ? undefined : is45
         ? `translate3d(${panXShift}px, ${mediaOffsetY45}px, 0) scale(${effectiveScale})`
         : `translate3d(${layoutFull?.panX ?? 0}px, ${layoutFull?.panY ?? 0}px, 0) scale(${layoutFull?.finalScale ?? 1})`;
-    const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
-    const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), pointerEvents: 'none' };
+    const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(gradeFilterCss ? { filter: gradeFilterCss } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
+    const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(gradeFilterCss ? { filter: gradeFilterCss } : {}), pointerEvents: 'none' };
     const sharedVideoProps = {
         width: dimensions.width, height: dimensions.height, crossOrigin: "anonymous" as const, playsInline: true,
         preload: "auto" as const, disablePictureInPicture: true, disableRemotePlayback: true,
@@ -505,12 +511,37 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                 </div>
             )}
 
-            {isOutro && <VideoOutroCard outroCta={draft.outroCta} is916={is916} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
+            {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} is916={is916} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
             <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-hidden={isOutro || undefined}>
+                {!grade.isNeutral && (
+                    <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}>
+                        <defs>
+                            <filter id={gradeFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                                {grade.contrastPct !== 100 && (
+                                    <feComponentTransfer>
+                                        <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                        <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                        <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                    </feComponentTransfer>
+                                )}
+                                {grade.gammaPct !== 100 && (
+                                    <feComponentTransfer>
+                                        <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                        <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                        <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                    </feComponentTransfer>
+                                )}
+                                {grade.saturationPct !== 100 && (
+                                    <feColorMatrix type="saturate" values={String(grade.saturation)} />
+                                )}
+                            </filter>
+                        </defs>
+                    </svg>
+                )}
                 {hasMedia ? (
                     <>
                         {ambientBlurActive && (
-                            <div aria-hidden="true" className="tpe-video-ambient-backdrop">
+                            <div aria-hidden="true" className="tpe-video-ambient-backdrop" style={gradeFilterCss ? { filter: gradeFilterCss } : undefined}>
                                 {isImage ? (
                                     <Image
                                         ref={bgBlurImgRef} src={videoSrc} alt="" width={dimensions.width} height={dimensions.height}
@@ -538,10 +569,12 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             ref={clipWrapperRef}
                             className="tpe-video-clip-wrap"
                             data-transparent={is45 || undefined}
-                            style={needsStaticClipPath || (isLiveMediaLoop && needsLiveClipPath) ? {
-                                ...(isLiveMediaLoop || !needsStaticClipPath ? {} : { clipPath: `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` }),
-                                ...(isMotionActive && needsLiveClipPath ? { willChange: 'clip-path' } : {}),
-                            } : undefined}
+                            style={isLiveMediaLoop
+                                ? (needsLiveClipPath ? { willChange: 'clip-path' } : undefined)
+                                : {
+                                    clipPath: needsStaticClipPath ? `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` : 'none',
+                                    ...(isMotionActive && needsLiveClipPath ? { willChange: 'clip-path' } : {}),
+                                }}
                         >
                             {isImage ? (
                                 <Image

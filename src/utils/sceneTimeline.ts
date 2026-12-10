@@ -1,4 +1,4 @@
-import type { VideoDraft, TimelineScene } from "../types/news";
+import type { VideoDraft, TimelineScene, VideoKeyframe } from "../types/news";
 
 /** Clamps a numeric value inclusively to `[min, max]` (returns `min` on `NaN`, preserves `±Infinity` clamping). */
 export const clamp = (val: number, min: number, max: number): number =>
@@ -205,7 +205,7 @@ export const autoPadToMonetisationThreshold = (draft: VideoDraft, targetSeconds 
     const otherScenesTime = scenes.reduce((sum, s, i) => (i === targetIdx ? sum : sum + safeNonNeg(s.duration)), 0);
     const neededStoryDur = Math.max(4, Math.round((finiteOr(targetSeconds, 61.5) - outroTime - otherScenesTime) * 10) / 10);
     scenes[targetIdx] = { ...targetScene, duration: Math.max(safeNonNeg(targetScene.duration), neededStoryDur) };
-    return { ...draft, scenes };
+    return applyScenesWithRipple(draft, scenes);
 };
 
 /** Canonical mutator for a scene's `clipStartOffset` clamping safely within `clipDuration` and adapting Story duration. */
@@ -227,7 +227,7 @@ export const setSceneClipStartOffset = (draft: VideoDraft, sceneIdx: number, nex
         const maxOffset = clipDur > 0
             ? (isHookOrReHook ? Math.max(0, clipDur - Math.max(0.5, safeNonNeg(target.duration))) : Math.max(0, clipDur - 2))
             : nextOffset;
-        copy.clipStartOffset = Math.round(clamp(nextOffset, 0, maxOffset) * 100) / 100;
+        copy.clipStartOffset = Math.round(clamp(nextOffset, 0, maxOffset) * 1_000_000) / 1_000_000;
     }
 
     if (isStory && clipDur > 0) {
@@ -241,7 +241,7 @@ export const setSceneClipStartOffset = (draft: VideoDraft, sceneIdx: number, nex
     }
 
     scenes[sceneIdx] = copy;
-    return { ...draft, scenes };
+    return applyScenesWithRipple(draft, scenes);
 };
 
 export const getActiveSceneAtTime = (draft: VideoDraft, currentTime: number): { scene: TimelineScene | null; isOutro: boolean; sceneIndex: number } => {
@@ -408,6 +408,99 @@ export const getSceneBoundaries = (scenes: TimelineScene[] = []): SceneBoundary[
     });
     sceneBoundariesCache.set(scenes, bounds);
     return bounds;
+};
+
+const roundUs = (v: number): number => Math.round(v * 1_000_000) / 1_000_000;
+
+/**
+ * NLE ripple-edit for global camera keyframes when scenes are inserted, deleted, or resized.
+ * Anchors each keyframe (and snap `pre.time`) to its owning scene's local offset so downstream
+ * scenes' keyframes shift automatically instead of drifting onto upstream cuts or Re-Hooks.
+ */
+export const rippleKeyframesForScenes = (
+    keyframes: VideoKeyframe[] | undefined,
+    prevScenes: TimelineScene[] = [],
+    nextScenes: TimelineScene[] = []
+): VideoKeyframe[] | undefined => {
+    if (!keyframes?.length) return keyframes;
+    const prevBounds = getSceneBoundaries(prevScenes);
+    const nextBounds = getSceneBoundaries(nextScenes);
+    if (!prevBounds.length || !nextBounds.length) return keyframes;
+
+    if (
+        prevBounds.length === nextBounds.length
+        && prevBounds.every((pb, i) => {
+            const nb = nextBounds[i]!;
+            return pb.id === nb.id && Math.abs(pb.start - nb.start) < 1e-6 && Math.abs(pb.end - nb.end) < 1e-6;
+        })
+    ) {
+        return keyframes;
+    }
+
+    const nextById = new Map(nextBounds.map((b) => [b.id, b]));
+    const prevTotal = prevBounds[prevBounds.length - 1]!.end;
+    const nextTotal = nextBounds[nextBounds.length - 1]!.end;
+
+    const findOwningPrevBound = (t: number): SceneBoundary => {
+        for (const pb of prevBounds) {
+            if (t < pb.end - 1e-6) return pb;
+        }
+        return prevBounds[prevBounds.length - 1]!;
+    };
+
+    const resolveCollapsedTime = (deletedPb: SceneBoundary): number => {
+        for (let i = deletedPb.idx - 1; i >= 0; i--) {
+            const surviving = nextById.get(prevBounds[i]!.id);
+            if (surviving) return surviving.end;
+        }
+        for (let i = deletedPb.idx + 1; i < prevBounds.length; i++) {
+            const surviving = nextById.get(prevBounds[i]!.id);
+            if (surviving) return surviving.start;
+        }
+        return 0;
+    };
+
+    const mapTimestamp = (rawTime: number, dropIfOwnedByDeletedScene: boolean): number | null => {
+        const safeT = Math.max(0, finiteOr(rawTime, 0));
+        if (safeT >= prevTotal - 1e-6) {
+            return roundUs(Math.max(0, safeT + (nextTotal - prevTotal)));
+        }
+        const pb = findOwningPrevBound(safeT);
+        const nb = nextById.get(pb.id);
+        if (!nb) return dropIfOwnedByDeletedScene ? null : roundUs(resolveCollapsedTime(pb));
+        const localOffset = Math.min(Math.max(0, safeT - pb.start), Math.max(0, nb.end - nb.start));
+        return roundUs(nb.start + localOffset);
+    };
+
+    const mapped: VideoKeyframe[] = [];
+    for (const k of keyframes) {
+        if (!Number.isFinite(k.time)) continue;
+        const nextTime = mapTimestamp(k.time, true);
+        if (nextTime === null) continue;
+        if (k.easing === "snap" && k.pre?.time !== undefined && Number.isFinite(k.pre.time)) {
+            const mappedPre = mapTimestamp(k.pre.time, false)!;
+            mapped.push({ ...k, time: nextTime, pre: { ...k.pre, time: Math.min(nextTime, mappedPre) } });
+        } else {
+            mapped.push({ ...k, time: nextTime });
+        }
+    }
+
+    mapped.sort((a, b) => a.time - b.time);
+    for (let i = 0; i < mapped.length; i++) {
+        const k = mapped[i]!;
+        if (k.easing === "snap" && k.pre?.time !== undefined && Number.isFinite(k.pre.time)) {
+            const minPre = i > 0 ? mapped[i - 1]!.time : 0;
+            const boundedPre = clamp(k.pre.time, Math.min(minPre, k.time), k.time);
+            if (boundedPre !== k.pre.time) mapped[i] = { ...k, pre: { ...k.pre, time: boundedPre } };
+        }
+    }
+    return mapped;
+};
+
+/** Updates `draft.scenes` while automatically rippling `draft.keyframes` to follow scene inserts, deletes, and resizes. */
+export const applyScenesWithRipple = (draft: VideoDraft, nextScenes: TimelineScene[]): VideoDraft => {
+    const nextKeyframes = rippleKeyframesForScenes(draft.keyframes, draft.scenes, nextScenes);
+    return nextKeyframes !== draft.keyframes ? { ...draft, scenes: nextScenes, keyframes: nextKeyframes } : { ...draft, scenes: nextScenes };
 };
 
 export interface BodyMediaSlice {

@@ -657,13 +657,15 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                         </button>
                         <button
                             type="button"
-                            disabled={!draft.videoUrl || transcribe.isTranscribing}
-                            data-busy={transcribe.isTranscribing || undefined}
-                            onClick={transcribe.startTranscribe}
+                            disabled={transcribe.isTranscribing}
+                            onClick={() => {
+                                dispatch({ type: "SET_PANEL", panel: null });
+                                onChange({ ...draft, subtitles: [] });
+                            }}
                             className="tpe-mode-btn tpe-sub-util-btn"
-                            title="Re-run Whisper transcription"
+                            title="Clear all subtitles so you can re-generate or start fresh"
                         >
-                            {transcribe.isTranscribing ? "RUNNING..." : "RE-RUN"}
+                            CLEAR
                         </button>
                         <button
                             type="button"

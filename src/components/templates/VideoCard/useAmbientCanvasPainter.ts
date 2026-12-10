@@ -67,13 +67,14 @@ interface UseAmbientCanvasPainterOptions {
 }
 
 /**
- * Manages the 3–6 GPU-accelerated 384×180 4:5 ambient blur `<canvas>` elements with cached 2D contexts
- * and Hierarchical Temporal Rate Shading (`1/1` near, `1/2` mid, `1/4` far) plus instant `0% Energy` bypass.
+ * Manages the 3–6 GPU-accelerated 384×180 4:5 ambient blur `<canvas>` elements with cached 2D contexts.
+ * Paints every decoded video frame 1:1 on desktop standard streams (zero beat-aliasing), with light throttling only on heavy mobile/blob streams.
  */
 export const useAmbientCanvasPainter = ({
     videoSrc, ambientBlurActive, activeCrop, ambientCrop, ambientVisibility,
     ctxRef, isCameraGlidingRef, isHeavyVideo = false, getActiveVideo,
 }: UseAmbientCanvasPainterOptions) => {
+    void isCameraGlidingRef;
     const far = useRef<HTMLCanvasElement>(null);
     const mid = useRef<HTMLCanvasElement>(null);
     const near = useRef<HTMLCanvasElement>(null);
@@ -86,6 +87,7 @@ export const useAmbientCanvasPainter = ({
     const lastAmbientPaintRef = useRef(0);
     const ambientTickCountRef = useRef(0);
     const lastPaintedVideoTimeRef = useRef(-1);
+    const lastPaintedCropRef = useRef({ xFrac: -1, wFrac: -1, yFrac: -1, hFrac: -1 });
     const paintedTopRef = useRef(false);
     const paintedBotRef = useRef(false);
     const prevBlurActiveRef = useRef(ambientBlurActive);
@@ -128,6 +130,7 @@ export const useAmbientCanvasPainter = ({
     // Clear ambient reflection canvases and reset paint cache whenever the video source is cleared or replaced
     useEffect(() => {
         lastPaintedVideoTimeRef.current = -1;
+        lastPaintedCropRef.current = { xFrac: -1, wFrac: -1, yFrac: -1, hFrac: -1 };
         lastAmbientPaintRef.current = 0;
         ambientTickCountRef.current = 0;
         paintedTopRef.current = false;
@@ -152,15 +155,27 @@ export const useAmbientCanvasPainter = ({
         const needBotReveal = botVisible && !paintedBotRef.current;
         const urgent = force || needTopReveal || needBotReveal;
 
-        if (!urgent && Math.abs(video.currentTime - lastPaintedVideoTimeRef.current) < 0.001) return;
+        const cropNow = ambientCropRef.current;
+        const lastCrop = lastPaintedCropRef.current;
+        const cropChanged = Math.abs(cropNow.xFrac - lastCrop.xFrac) > 0.0005
+            || Math.abs(cropNow.wFrac - lastCrop.wFrac) > 0.0005
+            || Math.abs(cropNow.yFrac - lastCrop.yFrac) > 0.0005
+            || Math.abs(cropNow.hFrac - lastCrop.hFrac) > 0.0005;
+
+        if (!urgent && !cropChanged && Math.abs(video.currentTime - lastPaintedVideoTimeRef.current) < 0.001) return;
         const now = performance.now();
-        const minInterval = configRef.current.isHeavyVideo ? 120 : (isCameraGlidingRef.current ? 80 : 48);
-        if (!urgent && now - lastAmbientPaintRef.current < minInterval) return;
+        const heavy = configRef.current.isHeavyVideo;
+        const minInterval = heavy ? 30 : 0;
+        if (!urgent && !cropChanged && minInterval > 0 && now - lastAmbientPaintRef.current < minInterval) return;
         lastAmbientPaintRef.current = now;
         lastPaintedVideoTimeRef.current = video.currentTime;
+        lastCrop.xFrac = cropNow.xFrac;
+        lastCrop.wFrac = cropNow.wFrac;
+        lastCrop.yFrac = cropNow.yFrac;
+        lastCrop.hFrac = cropNow.hFrac;
         const tick = ++ambientTickCountRef.current;
-        const paintMid = force || (tick % 2 === 0);
-        const paintFar = force || (tick % 4 === 0);
+        const paintMid = true;
+        const paintFar = !heavy || force || (tick % 2 === 0);
 
         try {
             const vw = video.videoWidth;

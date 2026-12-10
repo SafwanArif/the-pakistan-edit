@@ -1,12 +1,13 @@
 "use client";
 
 import React, { Activity, useRef, useState } from "react";
-import { getVideoHeadingPreset, is45LetterboxZoom, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
-import { ChevronLeftIcon, ChevronRightIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
+import { getActiveSourceCrop, getVideoGradePresetId, getVideoHeadingPreset, is45LetterboxZoom, MAX_CROP_EDGE_TRIM_PX, resolveVideoGrade, VIDEO_GRADE_BOUNDS, VIDEO_GRADE_PRESETS, type CropEdgeTrim, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
+import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { FramingControlTrio, useLiveLetterbox } from "./FramingToolbarPrimitives";
+import { ScrubPillSlider } from "./ScrubPillSlider";
 import { SubtitleEditorTray } from "./SubtitleEditorTray";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
 import { MotionControlDeck } from "./MotionControlDeck";
@@ -18,7 +19,7 @@ const HEADLINE_PRESETS = [
     { id: 'bottom' as const, label: 'LOWER THIRD', title: 'Lower Third: Broadcast lower third; positioned safely above native TikTok caption UI' },
 ];
 
-type ActiveToolTab = 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'volume';
+type ActiveToolTab = 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'master';
 
 interface ToolTabItem {
     tab: ActiveToolTab;
@@ -39,7 +40,6 @@ interface StudioFramingControlsProps {
     duration: number;
     isPlaying?: boolean;
     liveClock?: LivePlaybackClock;
-    isCurrentlyMuted: boolean;
     aspectRatio: VideoAspectRatio;
     defaultFraming: VideoFraming;
     isTopBox45: boolean;
@@ -82,7 +82,7 @@ interface StudioFramingControlsProps {
 
 /** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
 export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
-    draft, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, canPanYDefault, canPanYActive, isCurrentlyMuted, activeFraming, zoomMin, zoomMax,
+    draft, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, canPanYDefault, canPanYActive, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
@@ -109,7 +109,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     const isLayoutOpen = activeToolTab === 'layout';
     const isSubtitlesOpen = activeToolTab === 'subtitles';
     const isMotionOpen = activeToolTab === 'motion';
-    const isVolumeOpen = activeToolTab === 'volume';
+    const isMasterOpen = activeToolTab === 'master';
     const isParked = existingKeyframeIndex >= 0;
     const isDefaultLetterboxActive = is45LetterboxZoom(aspectRatio, defaultFraming.zoom);
     const isCurrentFrameLetterbox = useLiveLetterbox(isLetterboxActive, Boolean(isPlaying), liveClock, isLayoutOpen && aspectRatio === '4:5');
@@ -121,7 +121,9 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     const subCount = draft.subtitles?.length ?? 0;
     const headingPreset = getVideoHeadingPreset(draft, aspectRatio);
     const hasUploadedVideo = Boolean(draft.videoUrl.trim());
-    const volumePercent = Math.round((isCurrentlyMuted ? 0 : (draft.volume ?? 1)) * 100);
+    const grade = resolveVideoGrade(draft);
+    const activeGradePreset = getVideoGradePresetId(draft);
+    const isHdrSource = Boolean(draft.sourceMediaInfo?.isHdr);
 
     const toolTabs: ToolTabItem[] = [
         {
@@ -163,10 +165,10 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             title: isMotionOpen ? 'Collapse Motion Control Deck (M)' : 'Expand Motion Control Deck (M): on-demand P. dot → star cues & channels',
         },
         {
-            tab: 'volume',
-            label: 'VOLUME',
-            isActive: isVolumeOpen,
-            title: isVolumeOpen ? 'Collapse Volume controls' : 'Open Volume controls',
+            tab: 'master',
+            label: 'MASTER',
+            isActive: isMasterOpen,
+            title: isMasterOpen ? 'Collapse Master drawer' : 'Open Master drawer: loudness (-14 LUFS) & color grade',
         },
     ];
 
@@ -202,48 +204,17 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                 ))}
             </div>
 
-            {isVolumeOpen && (
-                <div role="group" aria-label="Volume controls" className="tpe-deck-surface tpe-flex-col tpe-framing-vol-deck">
-                    <div className="tpe-row-between tpe-framing-vol-row">
-                        <div className="tpe-flex-row tpe-framing-vol-left">
-                            <button
-                                type="button"
-                                aria-pressed={isCurrentlyMuted}
-                                aria-label={isCurrentlyMuted ? "Unmute Native Audio" : "Mute Native Audio"}
-                                onClick={() => {
-                                    const nextMuted = !isCurrentlyMuted;
-                                    onUpdateDraft({
-                                        ...draft,
-                                        isMuted: nextMuted,
-                                        ...(!nextMuted && (draft.volume ?? 1) <= 0 ? { volume: 1 } : {}),
-                                    });
-                                }}
-                                className="tpe-asset-btn tpe-icon-btn"
-                                data-size="md"
-                                title={isCurrentlyMuted ? "Unmute Native Audio" : "Mute Native Audio"}
+            {isMasterOpen && (
+                <div role="group" aria-label="Master loudness and color grade" className="tpe-deck-surface tpe-flex-col tpe-master-deck">
+                    <div className="tpe-row-between tpe-master-head">
+                        <div className="tpe-flex-row tpe-master-head-left">
+                            <span className="tpe-kicker">BROADCAST MASTER</span>
+                            <span
+                                className="tpe-master-spec-badge"
+                                data-hdr={isHdrSource || undefined}
+                                title={isHdrSource ? "HLG/PQ HDR source detected — Hable tone-mapping to BT.709 SDR runs automatically on export" : "Broadcast Rec.709 TV-range yuv420p output standard"}
                             >
-                                {isCurrentlyMuted ? <VolumeMuteIcon width={12} height={12} /> : <VolumeIcon width={12} height={12} />}
-                            </button>
-                            <label className="tpe-flex-row tpe-framing-vol-label">
-                                VOLUME
-                                <input
-                                    type="range"
-                                    aria-valuetext={`${volumePercent}%`}
-                                    min={0}
-                                    max={1}
-                                    step={0.05}
-                                    value={isCurrentlyMuted ? 0 : (draft.volume ?? 1)}
-                                    onChange={(e) => {
-                                        const volume = parseFloat(e.target.value);
-                                        if (!Number.isFinite(volume)) return;
-                                        onUpdateDraft({ ...draft, volume, isMuted: volume === 0 });
-                                    }}
-                                    className="tpe-framing-vol-range"
-                                    title="Preview volume"
-                                />
-                            </label>
-                            <span aria-hidden="true" className="tpe-tabular-nums tpe-framing-vol-pct">
-                                {volumePercent}%
+                                {isHdrSource ? "HDR → BT.709" : "BT.709 SDR"}
                             </span>
                         </div>
                         <button
@@ -252,14 +223,79 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                             className="tpe-mode-btn tpe-framing-lufs-btn"
                             data-active={draft.normalizeAudio !== false}
                             onClick={() => onUpdateDraft({ ...draft, normalizeAudio: draft.normalizeAudio === false })}
-                            title="Broadcast Loudness Mastering (-14 LUFS / -1.5 dBTP) on MP4 export"
+                            title="Broadcast Loudness Mastering (-14 LUFS / -1.5 dBTP, 48kHz AAC) on MP4 export"
                         >
                             -14 LUFS
                         </button>
                     </div>
-                    <p className="tpe-framing-vol-note">
-                        Matches TikTok&apos;s loudness standard for consistent audio across all videos.
-                    </p>
+                    <div className="tpe-flex-col tpe-master-grade-section">
+                        <div className="tpe-row-between">
+                            <span className="tpe-kicker">COLOR GRADE</span>
+                            {!grade.isNeutral && (
+                                <button
+                                    type="button"
+                                    className="tpe-master-reset-btn"
+                                    onClick={() => onUpdateDraft({ ...draft, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100 })}
+                                    title="Reset color grade to Original"
+                                >
+                                    RESET
+                                </button>
+                            )}
+                        </div>
+                        <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Color grade presets">
+                            {VIDEO_GRADE_PRESETS.map((p) => (
+                                <button
+                                    key={p.id}
+                                    type="button"
+                                    aria-pressed={activeGradePreset === p.id}
+                                    data-active={activeGradePreset === p.id}
+                                    className="tpe-mode-btn tpe-nested-btn"
+                                    title={p.title}
+                                    onClick={() => onUpdateDraft({ ...draft, gradeGamma: p.gradeGamma, gradeContrast: p.gradeContrast, gradeSaturation: p.gradeSaturation })}
+                                >
+                                    {p.label}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="tpe-master-sliders-grid">
+                            <ScrubPillSlider
+                                label="MIDTONES"
+                                value={grade.gammaPct}
+                                min={VIDEO_GRADE_BOUNDS.gamma.min}
+                                max={VIDEO_GRADE_BOUNDS.gamma.max}
+                                step={1}
+                                unit="%"
+                                defaultValue={VIDEO_GRADE_BOUNDS.gamma.default}
+                                width="100%"
+                                title="Midtones (Gamma): lifts or deepens shadows/midtones without washing blacks (Alt+Click resets to 100%)"
+                                onChange={(v) => onUpdateDraft({ ...draft, gradeGamma: v })}
+                            />
+                            <ScrubPillSlider
+                                label="CONTRAST"
+                                value={grade.contrastPct}
+                                min={VIDEO_GRADE_BOUNDS.contrast.min}
+                                max={VIDEO_GRADE_BOUNDS.contrast.max}
+                                step={1}
+                                unit="%"
+                                defaultValue={VIDEO_GRADE_BOUNDS.contrast.default}
+                                width="100%"
+                                title="Contrast: adjusts tonal separation around midpoint (Alt+Click resets to 100%)"
+                                onChange={(v) => onUpdateDraft({ ...draft, gradeContrast: v })}
+                            />
+                            <ScrubPillSlider
+                                label="SATURATION"
+                                value={grade.saturationPct}
+                                min={VIDEO_GRADE_BOUNDS.saturation.min}
+                                max={VIDEO_GRADE_BOUNDS.saturation.max}
+                                step={1}
+                                unit="%"
+                                defaultValue={VIDEO_GRADE_BOUNDS.saturation.default}
+                                width="100%"
+                                title="Saturation: adjusts color vibrancy (0% = B&W, Alt+Click resets to 100%)"
+                                onChange={(v) => onUpdateDraft({ ...draft, gradeSaturation: v })}
+                            />
+                        </div>
+                    </div>
                 </div>
             )}
 
@@ -318,26 +354,105 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                 <span className="tpe-hint">
                                     Sets framing without creating keyframes. Existing keyframes override it where they apply.
                                 </span>
-                                {draft.sourceMediaInfo?.detectedCrop && (
-                                    <div className="tpe-flex-row tpe-framing-ambient-row">
-                                        <button
-                                            type="button"
-                                            aria-pressed={Boolean(draft.cropBlackBars)}
-                                            onClick={() => onUpdateDraft({ ...draft, cropBlackBars: !draft.cropBlackBars })}
-                                            className="tpe-mode-btn tpe-tabular-nums"
-                                            data-size="xs"
-                                            data-active={Boolean(draft.cropBlackBars)}
-                                            title={`Ignore baked-in black bars and frame Contain, Fill & Ambient Blur to active ${draft.sourceMediaInfo.detectedCrop.width}×${draft.sourceMediaInfo.detectedCrop.height} picture`}
-                                        >
-                                            ✂ CROP BARS ({draft.sourceMediaInfo.detectedCrop.width}×{draft.sourceMediaInfo.detectedCrop.height})
-                                        </button>
-                                        <span className="tpe-hint">
-                                            {draft.cropBlackBars
-                                                ? `Active framing uses ${draft.sourceMediaInfo.detectedCrop.width}×${draft.sourceMediaInfo.detectedCrop.height} (black bars ignored).`
-                                                : `Black bars detected (${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} → ${draft.sourceMediaInfo.detectedCrop.width}×${draft.sourceMediaInfo.detectedCrop.height}).`}
-                                        </span>
-                                    </div>
-                                )}
+                                {draft.sourceMediaInfo?.detectedCrop && (() => {
+                                    const detectedCrop = draft.sourceMediaInfo.detectedCrop;
+                                    const activeCrop = getActiveSourceCrop(draft);
+                                    const displayCrop = activeCrop ?? detectedCrop;
+                                    const hasVerticalBars = detectedCrop.height < draft.sourceMediaInfo.height;
+                                    const hasHorizontalBars = detectedCrop.width < draft.sourceMediaInfo.width;
+                                    const trim = draft.cropBarTrim;
+                                    const topTrim = Math.max(0, Math.round(trim?.top ?? 0));
+                                    const botTrim = Math.max(0, Math.round(trim?.bottom ?? 0));
+                                    const leftTrim = Math.max(0, Math.round(trim?.left ?? 0));
+                                    const rightTrim = Math.max(0, Math.round(trim?.right ?? 0));
+                                    const hasAnyTrim = topTrim > 0 || botTrim > 0 || leftTrim > 0 || rightTrim > 0;
+                                    const stepEdgeTrim = (edge: keyof CropEdgeTrim, delta: number) => {
+                                        const oppEdge: keyof CropEdgeTrim = edge === 'top' ? 'bottom' : edge === 'bottom' ? 'top' : edge === 'left' ? 'right' : 'left';
+                                        const axisSize = edge === 'top' || edge === 'bottom' ? detectedCrop.height : detectedCrop.width;
+                                        const oppVal = Math.max(0, Math.round(trim?.[oppEdge] ?? 0));
+                                        const maxAllowed = Math.min(MAX_CROP_EDGE_TRIM_PX, Math.max(0, axisSize - 64 - oppVal));
+                                        const curVal = Math.max(0, Math.round(trim?.[edge] ?? 0));
+                                        const nextVal = Math.max(0, Math.min(maxAllowed, curVal + delta));
+                                        if (nextVal === curVal) return;
+                                        const nextTrim: CropEdgeTrim = { ...trim, [edge]: nextVal };
+                                        const cleanTrim: CropEdgeTrim = {
+                                            ...(nextTrim.top ? { top: nextTrim.top } : {}),
+                                            ...(nextTrim.bottom ? { bottom: nextTrim.bottom } : {}),
+                                            ...(nextTrim.left ? { left: nextTrim.left } : {}),
+                                            ...(nextTrim.right ? { right: nextTrim.right } : {}),
+                                        };
+                                        onUpdateDraft({
+                                            ...draft,
+                                            cropBarTrim: Object.keys(cleanTrim).length > 0 ? cleanTrim : undefined,
+                                        });
+                                    };
+                                    const edges: Array<{ key: keyof CropEdgeTrim; label: string; val: number }> = [
+                                        ...(hasVerticalBars ? [{ key: 'top' as const, label: 'TOP', val: topTrim }, { key: 'bottom' as const, label: 'BOT', val: botTrim }] : []),
+                                        ...(hasHorizontalBars ? [{ key: 'left' as const, label: 'LEFT', val: leftTrim }, { key: 'right' as const, label: 'RIGHT', val: rightTrim }] : []),
+                                    ];
+                                    return (
+                                        <div className="tpe-flex-col tpe-framing-ambient-row">
+                                            <div className="tpe-flex-row tpe-framing-ambient-row">
+                                                <button
+                                                    type="button"
+                                                    aria-pressed={Boolean(draft.cropBlackBars)}
+                                                    onClick={() => onUpdateDraft({ ...draft, cropBlackBars: !draft.cropBlackBars })}
+                                                    className="tpe-mode-btn tpe-tabular-nums"
+                                                    data-size="xs"
+                                                    data-active={Boolean(draft.cropBlackBars)}
+                                                    title={`Ignore baked-in black bars and frame Contain, Fill & Ambient Blur to active ${displayCrop.width}×${displayCrop.height} picture`}
+                                                >
+                                                    ✂ CROP BARS ({displayCrop.width}×{displayCrop.height})
+                                                </button>
+                                                <span className="tpe-hint">
+                                                    {draft.cropBlackBars
+                                                        ? `Active framing uses ${displayCrop.width}×${displayCrop.height} (black bars ignored).`
+                                                        : `Black bars detected (${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} → ${detectedCrop.width}×${detectedCrop.height}).`}
+                                                </span>
+                                            </div>
+                                            {draft.cropBlackBars && edges.length > 0 && (
+                                                <div className="tpe-flex-row tpe-crop-trim-row">
+                                                    {edges.map((e) => (
+                                                        <div key={e.key} className="tpe-flex-row tpe-crop-trim-chip">
+                                                            <span className="tpe-crop-trim-label">{e.label}</span>
+                                                            <button
+                                                                type="button"
+                                                                className="tpe-crop-trim-step"
+                                                                disabled={e.val <= 0}
+                                                                aria-label={`Trim ${e.key} edge -1px`}
+                                                                title={`Reduce ${e.key} edge trim by 1px`}
+                                                                onClick={() => stepEdgeTrim(e.key, -1)}
+                                                            >
+                                                                −
+                                                            </button>
+                                                            <span className="tpe-crop-trim-val tpe-tabular-nums">{e.val}px</span>
+                                                            <button
+                                                                type="button"
+                                                                className="tpe-crop-trim-step"
+                                                                disabled={e.val >= MAX_CROP_EDGE_TRIM_PX}
+                                                                aria-label={`Trim ${e.key} edge +1px`}
+                                                                title={`Trim ${e.key} edge inward by 1px (removes matte ringing/edge seams)`}
+                                                                onClick={() => stepEdgeTrim(e.key, 1)}
+                                                            >
+                                                                +
+                                                            </button>
+                                                        </div>
+                                                    ))}
+                                                    {hasAnyTrim && (
+                                                        <button
+                                                            type="button"
+                                                            className="tpe-master-reset-btn"
+                                                            title="Reset edge trim to 0px"
+                                                            onClick={() => onUpdateDraft({ ...draft, cropBarTrim: undefined })}
+                                                        >
+                                                            RESET
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })()}
                             </div>
                             {aspectRatio === '4:5' && (
                                 <div className="tpe-flex-col tpe-section-divider tpe-framing-section">

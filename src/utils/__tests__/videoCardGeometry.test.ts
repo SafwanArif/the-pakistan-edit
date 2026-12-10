@@ -76,7 +76,9 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(fb.coverW).toBeCloseTo(1920 * (16 / 9), 4);
         expect(fb.panX).toBeGreaterThan(0);
 
-        expect(resolvePresetLayout(true, false, "bottom")).toEqual({ justify: "flex-end", top: "160px", bottom: "200px" });
+        expect(resolvePresetLayout(true, false, "bottom")).toEqual({ justify: "flex-end", top: "160px", bottom: "115px" });
+        expect(resolvePresetLayout(false, false, "bottom")).toEqual({ justify: "flex-end", top: "120px", bottom: "125px" });
+        expect(resolvePresetLayout(false, true, "bottom")).toEqual({ justify: "flex-end", top: "200px", bottom: "460px" });
         expect(resolvePresetLayout(false, true, "top")).toEqual({ justify: "flex-start", top: "390px", bottom: "140px" });
         expect(getSubtitleVerticalLayout("4:5", "high").marginPx).toBe(1020);
         expect(getSubtitleVerticalLayout("9:16", "bottom").marginPx).toBe(245);
@@ -183,5 +185,30 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(l45Top.mediaY).toBeCloseTo(0, 4);
         expect(l45Ctr.mediaY).toBeCloseTo(-337.5, 4);
         expect(l45Btm.mediaY).toBeCloseTo(-675, 4);
+    });
+
+    it("applies per-edge 1px cropBarTrim cleanly within source and minimum-size bounds", () => {
+        const draft = createDefaultVideoDraft();
+        draft.sourceMediaInfo = {
+            width: 1920, height: 1080, exactFps: 24, nominalFps: 24, isHdr: false,
+            detectedCrop: { x: 0, y: 132, width: 1920, height: 816 },
+        };
+        draft.cropBlackBars = false;
+        draft.cropBarTrim = { top: 1 };
+        expect(getActiveSourceCrop(draft)).toBeUndefined();
+
+        draft.cropBlackBars = true;
+        expect(getActiveSourceCrop({ ...draft, cropBarTrim: { top: 1 } })).toEqual({ x: 0, y: 133, width: 1920, height: 815 });
+        expect(getActiveSourceCrop({ ...draft, cropBarTrim: { top: 1, bottom: 1 } })).toEqual({ x: 0, y: 133, width: 1920, height: 814 });
+        expect(getActiveSourceCrop({ ...draft, cropBarTrim: { top: 2 } })).toEqual({ x: 0, y: 134, width: 1920, height: 814 });
+        expect(getActiveSourceCrop({ ...draft, cropBarTrim: { top: 99, bottom: 99 } })).toEqual({ x: 0, y: 164, width: 1920, height: 752 });
+
+        const pillarDraft = createDefaultVideoDraft();
+        pillarDraft.cropBlackBars = true;
+        pillarDraft.sourceMediaInfo = {
+            width: 1920, height: 1080, exactFps: 30, nominalFps: 30, isHdr: false,
+            detectedCrop: { x: 240, y: 0, width: 1440, height: 1080 },
+        };
+        expect(getActiveSourceCrop({ ...pillarDraft, cropBarTrim: { left: 1, right: 2 } })).toEqual({ x: 241, y: 0, width: 1437, height: 1080 });
     });
 });

@@ -5,6 +5,7 @@ import {
     clamp,
     findSubtitleAtMediaTime,
     getActiveSceneAtTime,
+    getMasterClipDuration,
     getSceneBoundaries,
     getTimelineStructure,
     getTotalVideoDuration,
@@ -24,7 +25,7 @@ const resolveActiveSubtitleId = (
     if (sceneState.isOutro || !draft.subtitles?.length || !shouldShowSceneSubtitles(sceneState.scene, draft.showSubtitles !== false)) {
         return "";
     }
-    return findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, timelineTime, draft.videoDuration || 0))?.id ?? "";
+    return findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft)))?.id ?? "";
 };
 
 interface UseVideoPlaybackClockOptions {
@@ -90,7 +91,9 @@ export function useVideoPlaybackClock({
     });
 
     const lockLoopSceneAt = (t: number) => {
-        const active = sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
+        const freshBounds = getSceneBoundaries(videoDraftRef.current.scenes);
+        sceneBoundsRef.current = freshBounds;
+        const active = freshBounds.find((b) => t >= b.start && t < b.end);
         lockedLoopSceneIdRef.current = active?.id ?? null;
     };
 

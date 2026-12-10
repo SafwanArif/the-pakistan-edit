@@ -321,9 +321,10 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
     ]);
 
     const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-    const width = showWordmark ? 72 : 29;
+    const width = showWordmark ? 72 : 28;
     const height = showWordmark ? 85 : 36;
-    const centerX = showWordmark ? 36 : 24;
+    const centerX = showWordmark ? 36 : 21;
+    const iconShiftX = showWordmark ? centerX - 22.75 : 0;
     const isRtlSheen = motionConfig?.sheenDirection === "rtl";
 
     return (
@@ -334,13 +335,13 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
             focusable="false"
             width={width * safeScale}
             height={height * safeScale}
-            viewBox={showWordmark ? "0 0 72 85" : "6 6 29 36"}
+            viewBox={showWordmark ? "0 0 72 85" : "7 6 28 36"}
             fill="none"
             xmlns="http://www.w3.org/2000/svg"
             style={SVG_ROOT_STYLE}
         >
-            <g transform={`translate(${centerX - 24}, 0)`}>
-                <rect x="6" y="22" width="12" height="6" fill="var(--ui-text)" />
+            <g transform={`translate(${iconShiftX}, 0)`}>
+                <rect x="7" y="22" width="11" height="6" fill="var(--ui-text)" />
                 <path fillRule="evenodd" clipRule="evenodd" d="M 18 6 H 24 A 11 11 0 0 1 24 28 V 42 H 18 V 6 Z M 24 12 V 22 A 5 5 0 0 0 24 12 Z" fill="var(--ui-indicator)" />
                 <path ref={dotPathRef} data-tpe-dot="true" visibility={exportMask?.hideDot ? "hidden" : undefined} transform={REST_TRANSFORM} d={CIRCLE_PATH_R3} fill="var(--ui-accent)" />
             </g>
@@ -364,8 +365,8 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
                             <stop ref={(el) => { sg2StopsRef.current[2] = el; }} offset="0%" stopColor="var(--ui-text)" />
                         </linearGradient>
                     </defs>
-                    <text ref={text1Ref} x="0" y="0" textAnchor="middle" fill="var(--ui-accent)" clipPath={wordmarkClipOn ? `url(#${uid}-l1)` : undefined} style={WORDMARK_PAKISTAN_STYLE}>PAKISTAN</text>
-                    <text ref={text2Ref} x="0" y="10" textAnchor="middle" fill="var(--ui-text)" clipPath={wordmarkClipOn ? `url(#${uid}-l2)` : undefined} style={WORDMARK_EDIT_STYLE}>EDIT</text>
+                    <text ref={text1Ref} x="0.13" y="0" textAnchor="middle" fill="var(--ui-accent)" clipPath={wordmarkClipOn ? `url(#${uid}-l1)` : undefined} style={WORDMARK_PAKISTAN_STYLE}>PAKISTAN</text>
+                    <text ref={text2Ref} x="1.4" y="10" textAnchor="middle" fill="var(--ui-text)" clipPath={wordmarkClipOn ? `url(#${uid}-l2)` : undefined} style={WORDMARK_EDIT_STYLE}>EDIT</text>
                 </g>
             )}
         </svg>

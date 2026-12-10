@@ -65,6 +65,14 @@ export interface DetectedCropRect {
     height: number;
 }
 
+export interface CropEdgeTrim {
+    top?: number;
+    bottom?: number;
+    left?: number;
+    right?: number;
+}
+export const MAX_CROP_EDGE_TRIM_PX = 32;
+
 export const CROP_DETECT_VERSION = 2;
 export const LONG_GOP_PROXY_THRESHOLD_SEC = 4;
 
@@ -83,7 +91,7 @@ export interface SourceMediaInfo {
 
 /** Returns validated active crop rect when virtual black-bar cropping is enabled and smaller than source dims. */
 export const getActiveSourceCrop = (
-    draft: Pick<VideoDraft, "cropBlackBars" | "sourceMediaInfo">
+    draft: Pick<VideoDraft, "cropBlackBars" | "cropBarTrim" | "sourceMediaInfo">
 ): DetectedCropRect | undefined => {
     if (!draft.cropBlackBars) return undefined;
     const info = draft.sourceMediaInfo;
@@ -92,7 +100,28 @@ export const getActiveSourceCrop = (
     if (crop.width < 64 || crop.height < 64 || crop.x < 0 || crop.y < 0) return undefined;
     if (crop.x + crop.width > info.width || crop.y + crop.height > info.height) return undefined;
     if (crop.width >= info.width && crop.height >= info.height) return undefined;
-    return crop;
+
+    const trim = draft.cropBarTrim;
+    if (!trim) return crop;
+    const clampTrim = (v: number | undefined) => clamp(Math.round(finiteOr(v, 0)), 0, MAX_CROP_EDGE_TRIM_PX);
+    const l = clampTrim(trim.left);
+    const r = clampTrim(trim.right);
+    const t = clampTrim(trim.top);
+    const b = clampTrim(trim.bottom);
+    if (l === 0 && r === 0 && t === 0 && b === 0) return crop;
+
+    const availW = Math.max(0, crop.width - 64);
+    const availH = Math.max(0, crop.height - 64);
+    const safeL = Math.min(l, availW);
+    const safeR = Math.min(r, availW - safeL);
+    const safeT = Math.min(t, availH);
+    const safeB = Math.min(b, availH - safeT);
+    const x = crop.x + safeL;
+    const y = crop.y + safeT;
+    const width = crop.width - safeL - safeR;
+    const height = crop.height - safeT - safeB;
+    if (width < 64 || height < 64 || x + width > info.width || y + height > info.height) return crop;
+    return { x, y, width, height };
 };
 
 export interface TimelineScene {
@@ -104,18 +133,21 @@ export interface TimelineScene {
 }
 
 export const DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
+export const DEFAULT_OUTRO_PROMPT = "JOIN THE DISCUSSION IN THE COMMENTS";
 
 export interface VideoDraft {
     videoUrl: string; videoName?: string; videoDuration?: number; sourceFps?: number;
     sourceFrameLogUrl?: string; sourceFrameIndex?: SourceFrameIndex; sourceKeyframeTimes?: number[]; sourceMediaInfo?: SourceMediaInfo;
     cropBlackBars?: boolean;
+    cropBarTrim?: CropEdgeTrim;
     category: string; headline: string; subtitle?: string;
     sourceName?: string; sourcePrefix?: string; creditName?: string; creditPrefix?: string;
     aspectRatio: VideoAspectRatio; headlinePreset: VideoHeadlinePreset;
     headingPresets?: Partial<Record<VideoAspectRatio, VideoHeadlinePreset>>;
     defaultFramingByRatio?: Partial<Record<VideoAspectRatio, VideoFraming>>;
     zoom?: number; posX?: number; posY?: number; volume?: number; isMuted?: boolean; normalizeAudio?: boolean;
-    enableOutro: boolean; outroDuration: number; outroCta?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl";
+    gradeGamma?: number; gradeContrast?: number; gradeSaturation?: number;
+    enableOutro: boolean; outroDuration: number; outroCta?: string; outroPrompt?: string; outroKicker?: string; outroFiledUnder?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl";
     scenes: TimelineScene[]; keyframes?: VideoKeyframe[]; subtitles?: SubtitleSegment[];
     showSubtitles?: boolean; subtitlePosition?: "bottom" | "middle" | "high";
     subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleSpeakerColor?: boolean;
@@ -230,6 +262,71 @@ export const SUBTITLE_FONT_OPTIONS = {
     geist: { label: "Geist", cssFamily: "var(--font-geist-sans), sans-serif", assName: "Geist", assScale: 1.3 },
 } as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assScale: number }>;
 
+export type VideoGradePresetId = "original" | "mobile-pop" | "custom";
+
+export const VIDEO_GRADE_BOUNDS = {
+    gamma: { min: 75, max: 130, default: 100 },
+    contrast: { min: 75, max: 130, default: 100 },
+    saturation: { min: 0, max: 150, default: 100 },
+} as const;
+
+export const VIDEO_GRADE_PRESETS = [
+    {
+        id: "original" as const,
+        label: "ORIGINAL",
+        gradeGamma: 100,
+        gradeContrast: 100,
+        gradeSaturation: 100,
+        title: "Original untouched footage (100% / 100% / 100%)",
+    },
+    {
+        id: "mobile-pop" as const,
+        label: "MOBILE POP",
+        gradeGamma: 106,
+        gradeContrast: 105,
+        gradeSaturation: 106,
+        title: "Mobile Pop: subtle midtone lift (+6%), contrast (+5%), and saturation (+6%) for TikTok/Reels feeds",
+    },
+] as const;
+
+export interface ResolvedVideoGrade {
+    gammaPct: number;
+    contrastPct: number;
+    saturationPct: number;
+    gamma: number;
+    contrast: number;
+    saturation: number;
+    isNeutral: boolean;
+}
+
+/** Resolves clamped integer percentages and normalized FFmpeg/SVG multipliers for master color grading. */
+export const resolveVideoGrade = (
+    draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
+): ResolvedVideoGrade => {
+    const gammaPct = Math.round(clamp(finiteOr(draft.gradeGamma, VIDEO_GRADE_BOUNDS.gamma.default), VIDEO_GRADE_BOUNDS.gamma.min, VIDEO_GRADE_BOUNDS.gamma.max));
+    const contrastPct = Math.round(clamp(finiteOr(draft.gradeContrast, VIDEO_GRADE_BOUNDS.contrast.default), VIDEO_GRADE_BOUNDS.contrast.min, VIDEO_GRADE_BOUNDS.contrast.max));
+    const saturationPct = Math.round(clamp(finiteOr(draft.gradeSaturation, VIDEO_GRADE_BOUNDS.saturation.default), VIDEO_GRADE_BOUNDS.saturation.min, VIDEO_GRADE_BOUNDS.saturation.max));
+    return {
+        gammaPct,
+        contrastPct,
+        saturationPct,
+        gamma: gammaPct / 100,
+        contrast: contrastPct / 100,
+        saturation: saturationPct / 100,
+        isNeutral: gammaPct === 100 && contrastPct === 100 && saturationPct === 100,
+    };
+};
+
+/** Classifies a draft's resolved color grade into a known preset or `"custom"`. */
+export const getVideoGradePresetId = (
+    draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
+): VideoGradePresetId => {
+    const grade = resolveVideoGrade(draft);
+    if (grade.isNeutral) return "original";
+    if (grade.gammaPct === 106 && grade.contrastPct === 105 && grade.saturationPct === 106) return "mobile-pop";
+    return "custom";
+};
+
 export * from "../utils/sceneTimeline";
 export * from "../utils/videoTimeline";
 export * from "../utils/subtitleTimeline";
@@ -249,7 +346,7 @@ export const createDefaultVideoDraft = (): VideoDraft => {
     return {
         videoUrl: "", videoName: "", category: "BREAKING",
         headline: scenes[0]?.title || "", subtitle: scenes[0]?.subtitle || "",
-        sourceName: "", sourcePrefix: "SOURCE:", creditName: "", creditPrefix: "FOOTAGE:",
+        sourceName: "", sourcePrefix: "SOURCE:", creditName: "", creditPrefix: "CREDIT:",
         aspectRatio: "9:16", headlinePreset: "bottom",
         defaultFramingByRatio: {
             "9:16": { zoom: 100, posX: 50, posY: 100 },
@@ -257,7 +354,7 @@ export const createDefaultVideoDraft = (): VideoDraft => {
             "16:9": { zoom: 100, posX: 50, posY: 100 },
         },
         volume: 1, isMuted: false, normalizeAudio: true,
-        enableOutro: true, outroDuration: 5, outroCta: DEFAULT_OUTRO_CTA,
+        enableOutro: true, outroDuration: 5, outroCta: DEFAULT_OUTRO_CTA, outroPrompt: DEFAULT_OUTRO_PROMPT,
         enableAmbientBlur: true, enableLogo: true,
         starCues: [{ id: "star-0", time: 0 }],
         starMorphDuration: 0.45, starHoldDuration: 0.5, starScale: 100,

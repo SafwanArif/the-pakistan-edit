@@ -238,5 +238,16 @@ describe("video aspect ratio presets", () => {
         const reverted45 = revertSingleHistoryEdit(d6, { ...d4 }, { ...d4, defaultFramingByRatio: d5.defaultFramingByRatio });
         expect(reverted45.defaultFramingByRatio?.["4:5"]).toEqual(d4.defaultFramingByRatio?.["4:5"]);
         expect(reverted45.defaultFramingByRatio?.["9:16"]).toEqual({ zoom: 125, posX: 45, posY: 100 });
+
+        // Master color grade diff labels & isolated revert
+        const gradedPop = { ...d6, gradeGamma: 106, gradeContrast: 105, gradeSaturation: 106 };
+        const gradedCustom = { ...gradedPop, gradeSaturation: 112 };
+        expect(describeVideoDraftDiff(d6, gradedPop)).toBe("Grade preset → Mobile Pop");
+        expect(describeVideoDraftDiff(gradedPop, gradedCustom)).toBe("Color grade updated");
+        expect(describeVideoDraftDiff(gradedPop, { ...d6, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100 })).toBe("Color grade reset");
+        const revertedSatOnly = revertSingleHistoryEdit(gradedCustom, gradedPop, gradedCustom);
+        expect(revertedSatOnly.gradeGamma).toBe(106);
+        expect(revertedSatOnly.gradeContrast).toBe(105);
+        expect(revertedSatOnly.gradeSaturation).toBe(106);
     });
 });

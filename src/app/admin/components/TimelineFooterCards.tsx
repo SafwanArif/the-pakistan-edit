@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { clamp, DEFAULT_OUTRO_CTA } from "@/types/news";
+import React, { useId, useRef } from "react";
+import { clamp } from "@/types/news";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 
@@ -14,17 +14,87 @@ interface TimelineFooterCardsProps {
 interface TimelineOutroCardProps {
     sceneCount: number;
     outroDuration?: number;
-    outroCta?: string;
+    outroKicker?: string;
+    outroFiledUnder?: string;
     outroSheen?: boolean;
     outroSheenDirection?: "ltr" | "rtl";
     outroStart: number;
     isOutroActive: boolean;
     onSeekOutro: (t: number) => void;
     onChangeOutroDuration?: (nextDur: number) => void;
+    onChangeOutroKicker?: (val: string) => void;
+    onChangeOutroFiledUnder?: (val: string) => void;
     onToggleOutroSheen?: () => void;
     onToggleOutroSheenDirection?: () => void;
     onRemoveOutro: () => void;
 }
+
+const appendBulletSeparator = (raw: string): string => {
+    const trimmed = raw.trimEnd();
+    if (!trimmed) return "";
+    return trimmed.endsWith("•") ? `${trimmed} ` : `${trimmed} • `;
+};
+
+const OutroMetaFieldRow: React.FC<{
+    label: string;
+    value: string;
+    placeholder: string;
+    title: string;
+    onChange: (val: string) => void;
+}> = ({ label, value, placeholder, title, onChange }) => {
+    const inputId = useId();
+    const inputRef = useRef<HTMLInputElement>(null);
+    return (
+        <div className="tpe-outro-meta-field">
+            <label htmlFor={inputId} className="tpe-kicker tpe-outro-meta-label" data-tone="muted">{label}</label>
+            <div className="tpe-flex-row tpe-outro-meta-row">
+                <input
+                    ref={inputRef}
+                    id={inputId}
+                    type="text"
+                    dir="auto"
+                    enterKeyHint="done"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder={placeholder}
+                    title={title}
+                    value={value}
+                    onChange={(e) => onChange(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+                    className="tpe-outro-meta-input"
+                />
+                <button
+                    type="button"
+                    aria-label={`Insert separator bullet in ${label}`}
+                    title="Insert • separator"
+                    className="tpe-asset-btn tpe-outro-meta-btn"
+                    onClick={() => {
+                        onChange(appendBulletSeparator(value));
+                        inputRef.current?.focus();
+                    }}
+                >
+                    •
+                </button>
+                {value.trim().length > 0 && (
+                    <button
+                        type="button"
+                        aria-label={`Clear ${label}`}
+                        title={`Clear ${label}`}
+                        className="tpe-asset-btn tpe-icon-btn tpe-outro-meta-btn"
+                        data-size="xs"
+                        onClick={() => {
+                            onChange("");
+                            inputRef.current?.focus();
+                        }}
+                    >
+                        ×
+                    </button>
+                )}
+            </div>
+        </div>
+    );
+};
 
 /** Compact actions for adding an angle or navigating to the optional Outro. */
 export const TimelineFooterCards: React.FC<TimelineFooterCardsProps> = ({
@@ -55,13 +125,16 @@ export const TimelineFooterCards: React.FC<TimelineFooterCardsProps> = ({
 export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     sceneCount,
     outroDuration = 5,
-    outroCta,
+    outroKicker,
+    outroFiledUnder,
     outroSheen = true,
     outroSheenDirection = "ltr",
     outroStart,
     isOutroActive,
     onSeekOutro,
     onChangeOutroDuration,
+    onChangeOutroKicker,
+    onChangeOutroFiledUnder,
     onToggleOutroSheen,
     onToggleOutroSheenDirection,
     onRemoveOutro,
@@ -69,14 +142,27 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     <div
         role="group"
         aria-label="Outro card"
+        aria-current={isOutroActive ? "step" : undefined}
         className="tpe-scene-card tpe-outro-card"
         data-active={isOutroActive}
+        onClick={() => { if (!isOutroActive) onSeekOutro(outroStart); }}
     >
         <div className="tpe-row-between tpe-scene-card-row">
             <div className="tpe-flex-row tpe-scene-card-head-left">
-                <span className="tpe-scene-card-label">
-                    {String(sceneCount + 1).padStart(2, '0')}. OUTRO
-                </span>
+                {!isOutroActive ? (
+                    <button
+                        type="button"
+                        onClick={() => onSeekOutro(outroStart)}
+                        className="tpe-scene-card-label"
+                        aria-label={`Jump to ${String(sceneCount + 1).padStart(2, '0')}. OUTRO`}
+                    >
+                        {String(sceneCount + 1).padStart(2, '0')}. OUTRO
+                    </button>
+                ) : (
+                    <span className="tpe-scene-card-label">
+                        {String(sceneCount + 1).padStart(2, '0')}. OUTRO
+                    </span>
+                )}
                 {isOutroActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
             </div>
             <div className="tpe-flex-row tpe-scene-card-head-left" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
@@ -118,20 +204,28 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                 </button>
             </div>
         </div>
-        <button
-            type="button"
-            aria-label={isOutroActive ? "Outro active" : "Jump to Outro"}
-            aria-current={isOutroActive ? "step" : undefined}
-            onClick={() => { if (!isOutroActive) onSeekOutro(outroStart); }}
-            className="tpe-outro-cta-box"
-            data-active={isOutroActive}
-            title="Click to jump to Outro"
-        >
-            <div dir="auto" className="tpe-outro-cta-text">
-                {outroCta || DEFAULT_OUTRO_CTA}
+        {(onChangeOutroKicker || onChangeOutroFiledUnder) && (
+            <div className="tpe-flex-col tpe-outro-meta-group" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
+                {onChangeOutroKicker && (
+                    <OutroMetaFieldRow
+                        label="ENTITY KICKER"
+                        value={outroKicker ?? ""}
+                        placeholder="SUBJECT • SOURCE (OPTIONAL)"
+                        title="Optional tracked gold kicker below the top bracket (e.g. SIR MICHAEL CAINE • THE ITALIAN JOB (1969))"
+                        onChange={onChangeOutroKicker}
+                    />
+                )}
+                {onChangeOutroFiledUnder && (
+                    <OutroMetaFieldRow
+                        label="INDEX LINE"
+                        value={outroFiledUnder ?? ""}
+                        placeholder="TOPIC • ENTITY • CONTEXT (OPTIONAL)"
+                        title="Optional quiet index/footnote line below the CTA pill (e.g. RIP MICHAEL CAINE • BRITISH CINEMA • CHARLIE CROKER)"
+                        onChange={onChangeOutroFiledUnder}
+                    />
+                )}
             </div>
-            {isOutroActive && <div className="tpe-outro-edit-hint">✎ EDITING IN TOP BAR</div>}
-        </button>
+        )}
         {onToggleOutroSheen && (
             <div className="tpe-row-between tpe-inset-box tpe-outro-sheen-tile" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
                 <span className="tpe-kicker" data-tone="accent">✦ OUTRO SHEEN</span>

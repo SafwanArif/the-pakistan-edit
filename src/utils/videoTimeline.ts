@@ -318,6 +318,15 @@ const stepMediaClock = (
     return { frameNumber, mediaTime: Math.round((origin + frameNumber / fps) * 1_000_000) / 1_000_000, fps, isVfr: false };
 };
 
+/** Steps a source-clip media timestamp by `deltaFrames` aligned to the exact native PTS/FPS grid. */
+export const stepMediaTimeToNativeFrame = (
+    mediaTime: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex
+): number => {
+    const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
+    const safeDelta = Number.isFinite(deltaFrames) ? Math.trunc(deltaFrames) : 0;
+    return stepMediaClock(Math.max(0, finiteOr(mediaTime, 0)), safeDelta, safeFps, sourceFrameIndex).mediaTime;
+};
+
 const stepMasterSceneFrame = (
     draft: VideoDraft, spans: readonly SceneMediaSpan[], sp: SceneMediaSpan, safeTime: number,
     deltaFrames: number, fps: number, clipDur: number, maxT: number, allowCrossPrev = true

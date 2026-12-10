@@ -10,9 +10,22 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 const LazyEmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false });
 type EmojiPickerProps = ComponentProps<typeof LazyEmojiPicker>;
 
-const SOURCE_PREFIX_OPTIONS = ["SOURCE:", "VIA:", "REPORT:", "DATA:"] as const;
+const SOURCE_PREFIX_OPTIONS = ["SOURCE:", "REPORT:", "DATA:", "SPEECH:", "EVENT:"] as const;
 const IMAGE_CREDIT_OPTIONS = ["PHOTO:", "STILL:", "VIA:", "SOURCE:"] as const;
-const VIDEO_CREDIT_OPTIONS = ["FOOTAGE:", "CLIP:", "VIA:", "COURTESY:"] as const;
+const VIDEO_CREDIT_OPTIONS = ["CREDIT:", "ARCHIVE:", "FOOTAGE:", "BROADCAST:", "VIA:"] as const;
+
+const PREFIX_TOOLTIPS: Partial<Record<string, string>> = {
+    "SOURCE:": "Films, podcasts, documentaries, interviews, and books",
+    "REPORT:": "Newspaper exclusives, think-tank papers, and institutional investigations",
+    "DATA:": "Macroeconomic figures, sports analytics, and demographic charts",
+    "SPEECH:": "Historic addresses, Oxford Union talks, and parliamentary debates",
+    "EVENT:": "Press conferences, post-match briefings, summits, and cultural festivals",
+    "CREDIT:": "Modern creators, podcasters, photographers, agencies, and fair-dealing attribution",
+    "ARCHIVE:": "Classic cinema, historical speeches, retro football, and vintage television",
+    "FOOTAGE:": "YouTube podcast episodes, match feeds, pressers, and unscripted camera work",
+    "BROADCAST:": "Television news programmes, parliamentary debates, and live studio panels",
+    "VIA:": "Viral social clips, fan-shot angles, or secondary reposts where original shooter is unverified",
+};
 
 /** Normalizes user-entered custom prefix text, rejecting empty/colon-only strings and avoiding trailing `::`. */
 export function normalizeEditorialPrefix(raw: string): string | null {
@@ -33,6 +46,7 @@ export function useNativePopover(onOpenChange?: (open: boolean) => void) {
     const [open, setOpen] = useState(false);
 
     const onToggle = (e: React.ToggleEvent<HTMLDivElement>) => {
+        if (e.target !== e.currentTarget) return;
         const next = e.newState === "open";
         setOpen(next);
         onOpenChange?.(next);
@@ -191,43 +205,41 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                 style={pop.popoverStyle}
                 onToggle={pop.onToggle}
             >
-                {pop.open && (
-                    <>
-                        {options.map((opt) => (
-                            <button
-                                key={opt}
-                                type="button"
-                                aria-pressed={opt === prefix}
-                                className="tpe-prefix-btn"
-                                onClick={(e) => {
-                                    e.preventDefault();
-                                    if (opt !== prefix) onPrefixChange(opt);
-                                    hidePopover(popoverRef.current);
-                                }}
-                            >
-                                {opt}
-                            </button>
-                        ))}
-                        <input
-                            type="text"
-                            dir="auto"
-                            aria-label="Custom prefix"
-                            enterKeyHint="done"
-                            autoCapitalize="characters"
-                            autoComplete="off"
-                            spellCheck={false}
-                            placeholder="Custom..."
-                            className="tpe-popover-input tpe-popover-input-mt"
-                            onKeyDown={(e) => {
-                                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-                                e.preventDefault();
-                                const custom = normalizeEditorialPrefix(e.currentTarget.value);
-                                if (custom && custom !== prefix) onPrefixChange(custom);
-                                hidePopover(popoverRef.current);
-                            }}
-                        />
-                    </>
-                )}
+                {options.map((opt) => (
+                    <button
+                        key={opt}
+                        type="button"
+                        aria-pressed={opt === prefix}
+                        className="tpe-prefix-btn"
+                        title={PREFIX_TOOLTIPS[opt]}
+                        onClick={(e) => {
+                            e.preventDefault();
+                            if (opt !== prefix) onPrefixChange(opt);
+                            hidePopover(popoverRef.current);
+                        }}
+                    >
+                        {opt}
+                    </button>
+                ))}
+                <input
+                    type="text"
+                    dir="auto"
+                    aria-label="Custom prefix"
+                    enterKeyHint="done"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="Custom..."
+                    className="tpe-popover-input tpe-popover-input-mt"
+                    onKeyDown={(e) => {
+                        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                        e.preventDefault();
+                        const custom = normalizeEditorialPrefix(e.currentTarget.value);
+                        if (custom && custom !== prefix) onPrefixChange(custom);
+                        e.currentTarget.value = "";
+                        hidePopover(popoverRef.current);
+                    }}
+                />
             </div>
         </div>
     );
@@ -304,51 +316,47 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
                 style={tray.popoverStyle}
                 onToggle={tray.onToggle}
             >
-                {tray.open && (
-                    <>
-                        <div className="tpe-flex-row tpe-asset-tray-actions">
-                            <label className="tpe-asset-btn tpe-upload-label" aria-label={uploadLabel} title={uploadTitle ?? uploadLabel}>
-                                <input type="file" className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, hideTray); e.currentTarget.value = ''; }} />
-                                <UploadIcon />
-                            </label>
-                            <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>
-                            {hasClear && <button type="button" aria-label={clearLabel} title={clearLabel} onClick={onClear} className="tpe-asset-btn tpe-asset-btn-danger"><CloseIcon /></button>}
-                        </div>
+                <div className="tpe-flex-row tpe-asset-tray-actions">
+                    <label className="tpe-asset-btn tpe-upload-label" aria-label={uploadLabel} title={uploadTitle ?? uploadLabel}>
+                        <input type="file" className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, hideTray); e.currentTarget.value = ''; }} />
+                        <UploadIcon />
+                    </label>
+                    <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>
+                    {hasClear && <button type="button" aria-label={clearLabel} title={clearLabel} onClick={onClear} className="tpe-asset-btn tpe-asset-btn-danger"><CloseIcon /></button>}
+                </div>
 
-                        {showLinkInput && (
-                            <input
-                                type="url"
-                                inputMode="url"
-                                enterKeyHint="done"
-                                spellCheck={false}
-                                autoCorrect="off"
-                                autoCapitalize="off"
-                                autoComplete="off"
-                                autoFocus
-                                aria-label={linkLabel}
-                                className="tpe-popover-input"
-                                placeholder={linkPlaceholder}
-                                value={urlInput}
-                                onChange={(e) => setUrlInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (e.nativeEvent.isComposing) return;
-                                    if (e.key === 'Enter') {
-                                        submitLink();
-                                        e.currentTarget.blur();
-                                    } else if (e.key === 'Escape') {
-                                        e.preventDefault();
-                                        e.nativeEvent.stopImmediatePropagation();
-                                        setUrlInput("");
-                                        setShowLinkInput(false);
-                                        linkBtnRef.current?.focus();
-                                    }
-                                }}
-                            />
-                        )}
-
-                        {renderBody(tray.open)}
-                    </>
+                {showLinkInput && (
+                    <input
+                        type="url"
+                        inputMode="url"
+                        enterKeyHint="done"
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        autoComplete="off"
+                        autoFocus
+                        aria-label={linkLabel}
+                        className="tpe-popover-input"
+                        placeholder={linkPlaceholder}
+                        value={urlInput}
+                        onChange={(e) => setUrlInput(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === 'Enter') {
+                                submitLink();
+                                e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.nativeEvent.stopImmediatePropagation();
+                                setUrlInput("");
+                                setShowLinkInput(false);
+                                linkBtnRef.current?.focus();
+                            }
+                        }}
+                    />
                 )}
+
+                {renderBody(tray.open)}
             </div>
         </div>
     );

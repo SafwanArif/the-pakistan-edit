@@ -1,4 +1,4 @@
-import { type Draft, type SlideAsset, type TimelineScene, type VideoDraft, getActiveSceneAtTime, isSharedReHookScene } from "@/types/news";
+import { type Draft, type SlideAsset, type TimelineScene, type VideoDraft, DEFAULT_OUTRO_PROMPT, getActiveSceneAtTime, isSharedReHookScene } from "@/types/news";
 
 type CoreField = "headline" | "category" | "summary" | "image" | "imageCredit" | "sourceName" | "sourcePrefix" | "creditPrefix";
 type ExtraSlideField = "heading" | "content" | "source" | "sourcePrefix";
@@ -141,7 +141,7 @@ export const VideoDraftResolver = {
 
         if (cleanPath === "category") return draft.category ?? "";
         if (cleanPath === "headline") return isOutro ? (draft.outroCta ?? "") : (textScene ? textScene.title : (draft.headline ?? ""));
-        if (cleanPath === "subtitle") return isOutro ? "" : (textScene ? (textScene.subtitle ?? "") : (draft.subtitle ?? ""));
+        if (cleanPath === "subtitle") return isOutro ? (draft.outroPrompt ?? DEFAULT_OUTRO_PROMPT) : (textScene ? (textScene.subtitle ?? "") : (draft.subtitle ?? ""));
         if (cleanPath === "sourceName") return scene?.sourceName || (draft.sourceName ?? "");
         if (cleanPath === "creditName") return scene?.creditName || (draft.creditName ?? "");
         if (cleanPath === "outroCta") return draft.outroCta ?? "";
@@ -161,7 +161,7 @@ export const VideoDraftResolver = {
             return patchSceneAt(draft, targetIdx, { title: value }, targetIdx === 0 ? { headline: value } : undefined);
         }
         if (cleanPath === "subtitle") {
-            if (isOutro) return draft;
+            if (isOutro) return { ...draft, outroPrompt: value };
             const targetIdx = isSharedReHookScene(draft.scenes, sceneIndex) ? 0 : sceneIndex;
             return patchSceneAt(draft, targetIdx, { subtitle: value }, targetIdx === 0 ? { subtitle: value } : undefined);
         }

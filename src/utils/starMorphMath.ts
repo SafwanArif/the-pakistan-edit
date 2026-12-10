@@ -71,9 +71,13 @@ interface EmblemCueState {
     angleDeg: number;
 }
 
+const easeOutCubic = (t: number): number => { const u = 1 - t; return 1 - u * u * u; };
 const easeOutQuart = (t: number): number => { const u = 1 - t; return 1 - u * u * u * u; };
 export const easeInOutCubic = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 export const clamp01 = (v: number): number => clamp(v, 0, 1);
+
+const OPEN_COS = Math.cos(-Math.PI / 4);
+const OPEN_SIN = Math.sin(-Math.PI / 4);
 
 /** Normalizes logo emblem motion parameters once for live SVG preview and FFmpeg sprite export. */
 export const resolveLogoMotionParams = (cfg?: LogoMotionConfig) => ({
@@ -98,6 +102,7 @@ const SEG_COUNT = 10;
 const DOT_SHAPE = new Float64Array(SEG_COUNT * 6);
 const STAR_SHAPE = new Float64Array(SEG_COUNT * 6);
 const CRESCENT_SHAPE = new Float64Array(SEG_COUNT * 6);
+const CRESCENT_DOT_SHAPE = new Float64Array(SEG_COUNT * 6);
 
 const writeArcSegments = (
     buf: Float64Array, startSeg: number, cx: number, cy: number, radius: number, startAngle: number, step: number, k: number
@@ -147,11 +152,16 @@ const initBaseShapes = () => {
 
     const outerStep = (outerB + Math.PI * 2 - outerA) / 5;
     writeArcSegments(CRESCENT_SHAPE, 5, 0, 0, R, outerA, outerStep, (4 / 3) * Math.tan(outerStep / 4));
+
+    // Angularly matched dot target keeps horn anchors fixed on the circle (radial waxing-moon close with zero twist)
+    const dotInnerStep = (outerA - outerB) / 5;
+    writeArcSegments(CRESCENT_DOT_SHAPE, 0, 0, 0, DOT_RADIUS, outerB, dotInnerStep, (4 / 3) * Math.tan(dotInnerStep / 4));
+    writeArcSegments(CRESCENT_DOT_SHAPE, 5, 0, 0, DOT_RADIUS, outerA, outerStep, (4 / 3) * Math.tan(outerStep / 4));
 };
 initBaseShapes();
 
-const getShapeBuffer = (shape: EmblemShape): Float64Array =>
-    shape === "star" ? STAR_SHAPE : shape === "crescent" ? CRESCENT_SHAPE : DOT_SHAPE;
+const getShapeBuffer = (shape: EmblemShape, peer: EmblemShape): Float64Array =>
+    shape === "star" ? STAR_SHAPE : shape === "crescent" ? CRESCENT_SHAPE : peer === "crescent" ? CRESCENT_DOT_SHAPE : DOT_SHAPE;
 
 /** Morphs seamlessly between any two 10-segment emblem shapes (`dot`, `star`, `crescent`) with zero array allocations. */
 export const buildLogoEmblemPath = (shapeA: EmblemShape, shapeB: EmblemShape, mix: number, scalePct = 100): string => {
@@ -161,19 +171,36 @@ export const buildLogoEmblemPath = (shapeA: EmblemShape, shapeB: EmblemShape, mi
     const scaleMul = clamp(finiteOr(scalePct, 100), 50, 200) / 100;
     const sA = shapeA === "dot" ? 1 : scaleMul;
     const sB = shapeB === "dot" ? 1 : scaleMul;
-    const bufA = getShapeBuffer(shapeA);
-    const bufB = getShapeBuffer(shapeB);
-    const inv = 1 - t;
+    const bufA = getShapeBuffer(shapeA, shapeB);
+    const bufB = getShapeBuffer(shapeB, shapeA);
 
-    let d = `M ${(bufA[0]! * sA * inv + bufB[0]! * sB * t).toFixed(3)} ${(bufA[1]! * sA * inv + bufB[1]! * sB * t).toFixed(3)}`;
+    const isCrescentClose = shapeA === "crescent" && shapeB === "dot";
+    const morphT = isCrescentClose ? clamp01(t / 0.84) : t;
+    const inv = 1 - morphT;
+    // Convex surface-tension swell eliminates flat mid-morph D-pinch while locking horn tips (k=0,5) strictly radial
+    const swellAmp = isCrescentClose
+        ? Math.sin(Math.PI * morphT) * morphT * 0.6 * DOT_RADIUS * (sA * inv + sB * morphT)
+        : 0;
+    const settleP = isCrescentClose && t > 0.66 ? (t - 0.66) / 0.34 : 0;
+    const settleSin = settleP > 0 ? Math.sin(settleP * Math.PI) : 0;
+    const settleMul = 1 - 0.065 * settleSin * settleSin;
+    const wA = sA * inv * settleMul;
+    const wB = sB * morphT * settleMul;
+    const swMul = swellAmp * settleMul;
+
+    let d = `M ${(bufA[0]! * wA + bufB[0]! * wB).toFixed(3)} ${(bufA[1]! * wA + bufB[1]! * wB).toFixed(3)}`;
     for (let k = 0; k < SEG_COUNT; k++) {
         const b = k * 6, nb = ((k + 1) % SEG_COUNT) * 6;
-        const c1x = (bufA[b + 2]! * sA * inv + bufB[b + 2]! * sB * t).toFixed(3);
-        const c1y = (bufA[b + 3]! * sA * inv + bufB[b + 3]! * sB * t).toFixed(3);
-        const c2x = (bufA[b + 4]! * sA * inv + bufB[b + 4]! * sB * t).toFixed(3);
-        const c2y = (bufA[b + 5]! * sA * inv + bufB[b + 5]! * sB * t).toFixed(3);
-        const xj = (bufA[nb]! * sA * inv + bufB[nb]! * sB * t).toFixed(3);
-        const yj = (bufA[nb + 1]! * sA * inv + bufB[nb + 1]! * sB * t).toFixed(3);
+        const isValley = swMul > 0 && k < 5;
+        const sw1 = isValley ? swMul * Math.sin(((k + 1 / 3) / 5) * Math.PI) : 0;
+        const sw2 = isValley ? swMul * Math.sin(((k + 2 / 3) / 5) * Math.PI) : 0;
+        const swJ = isValley && k < 4 ? swMul * Math.sin(((k + 1) / 5) * Math.PI) : 0;
+        const c1x = (bufA[b + 2]! * wA + bufB[b + 2]! * wB + sw1 * OPEN_COS).toFixed(3);
+        const c1y = (bufA[b + 3]! * wA + bufB[b + 3]! * wB + sw1 * OPEN_SIN).toFixed(3);
+        const c2x = (bufA[b + 4]! * wA + bufB[b + 4]! * wB + sw2 * OPEN_COS).toFixed(3);
+        const c2y = (bufA[b + 5]! * wA + bufB[b + 5]! * wB + sw2 * OPEN_SIN).toFixed(3);
+        const xj = (bufA[nb]! * wA + bufB[nb]! * wB + swJ * OPEN_COS).toFixed(3);
+        const yj = (bufA[nb + 1]! * wA + bufB[nb + 1]! * wB + swJ * OPEN_SIN).toFixed(3);
         d += ` C ${c1x} ${c1y} ${c2x} ${c2y} ${xj} ${yj}`;
     }
     return `${d} Z`;
@@ -212,11 +239,14 @@ const evalThreeBeat = (
         return { shapeA: "dot", shapeB: shape, mix: e, expandFactor: e, angleDeg: a1 * e };
     }
     if (localElapsed < morphDur + holdDur) {
-        const u = holdDur > 0 ? (localElapsed - morphDur) / holdDur : 0;
-        return { shapeA: shape, shapeB: shape, mix: 1, expandFactor: 1, angleDeg: a1 + (a2 - a1) * u };
+        const u = holdDur > 0 ? clamp01((localElapsed - morphDur) / holdDur) : 0;
+        const angleMix = shape === "crescent" ? easeOutCubic(u) : u;
+        return { shapeA: shape, shapeB: shape, mix: 1, expandFactor: 1, angleDeg: a1 + (a2 - a1) * angleMix };
     }
-    const e = easeInOutCubic((localElapsed - morphDur - holdDur) / morphDur);
-    return { shapeA: shape, shapeB: "dot", mix: e, expandFactor: 1 - e, angleDeg: a2 + (a3 - a2) * e };
+    const u = clamp01((localElapsed - morphDur - holdDur) / morphDur);
+    const e = easeInOutCubic(u);
+    const expandFactor = shape === "crescent" ? 1 - easeInOutCubic(clamp01(u / 0.82)) : 1 - e;
+    return { shapeA: shape, shapeB: "dot", mix: e, expandFactor, angleDeg: a2 + (a3 - a2) * e };
 };
 
 /** Evaluates a single P. dot -> star (-> crescent) -> dot cue cycle. */
@@ -229,31 +259,33 @@ export const evaluateEmblemCue = (
 
     const dir = spinMode === "ccw" ? -1 : 1;
     const driftDeg = holdFeel === "still" ? 0 : (spinMode === "cw-2x" ? 24 : 18);
+    const crescentEnd = dir * (spinMode === "cw-2x" ? 720 : 360);
+    const isStill = holdFeel === "still";
+    // Crescent arrives at Turkish flag orientation (3:00, +45°) and settles with easeOutCubic onto exact Pakistani flag (1:30, 0° mod 360°) BEFORE the liquid close starts
+    const cStart = isStill ? crescentEnd : (dir < 0 ? crescentEnd + 45 : crescentEnd);
+    const cHoldEnd = isStill ? crescentEnd : (dir < 0 ? crescentEnd : crescentEnd + driftDeg);
+    const cExitEnd = cHoldEnd;
 
     if (sequence === "star-crescent") {
         const starTarget = spinMode === "cw-2x" ? 288 : (spinMode === "cw-1x" ? 144 : 126);
-        const crescentCenter = spinMode === "cw-2x" ? 720 : 360;
         const a1 = dir * starTarget, a2 = a1 + dir * driftDeg;
-        const a3 = dir * (crescentCenter - driftDeg * 0.5), a4 = dir * (crescentCenter + driftDeg * 0.5);
-        const a5 = dir * (crescentCenter + (spinMode === "cw-2x" ? 288 : 144));
         const t1 = morphDur, t2 = t1 + holdDur, t3 = t2 + morphDur, t4 = t3 + holdDur;
 
         if (localElapsed < t1) { const e = easeInOutCubic(localElapsed / morphDur); return { shapeA: "dot", shapeB: "star", mix: e, expandFactor: e, angleDeg: a1 * e }; }
         if (localElapsed < t2) { const u = holdDur > 0 ? (localElapsed - t1) / holdDur : 0; return { shapeA: "star", shapeB: "star", mix: 1, expandFactor: 1, angleDeg: a1 + (a2 - a1) * u }; }
-        if (localElapsed < t3) { const e = easeInOutCubic((localElapsed - t2) / morphDur); return { shapeA: "star", shapeB: "crescent", mix: e, expandFactor: 1, angleDeg: a2 + (a3 - a2) * e }; }
-        if (localElapsed < t4) { const u = holdDur > 0 ? (localElapsed - t3) / holdDur : 0; return { shapeA: "crescent", shapeB: "crescent", mix: 1, expandFactor: 1, angleDeg: a3 + (a4 - a3) * u }; }
-        const e = easeInOutCubic((localElapsed - t4) / morphDur);
-        return { shapeA: "crescent", shapeB: "dot", mix: e, expandFactor: 1 - e, angleDeg: a4 + (a5 - a4) * e };
+        if (localElapsed < t3) { const e = easeInOutCubic((localElapsed - t2) / morphDur); return { shapeA: "star", shapeB: "crescent", mix: e, expandFactor: 1, angleDeg: a2 + (cStart - a2) * e }; }
+        if (localElapsed < t4) {
+            const u = holdDur > 0 ? clamp01((localElapsed - t3) / holdDur) : 0;
+            return { shapeA: "crescent", shapeB: "crescent", mix: 1, expandFactor: 1, angleDeg: cStart + (cHoldEnd - cStart) * easeOutCubic(u) };
+        }
+        const u = clamp01((localElapsed - t4) / morphDur);
+        const e = easeInOutCubic(u);
+        const expandFactor = 1 - easeInOutCubic(clamp01(u / 0.82));
+        return { shapeA: "crescent", shapeB: "dot", mix: e, expandFactor, angleDeg: cHoldEnd + (cExitEnd - cHoldEnd) * e };
     }
 
     if (sequence === "crescent-only") {
-        const crescentCenter = spinMode === "cw-2x" ? 720 : 360;
-        return evalThreeBeat(
-            localElapsed, morphDur, holdDur, "crescent",
-            dir * (crescentCenter - driftDeg * 0.5),
-            dir * (crescentCenter + driftDeg * 0.5),
-            dir * (crescentCenter + (spinMode === "cw-2x" ? 288 : 144))
-        );
+        return evalThreeBeat(localElapsed, morphDur, holdDur, "crescent", cStart, cHoldEnd, cExitEnd);
     }
 
     const a1 = spinMode === "cw-1x" ? 144 : spinMode === "cw-2x" ? 288 : spinMode === "ccw" ? -126 : 126;

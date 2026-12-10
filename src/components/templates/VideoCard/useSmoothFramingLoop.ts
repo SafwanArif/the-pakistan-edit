@@ -58,6 +58,7 @@ interface SmoothFramingLoopOptions {
     topScrimRef?: React.RefObject<HTMLDivElement | null>;
     logoWordmarkDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
     liveClock?: LivePlaybackClock;
+    onAmbientGlideFrame?: () => void;
 }
 
 interface AmbientWrapCache { el: HTMLDivElement | null; y: number; vis: string; }
@@ -131,7 +132,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         let cachedDefaultFraming: VideoFraming = { zoom: 100, posX: 50, posY: 100 };
         let lastAspect = NaN;
         let lastHasActiveCrop = Boolean(optsRef.current.hasActiveCrop);
-        let lastClipPath = "";
+        let lastClipPath: string | null = null;
         let staticFramingApplied = false;
         const transitionOut = { fade: 0, audioGain: 1 };
         const frameOut = { zoom: 100, posX: 50, posY: 100, panY: 50 };
@@ -288,7 +289,8 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             if (o.isOutro) {
                 lastFade = NaN;
                 lastMediaEl = null;
-                lastClipPath = "";
+                lastClipPath = null;
+                if (o.clipWrapperRef.current?.style.clipPath) o.clipWrapperRef.current.style.clipPath = "";
                 staticFramingApplied = false;
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, o.is45, true, o.dimensions.height));
                 if (o.isCameraGlidingRef) o.isCameraGlidingRef.current = false;
@@ -330,11 +332,11 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 lastAspect = o.mediaNaturalAspect;
                 lastHasActiveCrop = Boolean(o.hasActiveCrop);
                 lastMediaEl = null;
-                lastClipPath = "";
+                lastClipPath = null;
                 staticFramingApplied = false;
                 topWrapCache.el = null;
                 botWrapCache.el = null;
-                if (!o.isImage && !o.hasActiveCrop && o.clipWrapperRef.current) {
+                if ((!o.is45 || (!o.isImage && !o.hasActiveCrop)) && o.clipWrapperRef.current) {
                     o.clipWrapperRef.current.style.clipPath = "";
                 }
             }
@@ -365,7 +367,9 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 }
                 if ((o.isImage || o.hasActiveCrop) && o.clipWrapperRef.current) {
                     const nextClip = topY > 0.5 || botInset > 0.5 ? `inset(${topY}px 0 ${botInset}px 0)` : "";
-                    if (nextClip !== lastClipPath || (nextClip && !o.clipWrapperRef.current.style.clipPath)) {
+                    const curClip = o.clipWrapperRef.current.style.clipPath;
+                    const hasActiveInlineClip = Boolean(curClip && curClip !== "none");
+                    if (nextClip !== lastClipPath || (nextClip ? !hasActiveInlineClip : hasActiveInlineClip)) {
                         lastClipPath = nextClip;
                         o.clipWrapperRef.current.style.clipPath = nextClip;
                     }
@@ -375,6 +379,9 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 } else {
                     syncAmbientWrap(topWrapCache, o.topAmbientWrapRef.current, topY + 4 - o.dimensions.height, topVisible);
                     syncAmbientWrap(botWrapCache, o.botAmbientWrapRef.current, Math.max(0, topY + containerH - 4), botVisible);
+                    if (!o.isImage && transformMoved && (topVisible || botVisible) && video && !video.seeking) {
+                        o.onAmbientGlideFrame?.();
+                    }
                 }
                 syncTopScrimVis(o.topScrimRef?.current, !topVisible);
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(false, true, false, o.dimensions.height, topY, containerH, o.draft.progressBarAnchor === "canvas"));

@@ -23,6 +23,7 @@ export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => ({
     sourceKeyframeTimes: undefined,
     sourceMediaInfo: undefined,
     cropBlackBars: undefined,
+    cropBarTrim: undefined,
     scenes: (draft.scenes || []).map((s) => {
         if (s.mediaUrl || s.clipStartOffset === undefined) return s;
         const copy = { ...s };

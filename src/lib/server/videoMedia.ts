@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { clamp, type DetectedCropRect, type SourceMediaInfo } from "@/types/news";
+import { parseRationalFps } from "@/utils/mediaClock";
 
 export const CACHE_DIR = path.join(process.cwd(), ".next", "cache", "tpe-videos");
 export const SAFE_MEDIA_ID_RE = /^media-[a-zA-Z0-9_-]+\.mp4$/;
@@ -26,11 +27,22 @@ export class HttpRouteError extends Error {
         this.status = status;
     }
 }
-let lastSweepAt = 0;
-let filterScriptFlagPromise: Promise<"-/filter_complex" | "-filter_complex_script"> | null = null;
+interface VideoMediaGlobalState {
+    lastSweepAt: number;
+    filterScriptFlagPromise: Promise<"-/filter_complex" | "-filter_complex_script"> | null;
+    pinnedMediaCounts: Map<string, number>;
+    pendingMediaDeletes: Map<string, () => Promise<void>>;
+    exportQueueTail: Promise<void>;
+}
 
-const pinnedMediaCounts = new Map<string, number>();
-const pendingMediaDeletes = new Map<string, () => Promise<void>>();
+const g = globalThis as typeof globalThis & { __tpeVideoMediaState?: VideoMediaGlobalState };
+const mediaState: VideoMediaGlobalState = (g.__tpeVideoMediaState ??= {
+    lastSweepAt: 0,
+    filterScriptFlagPromise: null,
+    pinnedMediaCounts: new Map<string, number>(),
+    pendingMediaDeletes: new Map<string, () => Promise<void>>(),
+    exportQueueTail: Promise.resolve(),
+});
 
 const toMediaKey = (raw: string | null | undefined): string | null => {
     if (!raw) return null;
@@ -39,7 +51,7 @@ const toMediaKey = (raw: string | null | undefined): string | null => {
 };
 
 /** Returns true while any active ingest, export, or transcription holds a pin on `baseName`. */
-export const isMediaPinned = (baseName: string): boolean => (pinnedMediaCounts.get(path.basename(baseName)) ?? 0) > 0;
+export const isMediaPinned = (baseName: string): boolean => (mediaState.pinnedMediaCounts.get(path.basename(baseName)) ?? 0) > 0;
 
 /** Ref-counts cached `media-*.mp4` files so `pruneCacheDir` / `DELETE` never evict in-use inputs. */
 export const pinCachedMedia = (paths: Iterable<string | null | undefined>): (() => void) => {
@@ -48,22 +60,22 @@ export const pinCachedMedia = (paths: Iterable<string | null | undefined>): (() 
         const key = toMediaKey(p);
         if (key) keys.add(key);
     }
-    for (const key of keys) pinnedMediaCounts.set(key, (pinnedMediaCounts.get(key) ?? 0) + 1);
+    for (const key of keys) mediaState.pinnedMediaCounts.set(key, (mediaState.pinnedMediaCounts.get(key) ?? 0) + 1);
     let released = false;
     return () => {
         if (released) return;
         released = true;
         for (const key of keys) {
-            const next = (pinnedMediaCounts.get(key) ?? 1) - 1;
+            const next = (mediaState.pinnedMediaCounts.get(key) ?? 1) - 1;
             if (next <= 0) {
-                pinnedMediaCounts.delete(key);
-                const deferred = pendingMediaDeletes.get(key);
+                mediaState.pinnedMediaCounts.delete(key);
+                const deferred = mediaState.pendingMediaDeletes.get(key);
                 if (deferred) {
-                    pendingMediaDeletes.delete(key);
+                    mediaState.pendingMediaDeletes.delete(key);
                     void deferred().catch(() => {});
                 }
             } else {
-                pinnedMediaCounts.set(key, next);
+                mediaState.pinnedMediaCounts.set(key, next);
             }
         }
     };
@@ -73,7 +85,7 @@ export const pinCachedMedia = (paths: Iterable<string | null | undefined>): (() 
 export const requestMediaDelete = async (baseName: string, unlinkFn: (name: string) => Promise<void>): Promise<void> => {
     const key = path.basename(baseName);
     if (isMediaPinned(key)) {
-        pendingMediaDeletes.set(key, () => unlinkFn(key));
+        mediaState.pendingMediaDeletes.set(key, () => unlinkFn(key));
         return;
     }
     await unlinkFn(key);
@@ -84,17 +96,17 @@ export const requestMediaDelete = async (baseName: string, unlinkFn: (name: stri
  * `-filter_complex_script` on older FFmpeg builds) so Windows 32KB CreateProcess safety works everywhere.
  */
 export const getFilterComplexScriptFlag = (): Promise<"-/filter_complex" | "-filter_complex_script"> => {
-    if (!filterScriptFlagPromise) {
-        filterScriptFlagPromise = spawnExec("ffmpeg", ["-h", "long"], { timeoutMs: 5000 })
+    if (!mediaState.filterScriptFlagPromise) {
+        mediaState.filterScriptFlagPromise = spawnExec("ffmpeg", ["-h", "long"], { timeoutMs: 5000 })
             .then(({ stdout, stderr }) =>
                 `${stdout}\n${stderr}`.includes("-filter_complex_script") ? ("-filter_complex_script" as const) : ("-/filter_complex" as const)
             )
             .catch(() => {
-                filterScriptFlagPromise = null;
+                mediaState.filterScriptFlagPromise = null;
                 return "-/filter_complex" as const;
             });
     }
-    return filterScriptFlagPromise;
+    return mediaState.filterScriptFlagPromise;
 };
 
 /** Blocks serverless runtimes (501) and already-aborted requests (499) before heavy local media work. */
@@ -216,25 +228,10 @@ export const createNdjsonResponse = (
     });
 };
 
-const parseProbeRatio = (rate?: string): number | null => {
-    if (!rate) return null;
-    const parts = rate.split("/");
-    if (parts.length > 2) return null;
-    const num = Number(parts[0]);
-    const den = parts[1] !== undefined ? Number(parts[1]) : 1;
-    return Number.isFinite(num) && Number.isFinite(den) && den > 0 && num > 0 ? num / den : null;
-};
-
 /** Resolves exact and nominal broadcast FPS from `avg_frame_rate` / `r_frame_rate` with `> 125` timebase protection. */
 export const parseVideoFrameRate = (avgRate?: string, rRate?: string): { exactFps: number; nominalFps: number } => {
-    const avg = parseProbeRatio(avgRate);
-    const r = parseProbeRatio(rRate);
-    const exactFps = avg && avg <= 125 ? avg : (r && r <= 125 ? r : 30);
-    const nominalFps = Math.abs(exactFps - 23.976) < 0.1 || Math.abs(exactFps - 24) < 0.1 ? 24
-        : Math.abs(exactFps - 29.97) < 0.1 || Math.abs(exactFps - 30) < 0.1 ? 30
-            : Math.abs(exactFps - 59.94) < 0.1 || Math.abs(exactFps - 60) < 0.1 ? 60
-                : clamp(Math.round(exactFps), 24, 120);
-    return { exactFps: Math.round(exactFps * 1000) / 1000, nominalFps };
+    const { exactFps, nominalFps } = parseRationalFps(avgRate, rRate);
+    return { exactFps, nominalFps };
 };
 
 /** Classifies sorted frame PTS values as CFR vs VFR using a 2ms tolerance around the median frame interval. */
@@ -253,7 +250,9 @@ export const classifyFrameTimestamps = (frameTimes: number[]): { cfr: boolean; m
     const medianInterval = sorted[sorted.length >> 1]!;
     let outliers = 0;
     for (let i = 0; i < intervals.length; i++) if (Math.abs(intervals[i]! - medianInterval) > 0.002) outliers++;
-    return { cfr: outliers <= Math.min(1, Math.floor(intervals.length * 0.01)), medianInterval };
+    // Allow 1% outlier tolerance (at least 1 outlier) for long streams so 2 dropped frames don't mark 10-min CFR as VFR
+    const allowedOutliers = Math.max(1, Math.floor(intervals.length * 0.01));
+    return { cfr: outliers <= allowedOutliers, medianInterval };
 };
 
 /** Computes an H.264 Level 4.2 VBV ceiling (`maxrate` / `bufsize` in kbps) paired with `crf 14`. */
@@ -266,8 +265,8 @@ export const computeExportVbvCeiling = (sourceVideoBitrateBps?: number): { maxra
 /** Non-blocking TTL sweeper removing orphaned export temp files older than `ttlMs` (never touches `media-*.mp4`). */
 export const sweepStaleExportFiles = async (ttlMs = 2 * 60 * 60 * 1000): Promise<void> => {
     const now = Date.now();
-    if (now - lastSweepAt < 15 * 60 * 1000) return;
-    lastSweepAt = now;
+    if (now - mediaState.lastSweepAt < 15 * 60 * 1000) return;
+    mediaState.lastSweepAt = now;
     try {
         const entries = await fs.promises.readdir(CACHE_DIR);
         await Promise.all(entries.map(async (name) => {
@@ -281,14 +280,12 @@ export const sweepStaleExportFiles = async (ttlMs = 2 * 60 * 60 * 1000): Promise
     } catch { /* cache dir not yet initialized */ }
 };
 
-let exportQueueTail: Promise<void> = Promise.resolve();
-
 /** Serializes heavy FFmpeg/Whisper tasks (concurrency = 1) while honouring AbortSignal while queued. */
 export const withExportSlot = async <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     if (signal?.aborted) throw new Error("Export aborted before starting");
-    const prev = exportQueueTail;
+    const prev = mediaState.exportQueueTail;
     const { promise: nextTail, resolve: release } = Promise.withResolvers<void>();
-    exportQueueTail = nextTail;
+    mediaState.exportQueueTail = nextTail;
     let acquired = false;
     try {
         await new Promise<void>((resolve, reject) => {
@@ -549,6 +546,8 @@ export interface ProbedMediaFile {
     probeError?: string;
     durationSec: number;
     startTime: number;
+    videoStartTime?: number;
+    audioStartTime?: number;
     hasAudio: boolean;
     copyAudio: boolean;
     mediaInfo: SourceMediaInfo;
@@ -560,13 +559,13 @@ export const probeMediaFile = async (
     options: { fileSize?: number; signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<ProbedMediaFile> => {
     const fallbackMedia: SourceMediaInfo = {
-        width: 1920, height: 1080, exactFps: 30, nominalFps: 30, hasAudio: false, isHdr: false,
+        width: 1920, height: 1080, exactFps: 30, nominalFps: 30, fpsNum: 30, fpsDen: 1, hasAudio: false, isHdr: false,
         fileSize: options.fileSize && options.fileSize > 0 ? options.fileSize : undefined,
     };
     try {
         const { stdout } = await spawnExec("ffprobe", [
             "-v", "error", "-show_entries",
-            "format=duration,start_time,bit_rate,size:stream=codec_type,codec_name,width,height,pix_fmt,color_transfer,bit_rate,initial_padding,r_frame_rate,avg_frame_rate,sample_rate,channels,start_time:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation",
+            "format=duration,start_time,bit_rate,size:stream=codec_type,codec_name,width,height,pix_fmt,color_transfer,bit_rate,initial_padding,r_frame_rate,avg_frame_rate,sample_rate,channels,start_time,duration:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation",
             "-of", "json", filePath,
         ], { signal: options.signal, timeoutMs: options.timeoutMs ?? 30_000 });
         const parsed = JSON.parse(stdout) as {
@@ -575,7 +574,7 @@ export const probeMediaFile = async (
                 codec_type?: string; codec_name?: string; width?: number; height?: number;
                 pix_fmt?: string; color_transfer?: string; bit_rate?: string; initial_padding?: number;
                 r_frame_rate?: string; avg_frame_rate?: string; sample_rate?: string; channels?: number;
-                start_time?: string; disposition?: { attached_pic?: number };
+                start_time?: string; duration?: string; disposition?: { attached_pic?: number };
                 tags?: { rotate?: string }; side_data_list?: { rotation?: number | string }[];
             }[];
         };
@@ -586,10 +585,17 @@ export const probeMediaFile = async (
             ?? parsed.streams?.find((s) => s.codec_type === "video");
         const audioStream = parsed.streams?.find((s) => s.codec_type === "audio");
         const hasAudio = Boolean(audioStream);
+        const videoStartTime = toFiniteNumber(videoStream?.start_time);
+        const audioStartTime = toFiniteNumber(audioStream?.start_time);
         const streamStartDeltaSec = hasAudio
-            ? Math.round((toFiniteNumber(audioStream?.start_time) - toFiniteNumber(videoStream?.start_time)) * 10000) / 10000
+            ? Math.round((audioStartTime - videoStartTime) * 10000) / 10000
             : 0;
-        const { exactFps, nominalFps } = parseVideoFrameRate(videoStream?.avg_frame_rate, videoStream?.r_frame_rate);
+        const videoDur = toFiniteNumber(videoStream?.duration);
+        const audioDur = toFiniteNumber(audioStream?.duration);
+        const avDurationDeltaSec = hasAudio && videoDur > 0 && audioDur > 0
+            ? Math.round((audioDur - videoDur) * 1000) / 1000
+            : 0;
+        const { exactFps, nominalFps, fpsNum, fpsDen } = parseRationalFps(videoStream?.avg_frame_rate, videoStream?.r_frame_rate);
 
         const codedW = toPositiveInt(videoStream?.width) ?? 1920;
         const codedH = toPositiveInt(videoStream?.height) ?? 1080;
@@ -607,22 +613,25 @@ export const probeMediaFile = async (
         const mediaInfo: SourceMediaInfo = {
             width: isQuarterTurn ? codedH : codedW,
             height: isQuarterTurn ? codedW : codedH,
-            exactFps, nominalFps,
+            exactFps, nominalFps, fpsNum, fpsDen,
             videoCodec: videoStream?.codec_name,
             audioCodec: audioStream?.codec_name,
             hasAudio, videoBitrate, isHdr,
             audioSampleRate: toPositiveInt(audioStream?.sample_rate),
             audioChannels: toPositiveInt(audioStream?.channels),
             audioDelaySec: Math.abs(streamStartDeltaSec) > 0.005 ? streamStartDeltaSec : undefined,
+            avDurationDeltaSec: Math.abs(avDurationDeltaSec) > 0.05 ? avDurationDeltaSec : undefined,
             fileSize: toPositiveInt(parsed.format?.size) ?? (options.fileSize && options.fileSize > 0 ? options.fileSize : undefined),
         };
 
         const initialPadding = toFiniteNumber(audioStream?.initial_padding);
-        const copyAudio = startTime < -0.05 || Math.abs(streamStartDeltaSec) > 0.03
-            ? false
-            : (!audioStream || (audioStream.codec_name === "aac" && initialPadding <= 2048));
+        const copyAudio = !audioStream
+            ? true
+            : (startTime < -0.05 || Math.abs(streamStartDeltaSec) > 0.03 || Math.abs(avDurationDeltaSec) > 0.25
+                ? false
+                : (audioStream.codec_name === "aac" && initialPadding <= 2048));
 
-        return { probeOk: true, durationSec, startTime, hasAudio, copyAudio, mediaInfo };
+        return { probeOk: true, durationSec, startTime, videoStartTime, audioStartTime, hasAudio, copyAudio, mediaInfo };
     } catch (err) {
         if (options.signal?.aborted) throw err;
         return {
@@ -637,11 +646,49 @@ export const probeMediaFile = async (
     }
 };
 
+const probeStreamPreroll = async (filePath: string, streamSpecifier: "v:0" | "a:0", signal?: AbortSignal): Promise<boolean> => {
+    let found = false;
+    try {
+        await spawnExec("ffprobe", [
+            "-v", "error", "-select_streams", streamSpecifier, "-read_intervals", "%+#2",
+            "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", filePath,
+        ], {
+            signal,
+            timeoutMs: 10_000,
+            onStdoutLine: (line) => {
+                const commaIdx = line.indexOf(",");
+                if (commaIdx <= 0) return;
+                const pts = Number(line.slice(0, commaIdx));
+                const flags = line.slice(commaIdx + 1);
+                if (flags.includes("D") || (Number.isFinite(pts) && pts < -0.05)) found = true;
+            },
+        });
+    } catch (err) {
+        if (signal?.aborted) throw err;
+    }
+    return found;
+};
+
+/** Inspects the opening packets of `v:0` and `a:0` in an MP4/MOV/M4V for edit-list discard (`D`) or negative PTS (`<-0.05s`). */
+export const probeMp4EditListPreroll = async (
+    filePath: string,
+    signal?: AbortSignal
+): Promise<{ hasVideoPreroll: boolean; hasAudioPreroll: boolean }> => {
+    const [hasVideoPreroll, hasAudioPreroll] = await Promise.all([
+        probeStreamPreroll(filePath, "v:0", signal),
+        probeStreamPreroll(filePath, "a:0", signal),
+    ]);
+    return { hasVideoPreroll, hasAudioPreroll };
+};
+
 export interface IngestFfmpegArgsOptions {
     inputPath: string;
     outputPath: string;
     sidecarPath?: string;
     stripEditList: boolean;
+    preserveEditListSync?: boolean;
+    syncAudioFilter?: boolean;
+    trimStartSec?: number;
     isMkv: boolean;
     startTime: number;
     canCopyVideo: boolean;
@@ -652,22 +699,36 @@ export interface IngestFfmpegArgsOptions {
 }
 
 /** Builds deterministic FFmpeg remux/transcode arguments for ingested `.mp4`, `.mov`, `.webm`, `.mkv`, and `.m4v` files. */
-export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] => [
-    "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-    ...(opts.stripEditList && !opts.copyAudio ? ["-ignore_editlist", "1"] : []),
-    "-i", opts.inputPath, "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn",
-    ...(opts.canCopyVideo
-        ? ["-c:v", "copy", ...(opts.rawVideoCodec === "hevc" ? ["-tag:v", "hvc1"] : [])]
-        : ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]),
-    ...(opts.copyAudio
-        ? ["-c:a", "copy"]
-        : ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", ...(opts.audioChannels && opts.audioChannels > 2 ? ["-ac", "2"] : [])]),
-    ...(opts.isMkv || opts.startTime < 0 ? ["-avoid_negative_ts", "make_zero"] : []),
-    "-movflags", "+faststart", opts.outputPath,
-    ...(opts.inlineAudioSidecar && opts.sidecarPath
-        ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", opts.sidecarPath]
-        : []),
-];
+export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] => {
+    // Only apply make_zero on non-MP4 streams; MP4/MOV rely on edit-list pre-roll coordinates until decoded cleanly.
+    const zeroAnchorArgs = opts.isMkv || (!opts.stripEditList && (opts.startTime < 0 || opts.startTime > 0.005))
+        ? ["-avoid_negative_ts", "make_zero"]
+        : [];
+    const outputSeekArgs = opts.trimStartSec !== undefined && Number.isFinite(opts.trimStartSec) && opts.trimStartSec > 0.03
+        ? ["-ss", opts.trimStartSec.toFixed(6)]
+        : [];
+    return [
+        "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
+        "-i", opts.inputPath,
+        ...outputSeekArgs,
+        "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn",
+        ...(opts.canCopyVideo
+            ? ["-c:v", "copy", ...(opts.rawVideoCodec === "hevc" ? ["-tag:v", "hvc1"] : [])]
+            : ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]),
+        ...(opts.copyAudio
+            ? ["-c:a", "copy"]
+            : [
+                ...(opts.syncAudioFilter ? ["-af", "aresample=async=1:first_pts=0"] : []),
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                ...(opts.audioChannels && opts.audioChannels > 2 ? ["-ac", "2"] : []),
+            ]),
+        ...zeroAnchorArgs,
+        "-movflags", "+faststart", opts.outputPath,
+        ...(opts.inlineAudioSidecar && opts.sidecarPath
+            ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", ...zeroAnchorArgs, "-movflags", "+faststart", opts.sidecarPath]
+            : []),
+    ];
+};
 
 /** Builds software `libx264` 1s-GOP zero-B-frame `fastdecode` args for long-GOP scrub proxies (export always uses raw master). */
 export const buildPreviewProxyFfmpegArgs = (
@@ -685,6 +746,7 @@ export const buildPreviewProxyFfmpegArgs = (
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode",
         "-crf", "23", "-pix_fmt", "yuv420p",
         "-g", String(gop), "-keyint_min", String(gop), "-sc_threshold", "0", "-bf", "0",
+        "-fps_mode", "passthrough",
         "-movflags", "+faststart",
         outputPath,
     ];

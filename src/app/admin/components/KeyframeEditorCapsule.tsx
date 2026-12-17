@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useId, useRef, useState } from "react";
-import { getNativeFrameInfo, stepTimelineToNativeFrame, type VideoDraft } from "@/types/news";
+import { getNativeFrameInfo, stepTimelineToNativeFrame, type VideoDraft, type VideoKeyframe } from "@/types/news";
+import { downloadKeyframesJsonFile, parseKeyframesJson } from "@/utils/videoKeyframes";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
 const SNAP_MODE_OPTIONS = [
@@ -31,6 +32,7 @@ interface KeyframeEditorCapsuleProps {
     onSetKfEditSide: (side: 'post' | 'pre') => void;
     onToggleEasing: () => void;
     onClearAllKeyframes: () => void;
+    onImportKeyframes: (keyframes: VideoKeyframe[]) => void;
     onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
 }
 
@@ -57,28 +59,68 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     onSetKfEditSide,
     onToggleEasing,
     onClearAllKeyframes,
+    onImportKeyframes,
     onFramingSliderChange,
 }) => {
     const deleteMenuId = useId();
     const deleteMenuRef = useRef<HTMLDivElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
     const [isDeleteMenuOpen, setIsDeleteMenuOpen] = useState(false);
+    const [importStatus, setImportStatus] = useState<{ error?: string; notice?: string } | null>(null);
     const hideDeleteMenu = () => {
         try { deleteMenuRef.current?.hidePopover(); } catch { /* popover already closed */ }
     };
+
+    const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const input = e.currentTarget;
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+            const raw = await file.text();
+            const parsed = parseKeyframesJson(raw, { aspectRatio: draft.aspectRatio, maxDuration: duration });
+            if (!parsed.ok) {
+                setImportStatus({ error: parsed.error });
+                return;
+            }
+            onImportKeyframes(parsed.keyframes);
+            const warn = parsed.warnings[0] ? ` (${parsed.warnings[0]})` : "";
+            setImportStatus({ notice: `Imported ${parsed.keyframes.length} keyframe${parsed.keyframes.length === 1 ? "" : "s"}${warn}` });
+        } catch {
+            setImportStatus({ error: "Unable to read keyframe .JSON file." });
+        } finally {
+            input.value = "";
+        }
+    };
+
+    const hiddenFileInput = (
+        <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            tabIndex={-1}
+            aria-hidden="true"
+            style={{ display: "none" }}
+            onChange={handleImportFile}
+        />
+    );
+
+    const statusBanner = importStatus ? (
+        importStatus.error ? (
+            <div role="alert" className="tpe-sub-error">{importStatus.error}</div>
+        ) : importStatus.notice ? (
+            <div role="status" aria-live="polite" className="tpe-hint">{importStatus.notice}</div>
+        ) : null
+    ) : null;
 
     const onZoomChange = (v: number) => onFramingSliderChange('zoom', v);
     const onPanChange = (v: number) => onFramingSliderChange('posX', v);
     const onPosYChange = (v: number) => onFramingSliderChange('posY', v);
     const onPanYChange = (v: number) => onFramingSliderChange('panY', v);
 
-    const selectPre = () => {
-        if (kfEditSide !== 'pre') onSetKfEditSide('pre');
-    };
-    const selectPost = () => {
-        if (kfEditSide !== 'post') onSetKfEditSide('post');
-    };
-    const commitPre = (t: number) => onUpdateKeyframeTime?.(t, 'pre');
-    const commitPost = (t: number) => onUpdateKeyframeTime?.(t, 'post');
+    const selectPre = () => onSetKfEditSide('pre');
+    const selectPost = () => onSetKfEditSide('post');
+    const commitPre = (t: number) => onUpdateKeyframeTime?.(t, 'pre', true);
+    const commitPost = (t: number) => onUpdateKeyframeTime?.(t, 'post', true);
     const nudgeSide = (side: 'pre' | 'post', frames: number) => {
         const base = side === 'pre' ? (activePreTime ?? activePostTime ?? 0) : (activePostTime ?? 0);
         onUpdateKeyframeTime?.(stepTimelineToNativeFrame(draft, base, frames), side, true);
@@ -95,15 +137,22 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
 
     if (!isParked) {
         return (
-            <div className="tpe-nested-action-row tpe-nested-capsule">
-                <button type="button" onClick={() => onAddOrUpdateKeyframe('snap')} className="tpe-mode-btn tpe-nested-action" title="Insert a Snap Keyframe (with independent PRE & POST states) at playhead">
-                    <KeyDiamondGlyph kind="snap" />
-                    <span>SNAP</span>
-                </button>
-                <button type="button" onClick={() => onAddOrUpdateKeyframe('smooth')} className="tpe-mode-btn tpe-nested-action" title="Insert a Smooth Camera Glide keyframe at playhead">
-                    <KeyDiamondGlyph kind="glide" />
-                    <span>GLIDE</span>
-                </button>
+            <div className="tpe-flex-col">
+                {hiddenFileInput}
+                <div className="tpe-nested-action-row tpe-nested-capsule">
+                    <button type="button" onClick={() => onAddOrUpdateKeyframe('snap')} className="tpe-mode-btn tpe-nested-action" title="Insert a Snap Keyframe (with independent PRE & POST states) at playhead">
+                        <KeyDiamondGlyph kind="snap" />
+                        <span>SNAP</span>
+                    </button>
+                    <button type="button" onClick={() => onAddOrUpdateKeyframe('smooth')} className="tpe-mode-btn tpe-nested-action" title="Insert a Smooth Camera Glide keyframe at playhead">
+                        <KeyDiamondGlyph kind="glide" />
+                        <span>GLIDE</span>
+                    </button>
+                    <button type="button" onClick={() => fileInputRef.current?.click()} className="tpe-mode-btn tpe-nested-action" title="Import reusable keyframes from a .JSON file">
+                        <span>IMPORT .JSON</span>
+                    </button>
+                </div>
+                {statusBanner}
             </div>
         );
     }
@@ -119,7 +168,9 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     };
 
     return (
-        <div className="tpe-flex-row tpe-kf-capsule" data-mode={isPreMode ? 'pre' : 'post'}>
+        <div className="tpe-flex-col">
+            {hiddenFileInput}
+            <div className="tpe-flex-row tpe-kf-capsule" data-mode={isPreMode ? 'pre' : 'post'}>
             <div className="tpe-flex-col tpe-kf-col">
                 <SnapCap
                     ariaLabel="Keyframe interpolation mode"
@@ -210,6 +261,24 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     <button
                         type="button"
                         role="menuitem"
+                        onClick={() => { hideDeleteMenu(); fileInputRef.current?.click(); }}
+                        className="tpe-mode-btn tpe-kf-del-item"
+                    >
+                        ⬆ Import Keyframes (.JSON)
+                    </button>
+                    {kfCount > 0 && (
+                        <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => { hideDeleteMenu(); downloadKeyframesJsonFile(draft); }}
+                            className="tpe-mode-btn tpe-kf-del-item"
+                        >
+                            ⬇ Export Keyframes (.JSON)
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        role="menuitem"
                         onClick={() => { hideDeleteMenu(); onRemoveKeyframe(); }}
                         className="tpe-mode-btn tpe-kf-del-item"
                         data-tone="danger"
@@ -238,6 +307,8 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     </button>
                 </div>
             </div>
+        </div>
+        {statusBanner}
         </div>
     );
 };

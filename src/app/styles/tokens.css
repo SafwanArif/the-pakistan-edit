@@ -25,6 +25,7 @@
   inherits: true;
 }
 
+@layer tokens {
 :root {
   color-scheme: only dark;
   accent-color: var(--ui-accent);
@@ -110,4 +111,5 @@
     --ui-text-secondary: oklch(from var(--ui-text) l c h / 0.85);
     --ui-bg-popover: var(--ui-bg);
   }
+}
 }

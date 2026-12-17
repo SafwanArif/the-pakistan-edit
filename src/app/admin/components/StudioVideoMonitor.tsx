@@ -2,7 +2,13 @@
 
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import Image from "next/image";
-import { type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe, formatTimecode, stepTimelineToNativeFrame, parseTimeInput, switchVideoAspectRatio, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices, getMasterClipDuration, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes, getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, is45LetterboxZoom } from "@/types/news";
+import {
+    type VideoDraft, type VideoAspectRatio, type VideoKeyframe, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe,
+    formatTimecode, parseTimeInput, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices,
+    getKeyframeParkTolerance, getMasterClipDuration, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes,
+    getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, getTotalSubtitleCount, is45LetterboxZoom, resolveRationalFps,
+    stepTimelineToNativeFrame, switchVideoAspectRatio,
+} from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
@@ -118,8 +124,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         { aspectRatio: draft.aspectRatio, defaultFramingByRatio: draft.defaultFramingByRatio, zoom: draft.zoom, posX: draft.posX, posY: draft.posY },
         draft.aspectRatio
     );
+    const rationalFps = resolveRationalFps(draft);
+    const parkTolerance = getKeyframeParkTolerance(rationalFps);
     const parkedKf = !isPlaying || effectiveIsScrubbing
-        ? findParkedKeyframe(draft.keyframes, activeDisplayTime)
+        ? findParkedKeyframe(draft.keyframes, activeDisplayTime, parkTolerance, rationalFps)
         : { index: -1, inferredSide: null };
     const existingKeyframeIndex = parkedKf.index;
     const activeKf = existingKeyframeIndex >= 0 ? draft.keyframes?.[existingKeyframeIndex] : undefined;
@@ -173,15 +181,16 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
     const activeSubtitleTimes = useMemo(() => (
-        draft.subtitles?.length
+        getTotalSubtitleCount({ scenes: draft.scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles }) > 0
             ? getActiveSubtitleTimelineTimes({
                 scenes: draft.scenes,
                 subtitles: draft.subtitles,
+                secondarySubtitles: draft.secondarySubtitles,
                 videoDuration: draft.videoDuration,
                 showSubtitles: draft.showSubtitles,
             } as VideoDraft)
             : []
-    ), [draft.scenes, draft.subtitles, draft.videoDuration, draft.showSubtitles]);
+    ), [draft.scenes, draft.subtitles, draft.secondarySubtitles, draft.videoDuration, draft.showSubtitles]);
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
     const sceneStarts = sceneBounds.map((b) => b.start);
     const updateSceneOffset = (i: number, nextOffset: number) => {
@@ -232,8 +241,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         const liveFraming = useLiveClock
             ? interpolateKeyframe(draft.keyframes, liveTime, defaultFraming)
             : activeFraming;
-        const liveParked = useLiveClock ? findParkedKeyframe(draft.keyframes, liveTime) : null;
-        const { keyframes, nextEditSide } = upsertKeyframe(draft, {
+        const liveParked = useLiveClock ? findParkedKeyframe(draft.keyframes, liveTime, parkTolerance, rationalFps) : null;
+        const { keyframes, nextEditSide, seekTime } = upsertKeyframe(draft, {
             activeDisplayTime: liveTime,
             existingIndex: liveParked ? liveParked.index : existingKeyframeIndex,
             effectiveEditSide: liveParked ? (liveParked.inferredSide ?? 'post') : effectiveEditSide,
@@ -243,11 +252,20 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         });
         if (nextEditSide) setKfEditSide(nextEditSide);
         updateDraft({ ...draft, keyframes });
+        // Snap paused playhead onto the created frame boundary so SNAP POST previews immediately
+        if (!isPlaying && seekTime !== undefined && Math.abs(seekTime - activeDisplayTime) > 1e-4) {
+            seekTo(seekTime);
+        }
     };
 
     const handleClearAllKeyframes = () => {
         if (!draft.keyframes?.length) return;
         updateDraft({ ...draft, keyframes: [] });
+    };
+
+    const handleImportKeyframes = (keyframes: VideoKeyframe[]) => {
+        setKfEditSide('post');
+        updateDraft({ ...draft, keyframes });
     };
 
     const handleRemoveKeyframe = () => {
@@ -311,7 +329,14 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const handleJumpKeyframe = (direction: 'prev' | 'next') => {
         const curT = isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime;
-        const target = resolveKeyframeJumpStop(sortedKeyframes, curT, direction, isPlaying ? 0.2 : 0.06, true);
+        const target = resolveKeyframeJumpStop(
+            sortedKeyframes,
+            curT,
+            direction,
+            isPlaying ? Math.max(0.2, parkTolerance) : undefined,
+            true,
+            rationalFps
+        );
         if (!target) return;
         if (isPlaying) togglePlay();
         setKfEditSide(target.side);
@@ -759,7 +784,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     onJumpKeyframe={handleJumpKeyframe} onJumpSubtitle={handleJumpSubtitle} onJumpStarCue={handleJumpStarCue} onPreviewStar={handlePreviewStar} onPreviewSheen={handlePreviewSheen} activeSubtitleCount={activeSubtitleTimes.length} onAddOrUpdateKeyframe={handleAddOrUpdateKeyframe}
                     onRemoveKeyframe={handleRemoveKeyframe} onUpdateKeyframeTime={handleUpdateKeyframeTime}
                     onSetKfEditSide={handleSetKfEditSide}
-                    onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes}
+                    onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes} onImportKeyframes={handleImportKeyframes}
                     onFramingSliderChange={handleFramingSliderChange} onDefaultFramingChange={handleDefaultFramingChange}
                     transcribe={transcribe}
                 />

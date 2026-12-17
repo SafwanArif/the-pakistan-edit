@@ -30,8 +30,30 @@ export interface ExportMotionManifest {
 export interface MeasuredMotionAnchors {
     logoScale: number; dotCenterX: number; dotCenterY: number; wordmarkOriginX: number; wordmarkOriginY: number;
     accentColor: string; textColor: string; pakistanFont: string; editFont: string;
-    slash?: SlashMotionMeta & { font: string; color: string };
+    slash?: SlashMotionMeta & { font: string; fontSizePx: number; color: string; boxTopY: number; boxHeight: number };
 }
+
+/** Computes exact CSS inline-box alphabetic baseline Y inside a slash sprite canvas (`0px` DOM-to-export drift). */
+export const resolveSlashBaselineY = (params: {
+    boxTopY: number;
+    boxHeight: number;
+    fontSizePx: number;
+    fontAscent?: number;
+    fontDescent?: number;
+}): number => {
+    const { boxTopY, boxHeight, fontSizePx, fontAscent, fontDescent } = params;
+    const hasFontMetrics =
+        typeof fontAscent === "number" &&
+        typeof fontDescent === "number" &&
+        Number.isFinite(fontAscent) &&
+        Number.isFinite(fontDescent) &&
+        fontAscent > 0 &&
+        fontDescent >= 0;
+    const asc = hasFontMetrics ? fontAscent : fontSizePx * 0.95;
+    const desc = hasFontMetrics ? fontDescent : fontSizePx * 0.28;
+    const halfLeading = (boxHeight - (asc + desc)) / 2;
+    return boxTopY + halfLeading + asc;
+};
 
 const MAX_SPRITE_STRIP_WIDTH = 8192;
 
@@ -142,17 +164,24 @@ export const measureMotionAnchorsFromDom = (rootEl: HTMLElement): MeasuredMotion
         const r1 = s1.getBoundingClientRect();
         const r2 = s2.getBoundingClientRect();
         const sCs = getComputedStyle(s1);
-        const evenW = ceilEven(Math.max(12, Math.ceil(Math.max(r1.width, r2.width)) + 6));
-        const evenH = ceilEven(Math.max(18, Math.ceil(Math.max(r1.height, r2.height)) + 6));
+        const evenW = ceilEven(Math.max(12, Math.ceil(Math.max(r1.width, r2.width)) + 8));
+        const evenH = ceilEven(Math.max(22, Math.ceil(Math.max(r1.height, r2.height)) + 10));
+        const y1 = Math.round(r1.top - cardRect.top + r1.height / 2 - evenH / 2);
+        const y2 = Math.round(r2.top - cardRect.top + r2.height / 2 - evenH / 2);
+        const parsedFontSize = Number.parseFloat(sCs.fontSize || "20");
+        const fontSizePx = Number.isFinite(parsedFontSize) && parsedFontSize > 0 ? parsedFontSize : 20;
         slash = {
             x1: Math.round(r1.left - cardRect.left + r1.width / 2 - evenW / 2),
-            y1: Math.round(r1.top - cardRect.top + r1.height / 2 - evenH / 2),
+            y1,
             x2: Math.round(r2.left - cardRect.left + r2.width / 2 - evenW / 2),
-            y2: Math.round(r2.top - cardRect.top + r2.height / 2 - evenH / 2),
+            y2,
             w: evenW,
             h: evenH,
             font: `${sCs.fontWeight || "500"} ${sCs.fontSize || "20px"} ${sCs.fontFamily || "sans-serif"}`,
+            fontSizePx,
             color: sCs.color || "rgba(238, 243, 241, 0.5)",
+            boxTopY: (r1.top - cardRect.top) - y1,
+            boxHeight: r1.height,
         };
     }
 
@@ -173,7 +202,7 @@ export const renderEmblemSpriteSheet = async (
     const cueDur = getCueTotalDuration(morphDur, holdDur, sequence);
     if (cueDur <= 0) return null;
 
-    const safeFps = clamp(Math.round(fps), 24, 60);
+    const safeFps = clamp(Number.isFinite(fps) && fps > 0 ? fps : 30, 12, 60);
     const frameCount = 1 + Math.max(2, Math.ceil(cueDur * safeFps)); // Frame 0 = resting gold dot
     const scale = anchors.logoScale;
     const cellSize = Math.max(48, ceilEven(Math.ceil((20 * (starScale / 100) + 14) * scale)));
@@ -278,7 +307,7 @@ export const renderWordmarkSpriteSheet = async (
     const hasRtl = rtlCues.length > 0;
     if (!options.enableWipe && !hasLtr && !hasRtl) return null;
 
-    const safeFps = clamp(Math.round(fps), 24, 60);
+    const safeFps = clamp(Number.isFinite(fps) && fps > 0 ? fps : 30, 12, 60);
     const wipeFrames = options.enableWipe ? Math.max(2, Math.ceil(WORDMARK_WIPE_DURATION * safeFps)) : 0;
     const restIndex = wipeFrames;
     const sheenFrames = (hasLtr || hasRtl) ? Math.max(2, Math.ceil(WORDMARK_SHEEN_DURATION * safeFps)) : 0;
@@ -338,9 +367,17 @@ export const renderSlashSprite = async (
         ctx.shadowBlur = 4;
         ctx.font = s.font;
         ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
+        ctx.textBaseline = "alphabetic";
         ctx.fillStyle = s.color;
-        ctx.fillText("/", s.w / 2, s.h / 2 + 1);
+        const metrics = ctx.measureText("/");
+        const baselineY = resolveSlashBaselineY({
+            boxTopY: s.boxTopY,
+            boxHeight: s.boxHeight,
+            fontSizePx: s.fontSizePx,
+            fontAscent: metrics.fontBoundingBoxAscent,
+            fontDescent: metrics.fontBoundingBoxDescent,
+        });
+        ctx.fillText("/", s.w / 2, baselineY);
     });
     return blob ? { blob, meta: { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, w: s.w, h: s.h } } : null;
 };

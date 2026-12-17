@@ -4,24 +4,14 @@ import React from "react";
 import Image from "next/image";
 import { SOCIAL_LOGO_PATHS } from "@/config/editorial";
 
-/** Local high-resolution Apple flag PNGs keyed by Unicode flag emoji (offline Priority 1). */
-const LOCAL_FLAGS: Readonly<Record<string, string>> = {
-    "🇵🇰": "/assets/flags/pk.png", "🇵🇸": "/assets/flags/ps.png",
-    "🇬🇧": "/assets/flags/gb.png", "🇺🇸": "/assets/flags/us.png",
-    "🇮🇳": "/assets/flags/in.png", "🇮🇶": "/assets/flags/iq.png",
-    "🇬🇷": "/assets/flags/gr.png", "🇺🇳": "/assets/flags/un.png",
-};
-
 const FLAG_PROXY_BASE = "/api/assets/flag";
 const FLAG_RE = /^(?:[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,}\u{E007F})$/u;
 
-/** Resolves a Unicode country or subdivision flag to a local PNG first, else same-origin cached Apple proxy PNG. */
+/** Resolves a Unicode country or subdivision flag to a same-origin cached & auto-trimmed Apple PNG. */
 export const resolveFlagSrc = (flag: string): string | undefined => {
-    const local = LOCAL_FLAGS[flag];
-    if (local) return local;
     if (!FLAG_RE.test(flag)) return undefined;
     const unified = Array.from(flag, (ch) => (ch.codePointAt(0) ?? 0).toString(16)).join("-");
-    return `${FLAG_PROXY_BASE}/${unified}`;
+    return `${FLAG_PROXY_BASE}/${unified}?v=3`;
 };
 
 type StyledTokenType = 'bold' | 'italic' | 'gold' | 'green' | 'highlight' | 'whiteHighlight';
@@ -94,7 +84,6 @@ const TOKEN_STYLES: Record<StyledTokenType, React.CSSProperties> = {
 };
 
 const FLAG_IMG_STYLE: React.CSSProperties = { blockSize: '1.05em', inlineSize: 'auto', verticalAlign: '-0.18em', display: 'inline-block', marginInline: '4px' };
-const CDN_FLAG_IMG_STYLE: React.CSSProperties = { ...FLAG_IMG_STYLE, blockSize: '1.36em', verticalAlign: '-0.28em' };
 const SOCIAL_IMG_STYLE: React.CSSProperties = { blockSize: '1em', inlineSize: 'auto', verticalAlign: '-0.15em', display: 'inline-block', marginInlineEnd: '4px' };
 const TEXT_SPAN_STYLE: React.CSSProperties = { position: 'relative', zIndex: 2 };
 const AT_GLYPH_STYLE: React.CSSProperties = { position: 'relative', insetBlockStart: '-0.07em' };
@@ -126,7 +115,7 @@ const renderTokens = (text: string, depth = 0): React.ReactNode => {
     return tokens.map((token, i) => {
         const key = `${depth}-${token.type}-${i}`;
         if (token.type === 'flag') {
-            return renderInlineBadge(key, resolveFlagSrc(token.value), LOCAL_FLAGS[token.value] ? FLAG_IMG_STYLE : CDN_FLAG_IMG_STYLE);
+            return renderInlineBadge(key, resolveFlagSrc(token.value), FLAG_IMG_STYLE);
         }
         if (token.type === 'social') {
             const socialSrc = Object.hasOwn(SOCIAL_LOGO_PATHS, token.value)

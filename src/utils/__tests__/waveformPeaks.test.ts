@@ -96,4 +96,43 @@ describe("waveformPeaks scrubber samplers", () => {
         expect(seamBars[3]).toBeCloseTo(0.95, 3);
         expect(seamBars[4]).toBeCloseTo(0.10, 3);
     });
+
+    it("continues and tapers master waveform bars across Outro when outroAudioCarry is enabled", () => {
+        const flatPeaks = Array.from({ length: 20 }, () => 0.8);
+        const carryDraft = makeWaveformDraft({
+            enableOutro: true,
+            outroDuration: 4,
+            outroAudioCarry: true,
+            outroAudioFade: "fade-1.5",
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 0 },
+                { id: "scene-2", title: "Story", duration: 8, clipStartOffset: 0 },
+            ],
+        });
+        const bars = sampleMasterTimelineWaveform(carryDraft, flatPeaks, 16);
+        // Outro spans bars 12..15 (12..16s). First Outro bar (12.5s) is full 0.8, final bar (15.5s) is tapered by hsin tail fade
+        expect(bars[12]).toBeCloseTo(0.8, 3);
+        expect(bars[14]).toBeCloseTo(0.8, 3);
+        expect(bars[15]!).toBeGreaterThan(0);
+        expect(bars[15]!).toBeLessThan(0.5);
+
+        // Clip ending 2s into a 4s Outro stops waveform bars cleanly at 14s and leaves [14..16s] flat silent
+        const partialTailDraft = makeWaveformDraft({
+            videoDuration: 14,
+            enableOutro: true,
+            outroDuration: 4,
+            outroAudioCarry: true,
+            outroAudioFade: "fade-1.5",
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 0 },
+                { id: "scene-2", title: "Story", duration: 8, clipStartOffset: 0 },
+            ],
+        });
+        const partialBars = sampleMasterTimelineWaveform(partialTailDraft, flatPeaks, 16);
+        expect(partialBars[12]).toBeCloseTo(0.8, 3);
+        expect(partialBars[13]!).toBeGreaterThan(0);
+        expect(partialBars[13]!).toBeLessThan(0.8);
+        expect(partialBars[14]).toBe(0);
+        expect(partialBars[15]).toBe(0);
+    });
 });

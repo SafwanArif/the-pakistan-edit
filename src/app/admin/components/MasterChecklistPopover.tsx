@@ -9,6 +9,7 @@ import {
     SUBTITLE_BACKDROP_OPTIONS,
     getDefaultSubtitleFontSize,
     resolveSubtitleFontSize,
+    getTotalSubtitleCount,
     getTotalVideoDuration,
     autoPadToMonetisationThreshold,
     resolveSceneFade,
@@ -46,7 +47,10 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
 
     const targetCcSize = getDefaultSubtitleFontSize(draft.aspectRatio);
     const activeCcSize = resolveSubtitleFontSize(draft);
-    const hasSubs = Boolean(draft.subtitles?.length && draft.showSubtitles !== false);
+    const totalSubCues = getTotalSubtitleCount(draft);
+    const hasCc1 = Boolean((draft.subtitles?.length || scenes.some((s) => Boolean(s.mediaUrl && s.mediaType !== "image" && s.subtitles?.length))) && draft.showSubtitles !== false);
+    const hasCc2 = Boolean((draft.secondarySubtitles?.subtitles?.length || scenes.some((s) => Boolean(s.mediaUrl && s.mediaType !== "image" && s.secondarySubtitles?.length))) && draft.secondarySubtitles?.enabled !== false);
+    const hasSubs = hasCc1 || hasCc2;
     const activeFont = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"]?.label || "Plus Jakarta Sans";
     const activeBackdrop = draft.subtitleBackdrop || "pill";
     const hasCustomMedia = scenes.some((s) => Boolean(s.mediaUrl));
@@ -64,7 +68,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             id: "whisper-cc",
             category: "seo",
             label: `Whisper Subtitles, Size & Contrast (${subScore}/3)`,
-            detail: `${hasSubs ? `${draft.subtitles?.length} CC` : "No CC"} • ${activeCcSize}px (${targetCcSize}px std) • ${activeFont} / ${SUBTITLE_BACKDROP_OPTIONS[activeBackdrop]?.label || activeBackdrop}`,
+            detail: `${hasSubs ? `${totalSubCues} CC` : "No CC"} • ${activeCcSize}px (${targetCcSize}px std) • ${activeFont} / ${SUBTITLE_BACKDROP_OPTIONS[activeBackdrop]?.label || activeBackdrop}`,
             passed: subScore === 3,
             tone: subTone,
             fixLabel: draft.subtitles?.length && draft.showSubtitles === false

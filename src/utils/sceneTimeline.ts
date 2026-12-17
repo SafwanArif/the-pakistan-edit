@@ -1,4 +1,12 @@
-import type { VideoDraft, TimelineScene, VideoKeyframe } from "../types/news";
+import type { VideoDraft, TimelineScene, VideoKeyframe, StarSpinCue } from "../types/news";
+import {
+    getSceneFrameGrid,
+    quantizeToFrame,
+    rationalToFloat,
+    resolveExportRationalFps,
+    resolveRationalFps,
+    type RationalFps,
+} from "./mediaClock";
 
 /** Clamps a numeric value inclusively to `[min, max]` (returns `min` on `NaN`, preserves `±Infinity` clamping). */
 export const clamp = (val: number, min: number, max: number): number =>
@@ -299,26 +307,108 @@ const resolveSceneFadeWithStruct = (scenes: TimelineScene[], idx: number, struct
 export const resolveSceneFade = (scenes: TimelineScene[], idx: number): ResolvedSceneFade =>
     resolveSceneFadeWithStruct(scenes, idx, getTimelineStructure(scenes), isSharedReHookScene(scenes, 1));
 
+/** Returns true when the Outro is enabled and can seamlessly carry audio from the final angle card. */
+export const canCarryOutroAudio = (draft: VideoDraft): boolean => {
+    if (!draft.enableOutro || !draft.outroAudioCarry || !draft.scenes?.length) return false;
+    const last = draft.scenes[draft.scenes.length - 1]!;
+    return last.mediaType !== "image" && !last.muteAudio && Boolean(last.mediaUrl || draft.videoUrl);
+};
+
+/** Resolves the clamped Outro tail-out audio fade duration (seconds; `0` means 15ms de-click only). */
+export const resolveOutroAudioFadeSec = (
+    draft: Pick<VideoDraft, "outroDuration" | "outroAudioFade">,
+    outroDuration?: number
+): number => {
+    const dur = safePosDur(outroDuration ?? draft.outroDuration, 5);
+    const preset = draft.outroAudioFade ?? "fade-1.5";
+    if (preset === "hard") return 0;
+    if (preset === "fade-3") return Math.min(3, dur * 0.6);
+    return Math.min(1.5, dur * 0.45);
+};
+
+/** Resolves how many seconds of audio remain before the last angle clip reaches EOF (never looping back to 00:00 mid-Outro). */
+export const resolveOutroCarryPlayableDur = (
+    draft: VideoDraft,
+    outroDuration?: number,
+    overrideLastClipDuration?: number
+): number => {
+    const outroDur = safePosDur(outroDuration ?? draft.outroDuration, 5);
+    if (!canCarryOutroAudio(draft)) return 0;
+    const scenes = draft.scenes || [];
+    const spans = getSceneMediaSpans(scenes);
+    const lastScene = scenes[scenes.length - 1];
+    const lastSpan = spans[spans.length - 1];
+    if (!lastScene || !lastSpan) return 0;
+
+    const fallbackDur = lastScene.mediaUrl ? (lastScene.mediaDuration ?? 0) : getMasterClipDuration(draft);
+    const srcDur = overrideLastClipDuration !== undefined && Number.isFinite(overrideLastClipDuration) && overrideLastClipDuration > 0
+        ? overrideLastClipDuration
+        : (Number.isFinite(fallbackDur) && fallbackDur > 0 ? fallbackDur : 0);
+    if (srcDur <= 0) return outroDur;
+
+    const rawEnd = lastSpan.mediaStart + lastSpan.duration;
+    const anchor = lastSpan.loopAnchorStart > 0 && lastSpan.loopAnchorStart < srcDur - 0.05 ? lastSpan.loopAnchorStart : 0;
+    let endMedia: number;
+    if (rawEnd <= srcDur + 1e-4) {
+        endMedia = Math.min(srcDur, rawEnd);
+    } else if (anchor > 0) {
+        const loopLen = Math.max(0.05, srcDur - anchor);
+        const rem = (rawEnd - anchor) % loopLen;
+        endMedia = rem < 1e-4 ? srcDur : anchor + rem;
+    } else {
+        const rem = rawEnd % srcDur;
+        endMedia = rem < 1e-4 ? srcDur : rem;
+    }
+    return Math.min(outroDur, Math.max(0, srcDur - endMedia));
+};
+
+/** Evaluates linear gain (`0..1`) during the Outro card using the exact FFmpeg `hsin` curve, fading cleanly before natural clip EOF. */
+export const evaluateOutroAudioGain = (
+    draft: VideoDraft,
+    currentTime: number,
+    overrideLastClipDuration?: number
+): number => {
+    if (!canCarryOutroAudio(draft)) return 0;
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    const scenesEnd = spans[spans.length - 1]?.end ?? 0;
+    if (!Number.isFinite(currentTime) || currentTime < scenesEnd) return 1;
+    const outroDur = safePosDur(draft.outroDuration, 5);
+    const playableDur = resolveOutroCarryPlayableDur(draft, outroDur, overrideLastClipDuration);
+    if (playableDur <= 0.01) return 0;
+    const elapsed = Math.max(0, currentTime - scenesEnd);
+    if (elapsed >= playableDur) return 0;
+    const fadeSec = resolveOutroAudioFadeSec(draft, playableDur);
+    const effectiveFade = fadeSec > 0.01 ? fadeSec : Math.min(0.015, playableDur);
+    const fadeStart = Math.max(0, playableDur - effectiveFade);
+    if (elapsed <= fadeStart) return 1;
+    const p = clamp((elapsed - fadeStart) / effectiveFade, 0, 1);
+    return (1 + Math.cos(p * Math.PI)) / 2;
+};
+
 const resolveAudioModesWithStruct = (
-    scenes: TimelineScene[], idx: number, enableOutro: boolean, struct: TimelineStruct, anchored: boolean, cur: ResolvedSceneFade
+    scenes: TimelineScene[], idx: number, enableOutro: boolean, outroAudioCarry: boolean,
+    struct: TimelineStruct, anchored: boolean, cur: ResolvedSceneFade
 ): { inAudioMode: AudioBoundaryFadeMode; outAudioMode: AudioBoundaryFadeMode } => {
     const prevHasAudio = idx > 0 && scenes[idx - 1]?.mediaType !== "image";
     const prevFadeOut = idx > 0 ? resolveSceneFadeWithStruct(scenes, idx - 1, struct, anchored).outEnabled : false;
     const nextHasAudio = idx < scenes.length - 1 && scenes[idx + 1]?.mediaType !== "image";
     const nextFadeIn = idx < scenes.length - 1 ? resolveSceneFadeWithStruct(scenes, idx + 1, struct, anchored).inEnabled : false;
+    const isLastWithOutroCarry = idx === scenes.length - 1 && enableOutro && outroAudioCarry;
     return {
         inAudioMode: idx === 0 || !prevHasAudio ? "full" : (cur.inEnabled && prevFadeOut ? "breath" : "declick"),
-        outAudioMode: (idx === scenes.length - 1 && !enableOutro) || (idx < scenes.length - 1 && !nextHasAudio)
-            ? "full"
-            : (cur.outEnabled && (idx === scenes.length - 1 || nextFadeIn) ? "breath" : "declick"),
+        outAudioMode: isLastWithOutroCarry
+            ? "none"
+            : (idx === scenes.length - 1 && !enableOutro) || (idx < scenes.length - 1 && !nextHasAudio)
+                ? "full"
+                : (cur.outEnabled && (idx === scenes.length - 1 || nextFadeIn) ? "breath" : "declick"),
     };
 };
 
-/** Resolves broadcast audio boundary fade modes ('full' | 'breath' | 'declick') for a scene. */
-export const resolveAudioBoundaryModes = (scenes: TimelineScene[], idx: number, enableOutro = false) => {
+/** Resolves broadcast audio boundary fade modes ('full' | 'breath' | 'declick' | 'none') for a scene. */
+export const resolveAudioBoundaryModes = (scenes: TimelineScene[], idx: number, enableOutro = false, outroAudioCarry = false) => {
     const struct = getTimelineStructure(scenes);
     const anchored = isSharedReHookScene(scenes, 1);
-    return resolveAudioModesWithStruct(scenes, idx, enableOutro, struct, anchored, resolveSceneFadeWithStruct(scenes, idx, struct, anchored));
+    return resolveAudioModesWithStruct(scenes, idx, enableOutro, outroAudioCarry, struct, anchored, resolveSceneFadeWithStruct(scenes, idx, struct, anchored));
 };
 
 const NO_TRANSITION: Readonly<{ fade: number; audioGain: number }> = Object.freeze({ fade: 0, audioGain: 1 });
@@ -343,7 +433,10 @@ export const evaluateSceneTransitionInto = (
     if (!scenes.length || !Number.isFinite(currentTime) || currentTime < 0) return out;
     const spans = getSceneMediaSpans(scenes);
     const lastSpan = spans[spans.length - 1];
-    if (!lastSpan || currentTime > lastSpan.end) return out;
+    if (!lastSpan || currentTime > lastSpan.end) {
+        out.audioGain = canCarryOutroAudio(draft) ? evaluateOutroAudioGain(draft, currentTime) : 0;
+        return out;
+    }
 
     const sp = findSceneSpanAtTime(spans, currentTime)!;
     const sceneMuted = Boolean(scenes[sp.idx]?.muteAudio);
@@ -365,7 +458,9 @@ export const evaluateSceneTransitionInto = (
     }
     if (fade <= 0.0005) return out;
 
-    const { inAudioMode, outAudioMode } = resolveAudioModesWithStruct(scenes, sp.idx, Boolean(draft.enableOutro), struct, anchored, curFade);
+    const { inAudioMode, outAudioMode } = resolveAudioModesWithStruct(
+        scenes, sp.idx, Boolean(draft.enableOutro), canCarryOutroAudio(draft), struct, anchored, curFade
+    );
     const mode = isInEdge ? inAudioMode : outAudioMode;
     out.fade = fade;
     out.audioGain = sceneMuted ? 0 : (mode === "full" ? getBreathDipAudioGain(fade, true) : (mode === "breath" ? getBreathDipAudioGain(fade, false) : 1));
@@ -503,6 +598,81 @@ export const applyScenesWithRipple = (draft: VideoDraft, nextScenes: TimelineSce
     return nextKeyframes !== draft.keyframes ? { ...draft, scenes: nextScenes, keyframes: nextKeyframes } : { ...draft, scenes: nextScenes };
 };
 
+/** NLE ripple-edit for star spin & sheen cues when scenes are inserted, resized, or quantized. */
+export const rippleCuesForScenes = (
+    cues: StarSpinCue[] | undefined,
+    prevScenes: TimelineScene[] = [],
+    nextScenes: TimelineScene[] = []
+): StarSpinCue[] | undefined => {
+    if (!cues?.length) return cues;
+    const prevBounds = getSceneBoundaries(prevScenes);
+    const nextBounds = getSceneBoundaries(nextScenes);
+    if (!prevBounds.length || !nextBounds.length) return cues;
+    if (
+        prevBounds.length === nextBounds.length
+        && prevBounds.every((pb, i) => {
+            const nb = nextBounds[i]!;
+            return pb.id === nb.id && Math.abs(pb.start - nb.start) < 1e-6 && Math.abs(pb.end - nb.end) < 1e-6;
+        })
+    ) {
+        return cues;
+    }
+
+    const nextById = new Map(nextBounds.map((b) => [b.id, b]));
+    const prevTotal = prevBounds[prevBounds.length - 1]!.end;
+    const nextTotal = nextBounds[nextBounds.length - 1]!.end;
+
+    const mapped: StarSpinCue[] = [];
+    for (const cue of cues) {
+        if (!Number.isFinite(cue.time)) continue;
+        const safeT = Math.max(0, finiteOr(cue.time, 0));
+        if (safeT >= prevTotal - 1e-6) {
+            mapped.push({ ...cue, time: roundUs(Math.max(0, safeT + (nextTotal - prevTotal))) });
+            continue;
+        }
+        let pb = prevBounds[prevBounds.length - 1]!;
+        for (const cand of prevBounds) {
+            if (safeT < cand.end - 1e-6) { pb = cand; break; }
+        }
+        const nb = nextById.get(pb.id);
+        if (!nb) continue;
+        const localOffset = Math.min(Math.max(0, safeT - pb.start), Math.max(0, nb.end - nb.start));
+        mapped.push({ ...cue, time: roundUs(nb.start + localOffset) });
+    }
+    mapped.sort((a, b) => a.time - b.time);
+    return mapped;
+};
+
+/** Resolves the single frame-quantized timeline shared by FFmpeg export, motion sprites, and timeline .SRT export. */
+export const resolveQuantizedExportTimeline = (
+    draft: VideoDraft,
+    fpsInput?: RationalFps,
+    maxSceneDuration = 300
+) => {
+    const nativeFps = fpsInput ?? resolveExportRationalFps(resolveRationalFps(draft));
+    const grid = getSceneFrameGrid(draft.scenes || [], nativeFps, maxSceneDuration);
+    const rippledKeyframes = rippleKeyframesForScenes(draft.keyframes, draft.scenes || [], grid.quantizedScenes);
+    const rippledStarCues = rippleCuesForScenes(draft.starCues, draft.scenes || [], grid.quantizedScenes);
+    const rippledSheenCues = rippleCuesForScenes(draft.sheenCues, draft.scenes || [], grid.quantizedScenes);
+    const exportDraft: VideoDraft = {
+        ...draft,
+        scenes: grid.quantizedScenes,
+        keyframes: rippledKeyframes,
+        starCues: rippledStarCues,
+        sheenCues: rippledSheenCues,
+    };
+    return {
+        fps: nativeFps,
+        fpsFloat: rationalToFloat(nativeFps),
+        entries: grid.entries,
+        quantizedScenes: grid.quantizedScenes,
+        bounds: grid.bounds,
+        totalFrames: grid.totalFrames,
+        totalDuration: grid.totalDuration,
+        exportDraft,
+    };
+};
+
 export interface BodyMediaSlice {
     timelineStart: number;
     timelineEnd: number;
@@ -621,7 +791,8 @@ export const mapBodyTimelineToSourceOffset = (
     slices: readonly BodyMediaSlice[],
     timelineTime: number,
     maxOffset: number,
-    spanDuration = 0
+    spanDuration = 0,
+    fps?: RationalFps
 ): number | null => {
     if (!slices.length) return null;
     const safeMax = safeNonNeg(maxOffset);
@@ -649,5 +820,6 @@ export const mapBodyTimelineToSourceOffset = (
             break;
         }
     }
-    return clamp(Math.round(rawMedia * 100) / 100, 0, safeMax);
+    const snapped = fps ? quantizeToFrame(rawMedia, fps) : Math.round(rawMedia * 100) / 100;
+    return clamp(snapped, 0, safeMax);
 };

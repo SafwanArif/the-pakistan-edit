@@ -1,7 +1,10 @@
 import {
+    canCarryOutroAudio,
+    evaluateOutroAudioGain,
     getMasterClipDuration,
     getSceneMediaSpans,
     getTotalVideoDuration,
+    resolveOutroCarryPlayableDur,
     type VideoDraft,
 } from "@/types/news";
 
@@ -53,7 +56,10 @@ export const sampleMasterTimelineWaveform = (
 
     const out = new Float32Array(barCount);
     const barDur = totalDur / barCount;
-    const totalScenesEnd = spans[spans.length - 1]!.end;
+    const lastSpan = spans[spans.length - 1]!;
+    const totalScenesEnd = lastSpan.end;
+    const carryOutroMaster = canCarryOutroAudio(draft) && !scenes[lastSpan.idx]?.mediaUrl;
+    const playableOutroDur = carryOutroMaster ? resolveOutroCarryPlayableDur(draft, undefined, clipDur) : 0;
     let spanIdx = 0;
 
     for (let b = 0; b < barCount; b++) {
@@ -61,7 +67,18 @@ export const sampleMasterTimelineWaveform = (
         const t1 = (b + 1) * barDur;
         const tMid = (t0 + t1) * 0.5;
         if (tMid >= totalScenesEnd) {
-            out[b] = 0;
+            if (!carryOutroMaster || (tMid - totalScenesEnd) >= playableOutroDur) {
+                out[b] = 0;
+                continue;
+            }
+            const segStart = Math.max(t0, totalScenesEnd);
+            const segDur = Math.max(0.01, t1 - segStart);
+            const rawMedia = lastSpan.mediaStart + (segStart - lastSpan.start);
+            const anchor = lastSpan.loopAnchorStart > 0 && lastSpan.loopAnchorStart < clipDur - 0.05 ? lastSpan.loopAnchorStart : 0;
+            const wrappedMedia = anchor > 0 && rawMedia >= anchor
+                ? anchor + ((rawMedia - anchor) % (clipDur - anchor))
+                : Math.max(0, rawMedia) % clipDur;
+            out[b] = samplePeakRangeMax(peaks, clipDur, wrappedMedia, segDur, anchor) * evaluateOutroAudioGain(draft, tMid, clipDur);
             continue;
         }
         while (spanIdx < spans.length - 1 && tMid >= spans[spanIdx]!.end) spanIdx++;

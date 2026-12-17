@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { type SubtitleSegment, formatTimecode, parseTimeInput, isDualSpeakerCue, round2 } from "@/types/news";
+import { type SubtitleSegment, formatCentisecondTimecode, formatTimecode, parseTimeInput, isDualSpeakerCue, round2 } from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
@@ -40,7 +40,7 @@ const InlineTimeInput: React.FC<{
     value: number;
     onCommit: (nextSec: number) => void;
 }> = ({ label, value, onCommit }) => {
-    const formatted = formatTimecode(value);
+    const formatted = formatCentisecondTimecode(value);
     const { draftText, handleFocus, baseInputProps } = useBufferedInput({
         resetKey: `${label}-${formatted}`,
         onCommit: (raw) => {
@@ -143,9 +143,9 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                     }}
                                     className="tpe-tabular-nums tpe-sub-time-btn"
                                     data-active={activeMode === 'time'}
-                                    title={onUpdateTiming ? `Jump to ${formatTimecode(seg.start)} & adjust IN/OUT timing` : `Jump to ${formatTimecode(seg.start)}`}
+                                    title={onUpdateTiming ? `Jump to ${formatCentisecondTimecode(seg.start)} & adjust IN/OUT timing` : `Jump to ${formatCentisecondTimecode(seg.start)}`}
                                 >
-                                    {formatTimecode(seg.start)}
+                                    {formatCentisecondTimecode(seg.start)}
                                 </button>
                                 {onToggleSpeaker && !isDual && (
                                     <button

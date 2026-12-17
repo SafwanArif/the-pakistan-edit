@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, getVideoGradePresetId, interpolateKeyframe, resolveVideoGrade } from "@/types/news";
+import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, getVideoGradePresetId, interpolateKeyframe, resolveVideoGrade, switchVideoAspectRatio } from "@/types/news";
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
@@ -18,8 +18,11 @@ import {
     parseFfmpegProgressPercent,
     parseVideoFrameRate,
     parseWhisperProgressLine,
+    probeMediaFile,
+    probeMp4EditListPreroll,
     resolveDetectedLetterboxCrop,
     resolveWhisperDtwPreset,
+    spawnExec,
     withExportSlot,
 } from "@/lib/server/videoMedia";
 import {
@@ -29,7 +32,7 @@ import {
     buildSceneFramingPlan,
     escapeFfmpegFilterPath,
 } from "@/lib/server/ffmpegFilters";
-import { build45ProgressBarYExpr, buildAmbientSpillFilter, buildProgressBarFilters, buildSceneFilterStages, buildVideoGradeFilter } from "@/lib/server/ffmpegSceneGraph";
+import { build45ProgressBarYExpr, buildAmbientSpillFilter, buildGlobalMotionFilters, buildProgressBarFilters, buildSceneFilterStages, buildVideoGradeFilter } from "@/lib/server/ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -207,6 +210,89 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(ass45).toContain(",8,110,110,1070,1");
         const ass169 = buildAssSubtitles({ ...draft, subtitlePosition: "bottom" }, draft.scenes, bounds, 1920, 1080, false, false, 20);
         expect(ass169).toContain(",2,96,96,150,1");
+        const assCentered916 = buildAssSubtitles({ ...draft, subtitleIgnoreSafeZone: true }, draft.scenes, bounds, 1080, 1920, false, true, 20);
+        expect(assCentered916).toContain(",2,60,60,435,1");
+
+        // Dual independent tracks (CC 1 Layer 0 + CC 2 Layer 1) with independent Y-shift and P. logo Gold / Green colors
+        const dualAss = buildAssSubtitles({
+            ...draft,
+            subtitles: [{ id: "s1", start: 0, end: 2, text: "میرا دل تجھے ڈھونڈتا" }],
+            subtitleColor: "green",
+            subtitleBold: false,
+            subtitleOffsetYByRatio: { "9:16": 50 },
+            secondarySubtitles: {
+                enabled: true,
+                subtitles: [{ id: "s2-1", start: 0, end: 2, text: "English lyric line" }],
+                position: "bottom",
+                offsetYByRatio: { "9:16": -40 },
+                font: "onest",
+                backdrop: "shadow",
+                fontSize: 30,
+                color: "gold",
+                bold: false,
+                ignoreSafeZone: true,
+            },
+        }, draft.scenes, bounds, 1080, 1920, false, true, 20);
+        expect(dualAss).toContain("Style: Default,Plus Jakarta Sans,60,");
+        expect(dualAss).toContain("&H004A8533,&H004A8533,");
+        expect(dualAss).toContain(",0,0,0,0,100,100,0.4,0,");
+        expect(dualAss).toContain(",2,60,140,485,1");
+        expect(dualAss).toContain("Style: Secondary,Onest,38,&H004BA8D1,&H004BA8D1,");
+        expect(dualAss).toContain(",1,1,2.4,2,60,60,205,1");
+        expect(dualAss).toContain("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fnNoto Nastaliq Urdu\\fs120\\fsp0}");
+        expect(dualAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,,0,0,0,,{\\blur1.8}English lyric line");
+
+        // CC 2 alone still renders when CC 1 is disabled
+        const cc2OnlyAss = buildAssSubtitles({
+            ...draft,
+            showSubtitles: false,
+            secondarySubtitles: {
+                enabled: true,
+                subtitles: [{ id: "s2-only", start: 0, end: 2, text: "Secondary only" }],
+                color: "gold",
+            },
+        }, draft.scenes, bounds, 1080, 1920, false, true, 20);
+        expect(cc2OnlyAss).not.toContain("Style: Default,");
+        expect(cc2OnlyAss).toContain("Style: Secondary,");
+        expect(cc2OnlyAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,");
+
+        // Custom-clip card own CC 1 & CC 2 cues burn into unified ASS even when Master draft tracks are empty
+        const customAngleScenes = [
+            { id: "s0", title: "Hook", duration: 4 },
+            {
+                id: "s1",
+                title: "Angle",
+                duration: 6,
+                mediaUrl: "/api/video/ingest?id=custom-angle.mp4",
+                clipStartOffset: 1,
+                mediaDuration: 15,
+                subtitles: [{ id: "cs1", start: 2.0, end: 4.0, text: "Angle primary" }],
+                secondarySubtitles: [{ id: "cs2", start: 2.5, end: 4.5, text: "Angle secondary" }],
+            },
+        ];
+        const customAngleAss = buildAssSubtitles({
+            ...draft,
+            subtitles: [{ id: "m0", start: 0.5, end: 2.0, text: "Hook cue" }],
+            secondarySubtitles: { enabled: true, subtitles: [] },
+            scenes: customAngleScenes,
+        }, customAngleScenes, [{ start: 0, end: 4 }, { start: 4, end: 10 }], 1080, 1920, false, true, 20);
+        expect(customAngleAss).toContain("Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,Hook cue");
+        expect(customAngleAss).toContain("Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Angle primary");
+        expect(customAngleAss).toContain("Dialogue: 1,0:00:05.50,0:00:07.50,Secondary,,0,0,0,,Angle secondary");
+
+        // 4:5 CC 2 with grow: "up" uses Alignment=2 and MarginV=220 (+40px UP from bottom anchor 180)
+        const growUp45Ass = buildAssSubtitles({
+            ...draft,
+            showSubtitles: false,
+            secondarySubtitles: {
+                enabled: true,
+                subtitles: [{ id: "s2-45", start: 0, end: 2, text: "Line 1\nLine 2" }],
+                position: "bottom",
+                offsetYByRatio: { "4:5": 40 },
+                grow: "up",
+            },
+        }, draft.scenes, bounds, 1080, 1350, true, false, 20);
+        expect(growUp45Ass).toContain(",2,110,110,220,1");
 
         expect(escapeFfmpegFilterPath("C:\\tools\\fonts\\a'b.ass")).toBe("C\\:/tools/fonts/a'\\\\\\''b.ass");
         expect(buildAudioFadeFilters(Number.NaN, 4, 0.5, 0.5, "full", "declick")).toEqual([
@@ -335,19 +421,23 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(bar45.outputLabel).toBe("v_pbar");
         expect(bar45.filters).toHaveLength(2);
         expect(bar45.filters[0]).toContain("color=c=#d1a84b:s=1080x4:r=30");
-        expect(bar45.filters[1]).toContain("[vsub][v_pbar_fg]overlay=x='-W+round(W*min(1,t/65.000))':y=1346:shortest=1");
+        expect(bar45.filters[1]).toContain("[vsub][v_pbar_fg]overlay=x='-W+round(W*min(1,t/65.000000))':y=1346:shortest=1");
 
         const bar916 = buildProgressBarFilters("v_cat", { width: 1080, height: 1920, totalDuration: 60, targetFps: 30, is916: true });
         expect(bar916.filters[0]).toContain("s=1080x4:r=30");
-        expect(bar916.filters[1]).toContain("[v_cat][v_pbar_fg]overlay=x='-W+round(W*min(1,t/60.000))':y=0:shortest=1");
+        expect(bar916.filters[1]).toContain("[v_cat][v_pbar_fg]overlay=x='-W+round(W*min(1,t/60.000000))':y=0:shortest=1");
 
-        // 4:5 Contain (0%) attaches below 608px footage during main timeline, then docks to 1346px on Outro
+        // 4:5 Contain (0%, default centered posY=50) attaches below 608px centered box (top=371 -> y=979), while top-pinned posY=100 yields y=608
         const contain45 = createDefaultVideoDraft();
         contain45.aspectRatio = "4:5";
+        expect(getDefaultVideoFraming(contain45, "4:5")).toEqual({ zoom: 0, posX: 50, posY: 50 });
+        expect(switchVideoAspectRatio(createDefaultVideoDraft(), "4:5").defaultFramingByRatio?.["4:5"]).toEqual({ zoom: 0, posX: 50, posY: 50 });
         const containY = build45ProgressBarYExpr(contain45, [{ start: 0, dur: 60, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 60, true);
-        expect(containY).toBe("if(lt(t,59.9980),608,1346)");
+        expect(containY).toBe("if(lt(t,59.9980),979,1346)");
+        const topDocked45 = { ...contain45, defaultFramingByRatio: { ...contain45.defaultFramingByRatio, "4:5": { zoom: 0, posX: 50, posY: 100 } } };
+        expect(build45ProgressBarYExpr(topDocked45, [{ start: 0, dur: 60, srcWidth: 1920, srcHeight: 1080 }], 1080, 1350, 60, true)).toBe("if(lt(t,59.9980),608,1346)");
         const attachedBar = buildProgressBarFilters("vsub", { width: 1080, height: 1350, totalDuration: 65, targetFps: 30, is916: false, yExpr: containY });
-        expect(attachedBar.filters[1]).toContain("y='if(lt(t,59.9980),608,1346)':shortest=1");
+        expect(attachedBar.filters[1]).toContain("y='if(lt(t,59.9980),979,1346)':shortest=1");
 
         // 4:5 Fill (100%+) collapses cleanly to plain constant 1346 even with Outro
         const fill45 = createDefaultVideoDraft();
@@ -368,7 +458,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
 
     it("enforces single-pass broadcast alimiter -> loudnorm -14 LUFS / -1.5 dBTP @ 48kHz without highpass=f=80", () => {
         const master = buildBroadcastAudioMasterFilter();
-        expect(master).toBe("[a_cat]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000[anorm]");
+        expect(master).toBe("[a_cat]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000:resampler=soxr[anorm]");
         expect(master).not.toContain("TP=-1.0");
         expect(master).not.toContain("highpass=f=80");
     });
@@ -379,7 +469,19 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         const ctx = makeSceneFilterCtx(draft);
         ctx.srcHasAudio = true;
         const stage = buildSceneFilterStages(ctx);
-        expect(stage.filters.some((f) => f.includes("anullsrc=r=48000:cl=stereo:d=4.000"))).toBe(true);
+        expect(stage.filters.some((f) => f.includes("anullsrc=r=48000:cl=stereo:d=4.000000,atrim=end_sample=192000"))).toBe(true);
+    });
+
+    it("omits audio fade-out on the last scene when enableOutro and outroAudioCarry are active", () => {
+        const draft = createDefaultVideoDraft();
+        draft.enableOutro = true;
+        draft.outroAudioCarry = true;
+        draft.scenes = [{ id: "s0", title: "Final Angle", duration: 4, mediaUrl: "/angle.mp4" }];
+        const ctx = makeSceneFilterCtx(draft);
+        ctx.srcHasAudio = true;
+        const stage = buildSceneFilterStages(ctx);
+        const audioFilter = stage.filters.find((f) => f.includes("[a_sc_0]")) ?? "";
+        expect(audioFilter).not.toContain("afade=t=out");
     });
 
     it("builds lossless MKV remux args (+tag:v hvc1, stereo AAC downmix, avoid_negative_ts) and software H.264 fallback", () => {
@@ -411,6 +513,50 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(fallbackMkv.join(" ")).toContain("-c:v libx264 -crf 14 -preset fast -pix_fmt yuv420p");
         expect(fallbackMkv.join(" ")).not.toContain("nvenc");
         expect(fallbackMkv.join(" ")).not.toContain("videotoolbox");
+
+        const elstMp4 = buildIngestFfmpegArgs({
+            inputPath: "raw.mp4", outputPath: "out.mp4",
+            stripEditList: true, preserveEditListSync: false, syncAudioFilter: true, trimStartSec: 2.5,
+            isMkv: false, startTime: 0, canCopyVideo: false, rawVideoCodec: "vp9", copyAudio: false, inlineAudioSidecar: false, audioChannels: 2,
+        });
+        expect(elstMp4).not.toContain("-ignore_editlist");
+        expect(elstMp4).not.toContain("-avoid_negative_ts");
+        expect(elstMp4.join(" ")).toContain("-i raw.mp4 -ss 2.500000 -map 0:V:0");
+        expect(elstMp4.join(" ")).toContain("-af aresample=async=1:first_pts=0 -c:a aac");
+    });
+
+    it("detects MP4 edit-list pre-roll discard packets and aligns keyframe-cut MP4s via FFmpeg ingest", async () => {
+        const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "tpe-elst-test-"));
+        const src = path.join(tmpDir, "src.mp4");
+        const cut = path.join(tmpDir, "cut.mp4");
+        const out = path.join(tmpDir, "out.mp4");
+        try {
+            await spawnExec("ffmpeg", [
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc=d=8:r=24:s=160x90",
+                "-f", "lavfi", "-i", "sine=f=440:d=8",
+                "-c:v", "libx264", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0",
+                "-c:a", "aac", "-ar", "48000", src,
+            ], { timeoutMs: 20_000 });
+            await spawnExec("ffmpeg", ["-y", "-v", "error", "-ss", "3", "-i", src, "-c", "copy", cut], { timeoutMs: 20_000 });
+
+            const preroll = await probeMp4EditListPreroll(cut);
+            expect(preroll.hasVideoPreroll).toBe(true);
+            expect(preroll.hasAudioPreroll).toBe(true);
+
+            const args = buildIngestFfmpegArgs({
+                inputPath: cut, outputPath: out, stripEditList: true, preserveEditListSync: false,
+                syncAudioFilter: true, isMkv: false, startTime: 0, canCopyVideo: false, rawVideoCodec: "h264",
+                copyAudio: false, inlineAudioSidecar: false, audioChannels: 1,
+            });
+            await spawnExec("ffmpeg", args, { timeoutMs: 20_000 });
+            const probed = await probeMediaFile(out);
+            expect(probed.probeOk).toBe(true);
+            expect(Math.abs(probed.mediaInfo.avDurationDeltaSec ?? 0)).toBeLessThan(0.1);
+            expect(probed.durationSec).toBeCloseTo(5.0, 1);
+        } finally {
+            await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        }
     });
 
     it("parses cropdetect lines and skips malformed or negative boxes", () => {
@@ -593,5 +739,83 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
 
         const topCropped = buildAmbientSpillFilter(1080, "fg_top", "bg_top", 274, 0, 120, true).join("\n");
         expect(topCropped).toContain(",crop=1080:120:0:240[bg_top]");
+    });
+
+    it("enforces Stage-1 Broadcast CFR timebase, PTS ordering, cut-safe ASS/SNAP thresholds, 4:5 seams, single-decode sprites & long-CFR tolerance", () => {
+        // 1. OVERLAY_OUTPUT_TAIL settb=1/120000 & setpts before fps=24000/1001 + end_frame + apad/atrim/soxr
+        const bar = buildProgressBarFilters("vsub", { width: 1080, height: 1920, totalDuration: 10, targetFps: 24000 / 1001, fpsRatio: "24000/1001", is916: true });
+        expect(bar.filters[0]).toContain("r=24000/1001");
+        expect(bar.filters[1]).toContain("settb=1/120000[v_pbar]");
+
+        const sceneDraft = createDefaultVideoDraft();
+        sceneDraft.aspectRatio = "4:5";
+        sceneDraft.scenes = [{ id: "s0", title: "Hook", duration: 4 }];
+        sceneDraft.keyframes = [
+            { id: "k0", time: 0, zoom: 0, posX: 50, posY: 50, easing: "smooth" },
+            { id: "k1", time: 4, zoom: 100, posX: 50, posY: 50, easing: "smooth" },
+        ];
+        const ctx = makeSceneFilterCtx(sceneDraft, {
+            fpsRatio: "24000/1001",
+            targetFps: 24000 / 1001,
+            frameCount: 96,
+            sampleCount: 192192,
+            srcWidth: 1920,
+            srcHeight: 1080,
+        });
+        const stage = buildSceneFilterStages(ctx);
+        const joined = stage.filters.join("\n");
+        expect(joined).toContain("setpts=PTS-STARTPTS,fps=fps=24000/1001:round=near,trim=end_frame=96,setpts=PTS-STARTPTS");
+        expect(joined).toContain("aresample=48000:resampler=soxr");
+        expect(joined).toContain("apad=whole_len=192192,atrim=end_sample=192192");
+        // 4:5 Fill & top seam guards in dynamic branch
+        expect(joined).toContain("),1350),0,1))'[bg_bot_ready_0]");
+        expect(joined).toContain("if(gt(round(");
+
+        // 2. Half-frame shifted SNAP cut threshold in buildSceneFramingPlan
+        const snapDraft = createDefaultVideoDraft();
+        snapDraft.keyframes = [
+            { id: "s1", time: 2, zoom: 140, posX: 50, posY: 50, easing: "snap", pre: { time: 2, zoom: 100, posX: 50, posY: 50 } },
+        ];
+        const plan = buildSceneFramingPlan(snapDraft, 0, 4, { frameDurationSec: 1001 / 24000 });
+        expect(plan.zoomExpr).toContain("1.9791");
+
+        // 3. Cut-safe .ASS boundary flooring vs interior rounding
+        const subDraft = createDefaultVideoDraft();
+        subDraft.scenes = [
+            { id: "a", title: "Hook", duration: 2.002 },
+            { id: "b", title: "Story", duration: 4 },
+        ];
+        subDraft.subtitles = [
+            { id: "c1", start: 0.125, end: 2.002, text: "Hook caption" },
+            { id: "c2", start: 2.002, end: 3.556, text: "Story caption" },
+        ];
+        const bounds = [
+            { start: 0, end: 2.002 },
+            { start: 2.002, end: 6.002 },
+        ];
+        const ass = buildAssSubtitles(subDraft, subDraft.scenes, bounds, 1080, 1920, false, true, 60) ?? "";
+        expect(ass).toContain("Dialogue: 0,0:00:00.13,0:00:02.00");
+        expect(ass).toContain("Dialogue: 0,0:00:02.00,0:00:03.56");
+
+        // 4. Long CFR 1% jitter tolerance vs VFR rejection
+        const pts2400 = Array.from({ length: 2400 }, (_, idx) => {
+            const base = (idx * 1001) / 24000;
+            // Two single-tick +/-1ms MKV jitter frames out of 2399 intervals (<1%)
+            return idx === 500 || idx === 1200 ? base + 0.001 : base;
+        });
+        expect(classifyFrameTimestamps(pts2400).cfr).toBe(true);
+        const ptsVfr = pts2400.map((t, idx) => (idx % 2 === 1 ? t + 0.012 : t));
+        expect(classifyFrameTimestamps(ptsVfr).cfr).toBe(false);
+
+        // 5. Single-decode PNG sprite loop filters
+        const gm = buildGlobalMotionFilters("v_cat", {
+            emblem: { inputIdx: 5, meta: { x: 100, y: 100, cellW: 64, cellH: 64, cols: 8, frameCount: 16, fps: 30, cueDuration: 0.5, cues: [0] } },
+            slashes: { inputIdx: 6, meta: { x1: 800, y1: 100, x2: 816, y2: 100, w: 16, h: 28 } },
+            mainDuration: 10,
+            hasOutro: false,
+            fpsRatio: "24000/1001",
+            frameCount: 240,
+        });
+        expect(gm.filters.some((f) => f.includes("loop=loop=-1:size=1:start=0,fps=fps=24000/1001:round=near,trim=end_frame=240,setpts=PTS-STARTPTS,"))).toBe(true);
     });
 });

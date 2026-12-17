@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { applyScenesWithRipple, createDefaultVideoDraft, interpolateKeyframe, rippleKeyframesForScenes, type VideoDraft, type VideoKeyframe } from "../../types/news";
 import {
     findParkedKeyframe,
+    KEYFRAMES_JSON_SCHEMA,
+    KEYFRAMES_JSON_VERSION,
+    parseKeyframesJson,
+    serializeKeyframesJson,
     toggleKeyframeEasing,
     updateKeyframeFraming,
     updateKeyframeTime,
@@ -20,7 +24,9 @@ describe("videoKeyframes pure mutation engine", () => {
             { id: "k1", time: 6.0, zoom: 140, posX: 60, easing: "snap", pre: { time: 5.2, zoom: 100, posX: 50 } },
         ];
         expect(findParkedKeyframe(kfs, 5.21)).toEqual({ index: 0, inferredSide: "pre" });
+        expect(findParkedKeyframe(kfs, 5.6)).toEqual({ index: 0, inferredSide: "pre" });
         expect(findParkedKeyframe(kfs, 5.99)).toEqual({ index: 0, inferredSide: "post" });
+        expect(findParkedKeyframe(kfs, 6.2)).toEqual({ index: -1, inferredSide: null });
         expect(findParkedKeyframe(kfs, 2.0)).toEqual({ index: -1, inferredSide: null });
     });
 
@@ -223,5 +229,55 @@ describe("videoKeyframes pure mutation engine", () => {
         // 4. Non-timing scene edit preserves keyframes array reference (zero churn)
         const renamedScenes = baseScenes.map((s, i) => (i === 0 ? { ...s, title: "NEW HOOK" } : s));
         expect(rippleKeyframesForScenes(baseKfs, baseScenes, renamedScenes)).toBe(baseKfs);
+    });
+
+    it("serializes and strictly validates reusable keyframe .JSON files across ratios & edge cases", () => {
+        const kfs: VideoKeyframe[] = [
+            { id: "old-1", time: 2.5, zoom: 0, posX: 50, posY: 60, easing: "smooth" },
+            { id: "old-2", time: 6.0, zoom: 120, posX: 40, panY: 35, easing: "snap", pre: { time: 5.2, zoom: 25, posX: 50, posY: 50 } },
+        ];
+        const draft45: VideoDraft = { ...makeDraft(kfs), aspectRatio: "4:5" };
+        const json = serializeKeyframesJson(draft45);
+        const doc = JSON.parse(json);
+        expect(doc.schema).toBe(KEYFRAMES_JSON_SCHEMA);
+        expect(doc.version).toBe(KEYFRAMES_JSON_VERSION);
+
+        // Round-trip into 4:5 succeeds with fresh kf- IDs
+        const ok45 = parseKeyframesJson(json, { aspectRatio: "4:5", maxDuration: 6.0 });
+        expect(ok45.ok).toBe(true);
+        if (ok45.ok) {
+            expect(ok45.keyframes).toHaveLength(2);
+            expect(ok45.keyframes[0]?.id).toMatch(/^kf-/);
+            expect(ok45.keyframes[0]?.id).not.toBe("old-1");
+            expect(ok45.warnings).toHaveLength(0);
+        }
+
+        // Importing bare array slightly over maxDuration (<= +0.05s) clamps cleanly
+        const bareClamped = parseKeyframesJson(
+            JSON.stringify([{ time: 6.03, zoom: 130, posX: 50 }]),
+            { aspectRatio: "9:16", maxDuration: 6.0 }
+        );
+        expect(bareClamped.ok).toBe(true);
+        if (bareClamped.ok) expect(bareClamped.keyframes[0]?.time).toBe(6.0);
+
+        // Aspect ratio mismatch warning (when zooms are valid 100..200)
+        const src916 = serializeKeyframesJson({
+            aspectRatio: "9:16",
+            keyframes: [{ id: "k9", time: 1.5, zoom: 120, posX: 50, easing: "smooth" }],
+        });
+        const warnRes = parseKeyframesJson(src916, { aspectRatio: "16:9", maxDuration: 10 });
+        expect(warnRes.ok).toBe(true);
+        if (warnRes.ok) expect(warnRes.warnings[0]).toContain("9:16");
+
+        // Reject invalid syntax, wrong schema/version, proto keys, unknown panX, zoom<100 on 9:16, pre on smooth, duplicate time, pre > post
+        expect(parseKeyframesJson("{bad json", { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson(JSON.stringify({ schema: "other", version: 1, keyframes: [{ time: 1, zoom: 100, posX: 50 }] }), { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson(JSON.stringify({ schema: KEYFRAMES_JSON_SCHEMA, version: 99, keyframes: [{ time: 1, zoom: 100, posX: 50 }] }), { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson('[{"time":1,"zoom":100,"posX":50,"__proto__":{"x":1}}]', { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson('[{"time":1,"zoom":100,"posX":50,"panX":10}]', { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson('[{"time":1,"zoom":50,"posX":50}]', { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson('[{"time":1,"zoom":110,"posX":50,"easing":"smooth","pre":{"zoom":100,"posX":50}}]', { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson('[{"time":2,"zoom":110,"posX":50},{"time":2.0004,"zoom":120,"posX":50}]', { aspectRatio: "9:16" }).ok).toBe(false);
+        expect(parseKeyframesJson('[{"time":2,"zoom":110,"posX":50,"easing":"snap","pre":{"time":2.5,"zoom":100,"posX":50}}]', { aspectRatio: "9:16" }).ok).toBe(false);
     });
 });

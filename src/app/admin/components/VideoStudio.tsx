@@ -26,6 +26,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const [isMobileScenesOpen, setIsMobileScenesOpen] = useState(false);
     const [isCardScrubbing, setIsCardScrubbing] = useState(false);
     const [cardScrubTime, setCardScrubTime] = useState<number | null>(null);
+    const [sceneIngestStatus, setSceneIngestStatus] = useState<string | null>(null);
     const wasPlayingBeforeCardScrubRef = useRef(false);
     const isCardScrubbingRef = useRef(false);
     const audioUnlockRef = useRef<(() => void) | null>(null);
@@ -214,6 +215,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         onScrubEnd={handleCardScrubEnd}
                         playbackMode={playbackMode}
                         onTogglePlaybackMode={handleTogglePlaybackMode}
+                        onSceneIngestStatusChange={setSceneIngestStatus}
                         isMobileDrawerOpen={isMobileScenesOpen}
                         onCloseMobileDrawer={handleCloseMobileScenes}
                     />
@@ -237,8 +239,8 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         duration={totalVideoDuration}
                         seekTo={seekTo}
                         isMuted={isMuted}
-                        isLoadingStream={isOptimisingVideo}
-                        ingestStatus={ingestStatus}
+                        isLoadingStream={isOptimisingVideo || Boolean(sceneIngestStatus)}
+                        ingestStatus={ingestStatus || sceneIngestStatus}
                         onTimeUpdate={syncTimeFromVideo}
                         isMobileScenesOpen={isMobileScenesOpen}
                         onToggleMobileScenes={handleToggleMobileScenes}

@@ -4,7 +4,9 @@ import { makeSceneFilterCtx, makeVideoDraft as makeDraft } from "@/test/fixtures
 import {
     autoPadToMonetisationThreshold,
     calculatePsychologyPacedScenes,
+    canCarryOutroAudio,
     ensureUniqueSceneIds,
+    evaluateOutroAudioGain,
     evaluateSceneTransition,
     getActiveSceneAtTime,
     getBodyMediaSlices,
@@ -17,6 +19,8 @@ import {
     mapBodyTimelineToSourceOffset,
     mapSourceOffsetToBodyTimeline,
     resolveAudioBoundaryModes,
+    resolveOutroAudioFadeSec,
+    resolveOutroCarryPlayableDur,
     resolveSceneFade,
     setSceneClipStartOffset,
 } from "../sceneTimeline";
@@ -1466,5 +1470,88 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         expect(stepMediaTimeToNativeFrame(0.042, 1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
         expect(stepMediaTimeToNativeFrame(0.083, 1, fps23976, vfrIdx)).toBeCloseTo(0.125, 6);
         expect(stepMediaTimeToNativeFrame(0.125, -1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
+    });
+
+    it("evaluates Outro audio carry eligibility, equal-power tail fade presets, and zero-dip last-scene boundary handoff", () => {
+        const disabledDraft = makeDraft({ videoUrl: "/api/video/ingest?id=master.mp4", enableOutro: true, outroAudioCarry: false });
+        expect(canCarryOutroAudio(disabledDraft)).toBe(false);
+
+        const mutedLastDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            enableOutro: true,
+            outroAudioCarry: true,
+            scenes: [
+                { id: "s1", title: "Hook", duration: 4 },
+                { id: "s2", title: "Story", duration: 10, muteAudio: true },
+            ],
+        });
+        expect(canCarryOutroAudio(mutedLastDraft)).toBe(false);
+
+        const photoLastDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            enableOutro: true,
+            outroAudioCarry: true,
+            scenes: [
+                { id: "s1", title: "Hook", duration: 4 },
+                { id: "s2", title: "Photo", duration: 4, mediaType: "image", mediaUrl: "/photo.jpg" },
+            ],
+        });
+        expect(canCarryOutroAudio(photoLastDraft)).toBe(false);
+
+        const carryDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            enableOutro: true,
+            outroDuration: 5,
+            outroAudioCarry: true,
+            outroAudioFade: "fade-1.5",
+            scenes: [
+                { id: "s1", title: "Hook", duration: 4 },
+                { id: "s2", title: "Story", duration: 10, fadeOut: true },
+            ],
+        });
+        expect(canCarryOutroAudio(carryDraft)).toBe(true);
+        expect(resolveOutroAudioFadeSec(carryDraft)).toBeCloseTo(1.5, 5);
+        expect(resolveOutroAudioFadeSec({ outroDuration: 2, outroAudioFade: "fade-1.5" })).toBeCloseTo(0.9, 5);
+        expect(resolveOutroAudioFadeSec({ outroDuration: 10, outroAudioFade: "fade-3" })).toBeCloseTo(3, 5);
+        expect(resolveOutroAudioFadeSec({ outroDuration: 10, outroAudioFade: "hard" })).toBe(0);
+
+        // Last scene keeps visual fade-out while audio stays full unity across the Outro boundary
+        expect(resolveAudioBoundaryModes(carryDraft.scenes, 1, true, true).outAudioMode).toBe("none");
+        const handoff = evaluateSceneTransition(carryDraft, 13.98);
+        expect(handoff.fade).toBeGreaterThan(0);
+        expect(handoff.audioGain).toBe(1);
+
+        // Outro holds unity until tail fade window then follows cosine equal-power ramp to 0
+        expect(evaluateOutroAudioGain(carryDraft, 14.5)).toBe(1);
+        expect(evaluateOutroAudioGain(carryDraft, 17.5)).toBe(1);
+        expect(evaluateOutroAudioGain(carryDraft, 18.25)).toBeCloseTo(0.5, 4);
+        expect(evaluateOutroAudioGain(carryDraft, 19.0)).toBeCloseTo(0, 6);
+
+        // When source clip has only 2s left going into a 5s Outro, audio fades over [1.1s, 2.0s] and holds silence [2.0s, 5.0s]
+        const shortTailDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            videoDuration: 16,
+            enableOutro: true,
+            outroDuration: 5,
+            outroAudioCarry: true,
+            outroAudioFade: "fade-1.5",
+            scenes: [
+                { id: "s1", title: "Hook", duration: 4 },
+                { id: "s2", title: "Story", duration: 10 },
+            ],
+        });
+        expect(resolveOutroCarryPlayableDur(shortTailDraft)).toBeCloseTo(2.0, 5);
+        expect(evaluateOutroAudioGain(shortTailDraft, 15.0)).toBe(1);
+        expect(evaluateOutroAudioGain(shortTailDraft, 15.55)).toBeCloseTo(0.5, 4);
+        expect(evaluateOutroAudioGain(shortTailDraft, 16.0)).toBe(0);
+        expect(evaluateOutroAudioGain(shortTailDraft, 18.0)).toBe(0);
+
+        // When clip already hits natural EOF at the Outro boundary (0s remaining), Outro starts and stays silent
+        const exactEndDraft = makeDraft({
+            ...shortTailDraft,
+            videoDuration: 14,
+        });
+        expect(resolveOutroCarryPlayableDur(exactEndDraft)).toBe(0);
+        expect(evaluateOutroAudioGain(exactEndDraft, 14.5)).toBe(0);
     });
 });

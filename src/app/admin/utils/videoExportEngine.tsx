@@ -1,5 +1,9 @@
 import JSZip from "jszip";
-import { type VideoDraft, type VideoAspectRatio, getDefaultVideoFraming, getSceneBoundaries, getVideoHeadingPreset, interpolateKeyframe, isSharedReHookScene, getOutroSheenTime, downloadBlob } from "@/types/news";
+import {
+    type VideoDraft, type VideoAspectRatio, getDefaultVideoFraming, getVideoHeadingPreset, interpolateKeyframe,
+    isSharedReHookScene, getOutroSheenTime, downloadBlob, rationalToFloat, resolveExportRationalFps,
+    resolveQuantizedExportTimeline, resolveRationalFps,
+} from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
 import { compute45FrameLayout, getInitialMediaAspect } from "@/components/templates/VideoCard/videoCardGeometry";
@@ -164,11 +168,16 @@ export const runVideoMP4Export = async (
     signal?: AbortSignal
 ) => {
     const { width, height } = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS["9:16"];
-    const scenes = draft.scenes?.length ? draft.scenes : [];
-    const headingPreset = getVideoHeadingPreset(draft, draft.aspectRatio);
-    const motionFlags = resolveExportMotionFlags(draft);
-    const rawFps = draft.sourceMediaInfo?.nominalFps ?? draft.sourceFps;
-    const targetFps = Math.round(typeof rawFps === "number" && Number.isFinite(rawFps) && rawFps > 0 ? rawFps : 30);
+    const exportFps = resolveExportRationalFps(resolveRationalFps(draft));
+    const targetFps = rationalToFloat(exportFps);
+    const {
+        quantizedScenes: scenes,
+        bounds: sceneBounds,
+        totalDuration: outroStart,
+        exportDraft: rippledDraft,
+    } = resolveQuantizedExportTimeline(draft, exportFps);
+    const headingPreset = getVideoHeadingPreset(rippledDraft, rippledDraft.aspectRatio);
+    const motionFlags = resolveExportMotionFlags(rippledDraft);
 
     assertNotAborted(signal);
     setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
@@ -181,10 +190,8 @@ export const runVideoMP4Export = async (
     }
     if (scenes.length === 0 && !draft.enableOutro) throw new Error("Add at least one scene before exporting.");
 
-    const sceneBounds = getSceneBoundaries(scenes);
-    const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
     const formData = new FormData();
-    const exportDraft = { ...draft, sourceFrameIndex: undefined, sourceKeyframeTimes: undefined };
+    const exportDraft = { ...rippledDraft, sourceFrameIndex: undefined, sourceKeyframeTimes: undefined };
     formData.append("draft", JSON.stringify(exportDraft));
 
     const mainMask: VideoExportMotionMask | undefined =
@@ -232,10 +239,10 @@ export const runVideoMP4Export = async (
                 const resolvedSource = s.sourceName || draft.sourceName || "";
                 const resolvedCredit = s.creditName || draft.creditName || "";
                 const sceneStart = sceneBounds[i]!.start;
-                const sceneTopScrimHidden = draft.aspectRatio === "4:5" && draft.enableAmbientBlur !== false && compute45FrameLayout(
+                const sceneTopScrimHidden = rippledDraft.aspectRatio === "4:5" && rippledDraft.enableAmbientBlur !== false && compute45FrameLayout(
                     { width, height },
-                    getInitialMediaAspect(draft),
-                    draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, sceneStart, getDefaultVideoFraming(draft, "4:5")) : getDefaultVideoFraming(draft, "4:5")
+                    getInitialMediaAspect(rippledDraft),
+                    rippledDraft.keyframes?.length ? interpolateKeyframe(rippledDraft.keyframes, sceneStart, getDefaultVideoFraming(rippledDraft, "4:5")) : getDefaultVideoFraming(rippledDraft, "4:5")
                 ).topY > 2;
                 const cacheKey = JSON.stringify([
                     textScene.title || "", textScene.subtitle || "", resolvedSource, resolvedCredit,

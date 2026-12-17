@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef } from "react";
-import { type VideoKeyframe, formatTimecode, clamp, round1, round2 } from "@/types/news";
+import { type VideoKeyframe, formatTimecode, clamp, getSplitPrePostThreshold, type RationalFps, round1, round2 } from "@/types/news";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { TimelineWaveformCanvas } from "./TimelineWaveformCanvas";
 import { sampleSceneTimelineWaveform } from "../utils/waveformPeaks";
@@ -16,6 +16,7 @@ interface CardTimelineScrubberProps {
     duration: number;
     localTime: number;
     liveClock?: LivePlaybackClock;
+    fps?: RationalFps;
     isSceneActive: boolean;
     isPlaying?: boolean;
     keyframes?: VideoKeyframe[];
@@ -34,7 +35,7 @@ interface CardTimelineScrubberProps {
 
 /** Full-width per-card timeline scrubber with playhead, fade cues, keyframe diamonds, and 120Hz active timecode. */
 export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = ({
-    sceneLabel, start, end, duration, localTime, liveClock, isSceneActive,
+    sceneLabel, start, end, duration, localTime, liveClock, fps, isSceneActive,
     isPlaying = false, keyframes = [], fadeInDur = 0, fadeOutDur = 0, audioPeaks, clipDuration = 0, mediaStart = 0, loopAnchorStart = 0, isWaveformMuted = false, onSeek, onScrubStart, onScrubMove, onScrubEnd,
 }) => {
     const trackRef = useRef<HTMLDivElement>(null);
@@ -46,7 +47,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = ({
     const safeStart = Number.isFinite(start) ? Math.max(0, start) : 0;
     const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
     const resolvedEnd = end !== undefined && Number.isFinite(end) ? end : safeStart + safeDuration;
-    const maxT = Math.max(safeStart, resolvedEnd - 0.05);
+    const maxT = Math.max(safeStart, resolvedEnd - (fps ? getSplitPrePostThreshold(fps) : 0.05));
     const safeLocalTime = Number.isFinite(localTime) ? clamp(localTime, 0, safeDuration) : 0;
     const currentTime = safeStart + safeLocalTime;
     const pct = safeDuration > 0 ? clamp((safeLocalTime / safeDuration) * 100, 0, 100) : 0;
@@ -154,7 +155,7 @@ export const CardTimelineScrubber: React.FC<CardTimelineScrubberProps> = ({
                     </div>
                     <TimelinePlayheadNeedle railRef={needleRailRef} pct={pct} active={isSceneActive || scrub.isDragging} height={scrub.isDragging ? 13 : 11} zIndex={3} />
                 </div>
-                <TimelineKeyframeTrack keyframes={keyframes} rangeStart={safeStart} rangeDuration={safeDuration} currentTime={currentTime} isPlaying={isPlaying} onJump={handleJumpKeyframe} />
+                <TimelineKeyframeTrack keyframes={keyframes} rangeStart={safeStart} rangeDuration={safeDuration} currentTime={currentTime} fps={fps} isPlaying={isPlaying} onJump={handleJumpKeyframe} />
             </div>
         </div>
     );

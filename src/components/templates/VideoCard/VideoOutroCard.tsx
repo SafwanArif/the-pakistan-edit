@@ -5,13 +5,15 @@ import { DEFAULT_OUTRO_CTA, DEFAULT_OUTRO_PROMPT, type VideoAspectRatio } from "
 import { TPEVectorLogo, type LogoExportMask, type LogoMotionConfig } from "../TPEVectorLogo";
 import { HighlightedText } from "../NewsCard/HighlightedText";
 
+const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
+const ZERO_LS_STYLE: React.CSSProperties = { letterSpacing: 0 };
+
 interface VideoOutroCardProps {
     outroCta?: string;
     outroPrompt?: string;
     outroKicker?: string;
     outroFiledUnder?: string;
     aspectRatio?: VideoAspectRatio;
-    is916: boolean;
     enableMotion?: boolean;
     motionConfig?: LogoMotionConfig;
     exportMask?: LogoExportMask;
@@ -19,17 +21,17 @@ interface VideoOutroCardProps {
 
 /** Branded 5-second outro end-card rendered at the end of a video timeline. */
 export const VideoOutroCard: React.FC<VideoOutroCardProps> = ({
-    outroCta, outroPrompt, outroKicker, outroFiledUnder, aspectRatio, is916, enableMotion = true, motionConfig, exportMask,
+    outroCta, outroPrompt, outroKicker, outroFiledUnder, aspectRatio, enableMotion = true, motionConfig, exportMask,
 }) => {
     const rawPrompt = outroPrompt ?? DEFAULT_OUTRO_PROMPT;
     const hasPrompt = rawPrompt.trim().length > 0;
     const trimmedKicker = outroKicker?.trim() ?? "";
     const trimmedFiledUnder = outroFiledUnder?.trim() ?? "";
+    const ctaText = outroCta || DEFAULT_OUTRO_CTA;
     return (
         <div
             className={`tpe-full-absolute tpe-flex-col tpe-video-outro${enableMotion ? ' tpe-kinetic-in' : ''}`}
-            data-size={is916 ? '916' : 'std'}
-            data-ratio={aspectRatio ?? (is916 ? '9:16' : '4:5')}
+            data-ratio={aspectRatio ?? '4:5'}
         >
             <div translate="no" className="tpe-video-outro-logo">
                 <TPEVectorLogo scale={2.5} showWordmark={true} animateWordmark={enableMotion} motionConfig={motionConfig} exportMask={exportMask} />
@@ -47,12 +49,12 @@ export const VideoOutroCard: React.FC<VideoOutroCardProps> = ({
                 <path d="M 0 0 H 246 C 241.5 3.6 235.5 5 228 5 H 18 C 10.5 5 4.5 3.6 0 0 Z" fill="var(--ui-accent)" />
             </svg>
             {trimmedKicker && (
-                <div dir="auto" className="tpe-video-outro-kicker">
+                <div dir="auto" className="tpe-video-outro-kicker" style={URDU_SCRIPT_RE.test(trimmedKicker) ? ZERO_LS_STYLE : undefined}>
                     <HighlightedText text={trimmedKicker} />
                 </div>
             )}
-            <div dir="auto" className="tpe-video-outro-cta">
-                <HighlightedText text={outroCta || DEFAULT_OUTRO_CTA} />
+            <div dir="auto" className="tpe-video-outro-cta" style={URDU_SCRIPT_RE.test(ctaText) ? ZERO_LS_STYLE : undefined}>
+                <HighlightedText text={ctaText} />
             </div>
             <svg
                 aria-hidden="true"
@@ -70,17 +72,17 @@ export const VideoOutroCard: React.FC<VideoOutroCardProps> = ({
                 />
             </svg>
             {hasPrompt && (
-                <div dir="auto" className="tpe-video-outro-prompt">
+                <div dir="auto" className="tpe-video-outro-prompt" style={URDU_SCRIPT_RE.test(rawPrompt) ? ZERO_LS_STYLE : undefined}>
                     <HighlightedText text={rawPrompt} />
                 </div>
             )}
             {trimmedFiledUnder && (
-                <div dir="auto" className="tpe-video-outro-filed">
+                <div dir="auto" className="tpe-video-outro-filed" style={URDU_SCRIPT_RE.test(trimmedFiledUnder) ? ZERO_LS_STYLE : undefined}>
                     <HighlightedText text={trimmedFiledUnder} />
                 </div>
             )}
             <div className="tpe-flex-col tpe-video-outro-bottom">
-                <div translate="no" className="tpe-video-outro-handle">@THEPAKISTANEDIT</div>
+                <div translate="no" className="tpe-video-outro-handle"><span className="tpe-at-glyph">@</span>thePakistanEdit</div>
             </div>
         </div>
     );

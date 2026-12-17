@@ -3,8 +3,9 @@
 import React from "react";
 import {
     clamp,
-    round1,
-    round2,
+    isCustomVideoScene,
+    quantizeToFrame,
+    rationalFromFloat,
     shouldShowSceneSubtitles,
     type ResolvedSceneFade,
     type SourceFrameIndex,
@@ -51,7 +52,7 @@ const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (n
         onCommit: (raw) => {
             const parsed = parseFloat(raw.trim());
             if (Number.isFinite(parsed)) {
-                const next = clamp(round2(parsed), 2, maxDur);
+                const next = clamp(Math.round(parsed * 1000) / 1000, 2, maxDur);
                 if (next !== value) onCommit(next);
             }
         },
@@ -197,6 +198,8 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     const handleChecklistUpdate = (patch: Partial<TimelineScene>) => onUpdateScene(idx, patch);
     const handleSeekSub = (ms: number) => onSeekSceneSubtitle(idx, ms);
 
+    const isCustomVid = isCustomVideoScene(scene);
+    const hasCardSubtitles = isCustomVid ? cardSubs.length > 0 : hasSubtitles;
     const cardCcOn = shouldShowSceneSubtitles(scene, globalShowSubtitles);
     const isVideoMode = (scene.mediaType || 'video') === 'video';
     const maxDur = Math.max(180, Math.ceil(videoDuration || 0));
@@ -204,8 +207,10 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
         ? "01. The Hook Retention Checklist"
         : (isReHook ? "02. Re-Hook Retention Checklist" : "03. The Story Retention Checklist");
 
+    const rationalFps = frameStepSec && frameStepSec > 0 ? rationalFromFloat(1 / frameStepSec, 30) : undefined;
     const stepDuration = (delta: number) => {
-        const next = clamp(round1(scene.duration + delta), 2, maxDur);
+        const raw = clamp(scene.duration + delta, 2, maxDur);
+        const next = rationalFps ? clamp(quantizeToFrame(raw, rationalFps, sourceFrameIndex), 2, maxDur) : raw;
         if (next !== scene.duration) onUpdateScene(idx, { duration: next });
     };
 
@@ -395,7 +400,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                 </div>
                 <div className="tpe-flex-row tpe-scene-meta-actions">
                     {!isVideoMode && <span className="tpe-scene-kb-badge">KEN BURNS ✨</span>}
-                    {Boolean(hasSubtitles && bounds) && (
+                    {Boolean(hasCardSubtitles && bounds) && (
                         <button
                             type="button"
                             aria-expanded={isSubsOpen}
@@ -435,7 +440,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
             </div>
 
             {/* Scoped Angle Subtitles Tab */}
-            {isSubsOpen && bounds && hasSubtitles && (
+            {isSubsOpen && bounds && hasCardSubtitles && (
                 <div onClick={stopEventPropagation} className="tpe-flex-col tpe-inset-box tpe-scene-subs-tray">
                     <div className="tpe-row-between tpe-scene-card-row">
                         <span className="tpe-kicker tpe-tabular-nums">CARD CAPTIONS ({cardSubs.length})</span>
@@ -451,7 +456,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         </button>
                     </div>
                     {!cardCcOn ? (
-                        <div className="tpe-hint" data-italic="true">Captions are OFF for this card — toggle CC: ON above to show master subtitles.</div>
+                        <div className="tpe-hint" data-italic="true">Captions are OFF for this card — toggle CC: ON above to show {isCustomVid ? "this clip's" : "master"} subtitles.</div>
                     ) : cardSubs.length > 0 ? (
                         <SubtitleRowList
                             segments={cardSubs}
@@ -474,6 +479,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     duration={scene.duration}
                     localTime={localTime}
                     liveClock={liveClock}
+                    fps={rationalFps}
                     isSceneActive={isSceneActive}
                     isPlaying={isPlaying}
                     keyframes={keyframes}

@@ -23,8 +23,8 @@ describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
         ];
         const bounds = getSceneBoundaries(draft.scenes);
         const ass = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1920, false, true, 20) ?? "";
-        expect(ass).toContain("{\\fsp0}\u2068\u200F2026 میں پاکستان\u2069");
-        expect(ass).toContain("{\\fsp0}\u2068\u200F- پہلی آواز\u2069\\N{\\fsp0}{\\c&H0075C2E2&}\u2068\u200F- دوسری آواز\u2069");
+        expect(ass).toContain("{\\fnNoto Nastaliq Urdu\\fs120\\fsp0}\u2068\u200F2026 میں پاکستان\u2069");
+        expect(ass).toContain("{\\fnNoto Nastaliq Urdu\\fs120\\fsp0}\u2068\u200F- پہلی آواز\u2069\\N{\\fnNoto Nastaliq Urdu\\fs120\\fsp0\\c&H0075C2E2&}\u2068\u200F- دوسری آواز\u2069");
         expect(escapeFfmpegFilterPath("D:\\O'Brien\\subs.ass")).toBe("D\\:/O'\\\\\\''Brien/subs.ass");
     });
 
@@ -33,7 +33,7 @@ describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
         photoDraft.aspectRatio = "9:16";
         const photoStage = buildSceneFilterStages(makeSceneFilterCtx(photoDraft, { isImage: true }));
         const baseFilter = photoStage.filters[0]!;
-        expect(baseFilter).toContain("*(1+0.04*min(1,t/4.000))");
+        expect(baseFilter).toContain("*(1+0.04*min(1,t/4.000000))");
         expect(baseFilter.match(/flags=lanczos/g)).toHaveLength(1);
 
         const dyn45 = createDefaultVideoDraft();

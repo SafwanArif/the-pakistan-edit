@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { type VideoKeyframe, formatTimecode, clamp } from "@/types/news";
+import { type VideoKeyframe, formatTimecode, clamp, getKeyframeParkTolerance, getSplitPrePostThreshold, type RationalFps } from "@/types/news";
 import { KEYFRAME_PARK_TOLERANCE_SEC } from "@/utils/videoKeyframes";
 import { isActivationKey, isPrimaryPointer } from "../utils/domUtils";
 
@@ -77,13 +77,14 @@ interface TimelineKeyframeTrackProps {
     rangeStart: number;
     rangeDuration: number;
     currentTime: number;
+    fps?: RationalFps;
     isPlaying?: boolean;
     size?: number;
     zIndex?: number;
     onJump: (time: number, side?: 'pre' | 'post') => void;
 }
 
-const isNear = (a: number, b: number): boolean => Math.abs(a - b) <= KEYFRAME_PARK_TOLERANCE_SEC;
+const isNearAt = (a: number, b: number, tol: number): boolean => Math.abs(a - b) <= tol;
 
 const getKeyframeEarliestTime = (kf: VideoKeyframe): number =>
     kf.easing === 'snap' && kf.pre?.time !== undefined ? Math.min(kf.time, kf.pre.time) : kf.time;
@@ -93,23 +94,26 @@ const isKeyframeInRange = (kf: VideoKeyframe, rangeStart: number, rangeEnd: numb
     return (earliest >= rangeStart && earliest <= rangeEnd) || (kf.time >= rangeStart && kf.time <= rangeEnd);
 };
 
-const isKeyframeFocusedAt = (kf: VideoKeyframe, currentTime: number): boolean =>
-    isNear(kf.time, currentTime) || (kf.easing === 'snap' && kf.pre?.time !== undefined && isNear(kf.pre.time, currentTime));
+const isKeyframeFocusedAt = (kf: VideoKeyframe, currentTime: number, parkTol: number): boolean =>
+    isNearAt(kf.time, currentTime, parkTol)
+    || (kf.easing === 'snap' && kf.pre?.time !== undefined && Number.isFinite(kf.pre.time) && currentTime >= kf.pre.time - parkTol && currentTime <= kf.time + parkTol);
 
 const getFocusedKeyframeKey = (
     keyframes: VideoKeyframe[],
     rangeStart: number,
     rangeDuration: number,
     currentTime: number,
-    isPlaying = false
+    isPlaying = false,
+    fps?: RationalFps
 ): string => {
     if (isPlaying) return "";
+    const parkTol = fps ? getKeyframeParkTolerance(fps) : KEYFRAME_PARK_TOLERANCE_SEC;
     const safeDur = Number.isFinite(rangeDuration) ? Math.max(0.1, rangeDuration) : 0.1;
     const rangeEnd = rangeStart + safeDur;
-    const kf = keyframes.find((k) => isKeyframeInRange(k, rangeStart, rangeEnd) && isKeyframeFocusedAt(k, currentTime));
+    const kf = keyframes.find((k) => isKeyframeInRange(k, rangeStart, rangeEnd) && isKeyframeFocusedAt(k, currentTime, parkTol));
     if (!kf) return "";
-    const atPost = isNear(currentTime, kf.time) ? 1 : 0;
-    const atPre = kf.easing === 'snap' && kf.pre?.time !== undefined && isNear(currentTime, kf.pre.time) ? 1 : 0;
+    const atPost = isNearAt(currentTime, kf.time, parkTol) ? 1 : 0;
+    const atPre = kf.easing === 'snap' && kf.pre?.time !== undefined && isNearAt(currentTime, kf.pre.time, parkTol) ? 1 : 0;
     return `${kf.id}:${atPre}:${atPost}`;
 };
 
@@ -119,17 +123,20 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
     rangeStart,
     rangeDuration,
     currentTime,
+    fps,
     isPlaying = false,
     size = 7,
     zIndex = 2,
     onJump,
 }) => {
+    const parkTol = fps ? getKeyframeParkTolerance(fps) : KEYFRAME_PARK_TOLERANCE_SEC;
+    const splitThreshold = fps ? getSplitPrePostThreshold(fps) : 0.05;
     const safeDur = Number.isFinite(rangeDuration) ? Math.max(0.1, rangeDuration) : 0.1;
     const rangeEnd = rangeStart + safeDur;
     const toPct = (t: number) => Number.isFinite(t) ? clamp(((t - rangeStart) / safeDur) * 100, 0, 100) : 0;
 
     const visibleKeyframes = keyframes.filter((kf) => isKeyframeInRange(kf, rangeStart, rangeEnd));
-    const focusedKf = isPlaying ? undefined : visibleKeyframes.find((kf) => isKeyframeFocusedAt(kf, currentTime));
+    const focusedKf = isPlaying ? undefined : visibleKeyframes.find((kf) => isKeyframeFocusedAt(kf, currentTime, parkTol));
 
     return (
         <>
@@ -137,7 +144,7 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
                 const isFocused = focusedKf?.id === kf.id;
                 const isDimmed = Boolean(focusedKf && !isFocused);
                 const preTime = kf.easing === 'snap' ? kf.pre?.time : undefined;
-                const hasPairGap = isFocused && preTime !== undefined && kf.time - preTime >= 0.05;
+                const hasPairGap = isFocused && preTime !== undefined && kf.time - preTime >= splitThreshold;
 
                 if (hasPairGap && preTime !== undefined) {
                     const prePct = toPct(preTime);
@@ -154,7 +161,7 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
                                 variant="pre"
                                 pct={prePct}
                                 displayTime={Math.max(0, preTime - rangeStart)}
-                                isAtPlayhead={isNear(currentTime, preTime)}
+                                isAtPlayhead={isNearAt(currentTime, preTime, parkTol)}
                                 size={size}
                                 zIndex={zIndex + 1}
                                 jumpTime={preTime}
@@ -166,7 +173,7 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
                                 variant="post"
                                 pct={postPct}
                                 displayTime={Math.max(0, kf.time - rangeStart)}
-                                isAtPlayhead={isNear(currentTime, kf.time)}
+                                isAtPlayhead={isNearAt(currentTime, kf.time, parkTol)}
                                 size={size}
                                 zIndex={zIndex + 1}
                                 jumpTime={kf.time}
@@ -206,8 +213,10 @@ export const TimelineKeyframeTrack: React.FC<TimelineKeyframeTrackProps> = React
     && prev.size === next.size
     && prev.zIndex === next.zIndex
     && prev.onJump === next.onJump
-    && getFocusedKeyframeKey(prev.keyframes, prev.rangeStart, prev.rangeDuration, prev.currentTime, Boolean(prev.isPlaying))
-        === getFocusedKeyframeKey(next.keyframes, next.rangeStart, next.rangeDuration, next.currentTime, Boolean(next.isPlaying))
+    && prev.fps?.num === next.fps?.num
+    && prev.fps?.den === next.fps?.den
+    && getFocusedKeyframeKey(prev.keyframes, prev.rangeStart, prev.rangeDuration, prev.currentTime, Boolean(prev.isPlaying), prev.fps)
+        === getFocusedKeyframeKey(next.keyframes, next.rangeStart, next.rangeDuration, next.currentTime, Boolean(next.isPlaying), next.fps)
 );
 TimelineKeyframeTrack.displayName = "TimelineKeyframeTrack";
 

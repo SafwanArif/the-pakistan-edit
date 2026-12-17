@@ -60,8 +60,8 @@ describe("Batch 9 — Core Types & Pure Utils hardening (P300-P331)", () => {
 
         video.keyframes = [{ id: "k1", time: 2, zoom: 100, posX: 50, posY: Number.NaN, easing: "snap", pre: { zoom: 100, posX: 50, posY: Number.NaN } }];
         const migrated = switchVideoAspectRatio(video, "4:5");
-        expect(migrated.keyframes?.[0]?.posY).toBe(100);
-        expect(migrated.keyframes?.[0]?.easing === "snap" ? migrated.keyframes[0].pre?.posY : undefined).toBe(100);
+        expect(migrated.keyframes?.[0]?.posY).toBe(50);
+        expect(migrated.keyframes?.[0]?.easing === "snap" ? migrated.keyframes[0].pre?.posY : undefined).toBe(50);
     });
 
     it("freezes REST_CUE_STATE and exports DEFAULT_STAR_CUES cleanly without circularity (P305, P313)", () => {

@@ -1,4 +1,8 @@
-import { clamp, resolveAudioBoundaryModes, resolveSceneFade, resolveVideoGrade, type DetectedCropRect, type TimelineScene, type VideoDraft } from "@/types/news";
+import {
+    canCarryOutroAudio, clamp, frameDurationSec, frameToTime, getAudioSampleCount, rationalFromFloat, rationalToFfmpegRate,
+    resolveAudioBoundaryModes, resolveSceneFade, resolveVideoGrade, timeToFrame,
+    type DetectedCropRect, type RationalFps, type TimelineScene, type VideoDraft,
+} from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
 import { buildAudioFadeFilters, buildSceneFramingPlan, foldPiecewiseTimeExpr } from "./ffmpegFilters";
 import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
@@ -12,6 +16,9 @@ interface SceneFilterContext {
     width: number;
     height: number;
     targetFps: number;
+    fpsRatio?: string;
+    frameCount?: number;
+    sampleCount?: number;
     is45: boolean;
     isImage: boolean;
     srcWidth: number;
@@ -28,7 +35,8 @@ interface SceneFilterContext {
 }
 
 export const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
-export const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/90000";
+// 1/120000 yields exact integer ticks/frame for ALL broadcast rates (23.976=5005, 24=5000, 25=4800, 29.97=4004, 30=4000, 50=2400, 59.94=2002, 60=2000)
+export const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/120000";
 const HDR_TONEMAP = ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
 
 /** Builds the FFmpeg `eq` color-grade filter string matching preview SVG linear/gamma/saturate 1:1. */
@@ -84,8 +92,7 @@ export const buildAmbientSpillFilter = (
     cropH: number,
     cropY: number | string,
     spillH: number,
-    isTop: boolean,
-    preScale = ""
+    isTop: boolean
 ): string[] => {
     const p = outputPad;
     const safeSpillH = snapEven(Math.max(2, spillH));
@@ -107,7 +114,7 @@ export const buildAmbientSpillFilter = (
             : "";
 
     return [
-        `[${inputPad}]${preScale}crop=${W}:${cropH}:0:${cropYArg}:exact=1,vflip,split=3[${p}_sf][${p}_sm][${p}_sn]`,
+        `[${inputPad}]crop=${W}:${cropH}:0:${cropYArg}:exact=1,vflip,split=3[${p}_sf][${p}_sm][${p}_sn]`,
         `[${p}_sf]scale=${farW}:90:flags=bilinear,gblur=sigma=12,scale=${W}:${AMBIENT_HALO_H}:flags=bilinear,lutyuv=y='16+(val-16)*0.55':u='128+(val-128)*1.55':v='128+(val-128)*1.55',format=yuv420p[${p}_far]`,
         `[${p}_sm]scale=${midW}:136:flags=bilinear,gblur=sigma=6,scale=${W}:${AMBIENT_MID_H}:flags=bilinear,lutyuv=y='16+(val-16)*0.75':u='128+(val-128)*1.30':v='128+(val-128)*1.30',format=yuva420p[${p}_my]`,
         `color=c=black:s=1x${AMBIENT_MID_H}:r=1:d=1,format=gray,geq=lum='255*if(lte(${dMid},68),1,max(0,1-(${dMid}-68)/204))',scale=${W}:${AMBIENT_MID_H}:flags=fast_bilinear[${p}_ma]`,
@@ -124,12 +131,21 @@ export const buildAmbientSpillFilter = (
     ];
 };
 
-const buildSpriteCropFilter = (inputIdx: number, meta: SpriteTrackMeta, idxExpr: string, outLabel: string): string => {
+const buildSpriteCropFilter = (
+    inputIdx: number,
+    meta: SpriteTrackMeta,
+    idxExpr: string,
+    outLabel: string,
+    loopSpec?: { fpsRatio: string; frameCount: number }
+): string => {
     const { cellW, cellH, cols, frameCount } = meta;
     const cropExpr = cols >= frameCount
         ? `crop=${cellW}:${cellH}:x='(${idxExpr})*${cellW}':y=0`
         : `crop=${cellW}:${cellH}:x='mod(${idxExpr},${cols})*${cellW}':y='floor((${idxExpr})/${cols})*${cellH}'`;
-    return `[${inputIdx}:v]format=rgba,${cropExpr}[${outLabel}]`;
+    const loopChain = loopSpec
+        ? `loop=loop=-1:size=1:start=0,fps=fps=${loopSpec.fpsRatio}:round=near,trim=end_frame=${Math.max(1, loopSpec.frameCount)},setpts=PTS-STARTPTS,`
+        : "";
+    return `[${inputIdx}:v]format=rgba,${loopChain}${cropExpr}[${outLabel}]`;
 };
 
 const wrapCueWindowExpr = (
@@ -146,7 +162,9 @@ const wrapCueWindowExpr = (
         if (typeof raw !== "number" || !Number.isFinite(raw)) continue;
         const start = Math.max(0, raw);
         const startStr = start.toFixed(3);
-        expr = `if(between(t,${startStr},${(start + duration).toFixed(3)}),${buildFrameExpr(startStr)},${expr})`;
+        const endStr = (start + duration).toFixed(3);
+        // Half-open [start, end) prevents holding the final animated frame 1 extra video frame
+        expr = `if(gte(t,${startStr})*lt(t,${endStr}),${buildFrameExpr(startStr)},${expr})`;
     }
     return expr;
 };
@@ -180,7 +198,8 @@ const appendLogoSprites = (
     sprites: LogoSpritePair,
     prefix: string,
     enableArg: string,
-    filters: string[]
+    filters: string[],
+    loopSpec?: { fpsRatio: string; frameCount: number }
 ): string => {
     let cur = inputLabel;
     if (sprites.emblem) {
@@ -188,7 +207,7 @@ const appendLogoSprites = (
         const ovLabel = `ov_${prefix}_emb`;
         const outLabel = `v_${prefix}_emb`;
         filters.push(
-            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), ovLabel),
+            buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), ovLabel, loopSpec),
             `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[${outLabel}]`,
         );
         cur = outLabel;
@@ -198,7 +217,7 @@ const appendLogoSprites = (
         const ovLabel = `ov_${prefix}_wm`;
         const outLabel = `v_${prefix}_wm`;
         filters.push(
-            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), ovLabel),
+            buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), ovLabel, loopSpec),
             `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[${outLabel}]`,
         );
         cur = outLabel;
@@ -210,6 +229,8 @@ interface GlobalMotionOverlayInputs extends LogoSpritePair {
     slashes?: { inputIdx: number; meta: SlashMotionMeta };
     mainDuration: number;
     hasOutro: boolean;
+    fpsRatio?: string;
+    frameCount?: number;
 }
 
 /**
@@ -223,12 +244,16 @@ export const buildGlobalMotionFilters = (
     const filters: string[] = [];
     const outroCutT = Math.max(0, motion.mainDuration - 0.002).toFixed(4);
     const enableArg = motion.hasOutro ? `:eof_action=pass:enable='lt(t,${outroCutT})'` : "";
-    let cur = appendLogoSprites(inputLabel, motion, "mot", enableArg, filters);
+    const loopSpec = motion.fpsRatio && motion.frameCount ? { fpsRatio: motion.fpsRatio, frameCount: motion.frameCount } : undefined;
+    let cur = appendLogoSprites(inputLabel, motion, "mot", enableArg, filters, loopSpec);
 
     if (motion.slashes) {
         const { inputIdx, meta } = motion.slashes;
+        const slashLoop = loopSpec
+            ? `loop=loop=-1:size=1:start=0,fps=fps=${loopSpec.fpsRatio}:round=near,trim=end_frame=${Math.max(1, loopSpec.frameCount)},setpts=PTS-STARTPTS,`
+            : "";
         filters.push(
-            `[${inputIdx}:v]format=rgba,split=2[sl1_in][sl2_in]`,
+            `[${inputIdx}:v]format=rgba,${slashLoop}split=2[sl1_in][sl2_in]`,
             `[sl1_in]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(0.71+0.29*cos(2*PI*T/2.4))'[sl1_out]`,
             `[sl2_in]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*if(lt(T,0.16),1,0.71+0.29*cos(2*PI*(T-0.16)/2.4))'[sl2_out]`,
             `[${cur}][sl1_out]overlay=${Math.round(meta.x1)}:${Math.round(meta.y1)}:format=auto:alpha=straight${enableArg}[v_mot_sl1]`,
@@ -247,10 +272,11 @@ export const buildGlobalMotionFilters = (
 /** Composites animated Outro logo & wordmark sprites onto the Outro video stream before its fade-in. */
 export const buildOutroMotionFilters = (
     inputLabel: string,
-    motion: LogoSpritePair
+    motion: LogoSpritePair,
+    loopSpec?: { fpsRatio: string; frameCount: number }
 ): { filters: string[]; outputLabel: string } => {
     const filters: string[] = [];
-    return { filters, outputLabel: appendLogoSprites(inputLabel, motion, "outro", "", filters) };
+    return { filters, outputLabel: appendLogoSprites(inputLabel, motion, "outro", "", filters, loopSpec) };
 };
 
 const shiftFfmpegTimeExpr = (expr: string, offsetSec: number): string =>
@@ -308,16 +334,17 @@ export const build45ProgressBarYExpr = (
 /** Renders the minimalist 4px trackless gold timeline progress line (top on 9:16, below 4:5 footage auto-docking at bottom, bottom on 16:9/Outro) in native YUV420P. */
 export const buildProgressBarFilters = (
     inputLabel: string,
-    opts: { width: number; height: number; totalDuration: number; targetFps: number; is916: boolean; yExpr?: string }
+    opts: { width: number; height: number; totalDuration: number; targetFps: number; fpsRatio?: string; is916: boolean; yExpr?: string }
 ): { filters: string[]; outputLabel: string } => {
     const dur = Math.max(0.1, Number.isFinite(opts.totalDuration) ? opts.totalDuration : 0.1);
     const barH = PROGRESS_BAR_HEIGHT_PX;
     const rawY = opts.yExpr ?? (opts.is916 ? "0" : String(Math.max(0, opts.height - barH)));
     const barYArg = /^-?\d+(?:\.\d+)?$/.test(rawY) ? rawY : `'${rawY}'`;
-    const durStr = dur.toFixed(3);
+    const durStr = dur.toFixed(6);
+    const fpsExpr = opts.fpsRatio || rationalToFfmpegRate(rationalFromFloat(opts.targetFps, 30));
     return {
         filters: [
-            `color=c=#d1a84b:s=${opts.width}x${barH}:r=${opts.targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v_pbar_fg]`,
+            `color=c=#d1a84b:s=${opts.width}x${barH}:r=${fpsExpr},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v_pbar_fg]`,
             `[${inputLabel}][v_pbar_fg]overlay=x='-W+round(W*min(1,t/${durStr}))':y=${barYArg}:shortest=1,${OVERLAY_OUTPUT_TAIL}[v_pbar]`,
         ],
         outputLabel: "v_pbar",
@@ -332,8 +359,14 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         mediaIdx, overlayLabel, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
     } = ctx;
 
-    const dur = Math.max(0.05, Number.isFinite(duration) ? duration : 0.05);
-    const durStr = dur.toFixed(3);
+    const rationalFps: RationalFps = rationalFromFloat(targetFps, 30);
+    const fpsExpr = ctx.fpsRatio || rationalToFfmpegRate(rationalFps);
+    const frameCount = ctx.frameCount && ctx.frameCount > 0 ? Math.round(ctx.frameCount) : Math.max(1, timeToFrame(duration, rationalFps, "nearest"));
+    const dur = Math.max(0.05, Number.isFinite(duration) ? duration : frameToTime(frameCount, rationalFps));
+    const durStr = dur.toFixed(6);
+    const sampleCount = ctx.sampleCount && ctx.sampleCount > 0 ? Math.round(ctx.sampleCount) : getAudioSampleCount(frameCount, rationalFps, 48_000);
+    const frameDur = frameDurationSec(rationalFps);
+
     const validCrop = !isImage && ctx.srcCrop
         && Number.isFinite(ctx.srcCrop.width) && Number.isFinite(ctx.srcCrop.height)
         && Number.isFinite(ctx.srcCrop.x) && Number.isFinite(ctx.srcCrop.y)
@@ -343,7 +376,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         : undefined;
     const safeSrcW = validCrop ? validCrop.width : (Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W);
     const safeSrcH = validCrop ? validCrop.height : (Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H);
-    const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${targetFps},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p`;
+    const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${fpsExpr},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,trim=end_frame=${frameCount},setpts=PTS-STARTPTS`;
 
     const filters: string[] = [];
     const { hContain, scaleFill } = is45 ? resolve45ContainGeometry(safeSrcW, safeSrcH, W, H) : { hContain: H, scaleFill: 1 };
@@ -351,16 +384,17 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         draft,
         start,
         dur,
-        is45 ? { is45: true, canvasH: H, hContain, scaleFill } : undefined
+        is45 ? { is45: true, canvasH: H, hContain, scaleFill, frameDurationSec: frameDur } : { frameDurationSec: frameDur }
     );
     const { posXExpr, panYExpr, zoomExpr, staticZoomFactor } = framingPlan;
     const vLabel = `v_base_${i}`;
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
     const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}:exact=1` : "";
     const gradeFilter = buildVideoGradeFilter(draft);
+    // Always setpts=PTS-STARTPTS BEFORE fps=round=near, then hard-cap at exact frameCount for zero concat drift
     const mediaPrep = isImage
-        ? `fps=${targetFps},setpts=PTS-STARTPTS${gradeFilter}`
-        : `${loopTrim}fps=${targetFps},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${gradeFilter}`;
+        ? `fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${gradeFilter}`
+        : `${loopTrim}setpts=PTS-STARTPTS,fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${gradeFilter}`;
     const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {
@@ -393,24 +427,21 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
                 const botCropYExpr = `max(0,min(${maxCropY},round((${topYInfo.expr})+(${boxHInfo.expr}))-${spillSrcH}-2))`;
                 const topCropYExpr = `max(0,min(${maxCropY},round(${topYInfo.expr})+2))`;
                 const bottomSpillH = snapEven(Math.max(2, H - Math.floor(topYInfo.minY) - Math.floor(boxHInfo.minH) + 2));
+                const botOverlayYExpr = `max(0,round((${topYInfo.expr})+(${boxHInfo.expr}))-if(gte(round((${topYInfo.expr})+(${boxHInfo.expr})),${H}),0,1))`;
+                const splitOutputs = needsTopSpill ? `[fg_placed_${i}][bg_bot_raw_${i}][bg_top_raw_${i}]` : `[fg_placed_${i}][bg_bot_raw_${i}]`;
+                filters.push(
+                    `${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`,
+                    `${matte}[canvas_${i}]`,
+                    `[canvas_${i}][fg_main_${i}]${fgOverlay},split=${needsTopSpill ? 3 : 2}${splitOutputs}`,
+                    ...buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, botCropYExpr, bottomSpillH, false),
+                    `[fg_placed_${i}][bg_spill_${i}]overlay=0:'${botOverlayYExpr}'[${needsTopSpill ? `bg_bot_ready_${i}` : vLabel}]`,
+                );
                 if (needsTopSpill) {
                     const topSpillH = snapEven(Math.ceil(topYInfo.maxY) + 2);
+                    const topOverlayYExpr = `round(${topYInfo.expr})+if(gt(round(${topYInfo.expr}),0),1,0)-${topSpillH}`;
                     filters.push(
-                        `${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`,
-                        `${matte}[canvas_${i}]`,
-                        `[canvas_${i}][fg_main_${i}]${fgOverlay},split=3[fg_placed_${i}][bg_bot_raw_${i}][bg_top_raw_${i}]`,
-                        ...buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, botCropYExpr, bottomSpillH, false),
-                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,round((${topYInfo.expr})+(${boxHInfo.expr}))-1)'[bg_bot_ready_${i}]`,
                         ...buildAmbientSpillFilter(W, `bg_top_raw_${i}`, `bg_top_spill_${i}`, spillSrcH, topCropYExpr, topSpillH, true),
-                        `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'round(${topYInfo.expr})-${topSpillH}'[${vLabel}]`,
-                    );
-                } else {
-                    filters.push(
-                        `${vInputPad}${mediaPrep},${fgScale}[fg_main_${i}]`,
-                        `${matte}[canvas_${i}]`,
-                        `[canvas_${i}][fg_main_${i}]${fgOverlay},split=2[fg_placed_${i}][bg_bot_raw_${i}]`,
-                        ...buildAmbientSpillFilter(W, `bg_bot_raw_${i}`, `bg_spill_${i}`, spillSrcH, botCropYExpr, bottomSpillH, false),
-                        `[fg_placed_${i}][bg_spill_${i}]overlay=0:'max(0,round((${topYInfo.expr})+(${boxHInfo.expr}))-1)'[${vLabel}]`,
+                        `[bg_bot_ready_${i}][bg_top_spill_${i}]overlay=0:'${topOverlayYExpr}'[${vLabel}]`,
                     );
                 }
             }
@@ -473,13 +504,13 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const sceneMuted = Boolean(scenes[i]?.muteAudio);
     const vol = (draft.isMuted || sceneMuted) ? 0 : clamp(Number.isFinite(draft.volume) ? draft.volume! : 1, 0, 1);
     if (isImage || !srcHasAudio || vol === 0) {
-        filters.push(`anullsrc=r=48000:cl=stereo:d=${durStr}[${aLabel}]`);
+        filters.push(`anullsrc=r=48000:cl=stereo:d=${durStr},atrim=end_sample=${sampleCount}[${aLabel}]`);
     } else {
-        const { inAudioMode, outAudioMode } = resolveAudioBoundaryModes(scenes, i, Boolean(draft.enableOutro));
+        const { inAudioMode, outAudioMode } = resolveAudioBoundaryModes(scenes, i, Boolean(draft.enableOutro), canCarryOutroAudio(draft));
         const aFades = [
-            `${aLoopTrim}asetpts=PTS-STARTPTS`, `aresample=48000`, `aformat=channel_layouts=stereo`,
+            `${aLoopTrim}asetpts=PTS-STARTPTS`, `aresample=48000:resampler=soxr`, `aformat=channel_layouts=stereo`,
             ...buildAudioFadeFilters(vol, dur, inDur, outDur, inAudioMode, outAudioMode),
-            `apad=whole_dur=${durStr}`, `atrim=0:${durStr}`,
+            `apad=whole_len=${sampleCount}`, `atrim=end_sample=${sampleCount}`, `asetpts=PTS-STARTPTS`,
         ];
         filters.push(`${aInputPad}${aFades.join(",")}[${aLabel}]`);
     }

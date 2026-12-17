@@ -38,10 +38,10 @@ describe("HighlightedText tokenize — editorial syntax, multiline, flags & soci
         ]);
     });
 
-    it("resolves local Apple flag PNGs first and falls back to same-origin Apple proxy URLs", () => {
-        expect(resolveFlagSrc("🇵🇰")).toBe("/assets/flags/pk.png");
-        expect(resolveFlagSrc("🇹🇷")).toBe("/api/assets/flag/1f1f9-1f1f7");
-        expect(resolveFlagSrc("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe("/api/assets/flag/1f3f4-e0067-e0062-e0065-e006e-e0067-e007f");
+    it("resolves all country and subdivision flags to same-origin auto-trimmed Apple proxy URLs", () => {
+        expect(resolveFlagSrc("🇵🇰")).toBe("/api/assets/flag/1f1f5-1f1f0?v=3");
+        expect(resolveFlagSrc("🇹🇷")).toBe("/api/assets/flag/1f1f9-1f1f7?v=3");
+        expect(resolveFlagSrc("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe("/api/assets/flag/1f3f4-e0067-e0062-e0065-e006e-e0067-e007f?v=3");
         expect(resolveFlagSrc("🔥")).toBeUndefined();
     });
 

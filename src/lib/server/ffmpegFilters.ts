@@ -1,19 +1,25 @@
 import {
     type AudioBoundaryFadeMode, clamp, ensureSortedKeyframes, type SubtitleBackdropId, type VideoDraft, type TimelineScene, SUBTITLE_FONT_OPTIONS,
-    getTopBoxOffsetY, interpolateKeyframe, resolveKeyframeSpan, resolveSubtitleFontSize, getDefaultVideoFraming,
+    SUBTITLE_COLOR_OPTIONS, getTopBoxOffsetY, interpolateKeyframe, resolveKeyframeSpan, resolveSubtitleFontSize, getDefaultVideoFraming,
     type VideoFraming, type VideoKeyframe,
 } from "@/types/news";
 import { compute45BoxHeight, compute45EffScale } from "@/components/templates/VideoCard/videoCardGeometry";
-import { getSubtitleHorizontalMargins, getSubtitleVerticalLayout, MIN_PROJECTED_CUE_SEC, projectSubtitlesToTimeline } from "@/utils/subtitleTimeline";
+import {
+    getPrimarySubtitleTrack, getSecondarySubtitleTrack, getSubtitleHorizontalMargins, getSubtitleOffsetY,
+    getSubtitleVerticalLayout, isCustomVideoScene, MIN_PROJECTED_CUE_SEC, projectSubtitleListToTimeline, type ResolvedSubtitleTrack,
+} from "@/utils/subtitleTimeline";
 import { getDualSpeakerLines, SPEAKER_2_ASS_BGR } from "@/utils/subtitleEditorial";
 
-const formatAssTime = (sec: number): string => {
-    const csTotal = Math.round((Number.isFinite(sec) ? Math.max(0, sec) : 0) * 100);
-    const h = Math.floor(csTotal / 360000);
-    const m = Math.floor((csTotal % 360000) / 6000);
-    const s = Math.floor((csTotal % 6000) / 100);
-    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(csTotal % 100).padStart(2, "0")}`;
+const formatAssTimeCs = (csTotal: number): string => {
+    const safeCs = Math.max(0, Math.round(csTotal));
+    const h = Math.floor(safeCs / 360000);
+    const m = Math.floor((safeCs % 360000) / 6000);
+    const s = Math.floor((safeCs % 6000) / 100);
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(safeCs % 100).padStart(2, "0")}`;
 };
+
+const formatAssTimeFloor = (sec: number): string =>
+    formatAssTimeCs(Math.floor((Number.isFinite(sec) ? Math.max(0, sec) : 0) * 100 + 1e-6));
 
 const escapeAssText = (text: string): string =>
     text.replace(/\\/g, "\\\u2060").replace(/\{/g, "\\{").replace(/\}/g, "\\}").replace(/\r\n?/g, "\\N").replace(/\n/g, "\\N");
@@ -22,15 +28,23 @@ const escapeAssText = (text: string): string =>
 export const escapeFfmpegFilterPath = (filePath: string): string =>
     filePath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "'\\\\\\''");
 
-const collectSceneBoundaries = (sortedKfs: readonly VideoKeyframe[], sceneStart: number, safeDur: number): number[] => {
+const collectSceneBoundaries = (
+    sortedKfs: readonly VideoKeyframe[],
+    sceneStart: number,
+    safeDur: number
+): { boundaries: number[]; snapCutLocals: Set<number> } => {
     const raw: number[] = [0, safeDur];
+    const snapCutLocals = new Set<number>();
     for (const kf of sortedKfs) {
         if (kf.easing === "snap" && kf.pre?.time !== undefined && Number.isFinite(kf.pre.time) && kf.pre.time < kf.time) {
             const preLocal = kf.pre.time - sceneStart;
             if (preLocal > 0.001 && preLocal < safeDur - 0.001) raw.push(preLocal);
         }
         const postLocal = kf.time - sceneStart;
-        if (postLocal > 0.001 && postLocal < safeDur - 0.001) raw.push(postLocal);
+        if (postLocal > 0.001 && postLocal < safeDur - 0.001) {
+            raw.push(postLocal);
+            if (kf.easing === "snap") snapCutLocals.add(postLocal);
+        }
     }
     raw.sort((a, b) => a - b);
     const deduped: number[] = [raw[0]!];
@@ -39,7 +53,7 @@ const collectSceneBoundaries = (sortedKfs: readonly VideoKeyframe[], sceneStart:
     }
     if (deduped[deduped.length - 1]! < safeDur - 0.0005) deduped.push(safeDur);
     else deduped[deduped.length - 1] = safeDur;
-    return deduped.length < 2 ? [0, safeDur] : deduped;
+    return { boundaries: deduped.length < 2 ? [0, safeDur] : deduped, snapCutLocals };
 };
 
 interface ChannelExpr { isConstant: boolean; expr: string; minV: number; maxV: number; }
@@ -53,10 +67,18 @@ const formatCosineEaseExpr = (startVal: number, endVal: number, timeOffsetExpr: 
     `(${startVal.toFixed(4)}+(${(endVal - startVal).toFixed(4)})*0.5*(1-cos(PI*${timeOffsetExpr}/${span.toFixed(4)})))`;
 
 /** Folds ordered `{ end, expr }` intervals into a nested right-associative FFmpeg `if(lt(t,...),...)` expression. */
-export const foldPiecewiseTimeExpr = (segments: readonly { end: number; expr: string }[], tailExpr: string): string => {
+export const foldPiecewiseTimeExpr = (
+    segments: readonly { end: number; expr: string; isSnapCut?: boolean }[],
+    tailExpr: string,
+    frameDurationSec = 0
+): string => {
     let expr = tailExpr;
+    const halfFrame = Number.isFinite(frameDurationSec) && frameDurationSec > 0 ? frameDurationSec * 0.5 : 0;
     for (let i = segments.length - 1; i >= 0; i--) {
-        expr = `if(lt(t,${segments[i]!.end.toFixed(4)}),${segments[i]!.expr},${expr})`;
+        const seg = segments[i]!;
+        const shifted = seg.isSnapCut && halfFrame > 0;
+        const tVal = shifted ? Math.max(0, seg.end - halfFrame) : seg.end;
+        expr = `if(lt(t,${shifted ? tVal.toFixed(6) : tVal.toFixed(4)}),${seg.expr},${expr})`;
     }
     return expr;
 };
@@ -92,9 +114,11 @@ const buildChannelExprFromSamples = (
     endFrame: VideoFraming,
     sceneStart: number,
     selectValue: (f: VideoFraming) => number,
-    minDelta: number
+    minDelta: number,
+    snapCutLocals?: ReadonlySet<number>,
+    frameDurationSec = 0
 ): ChannelExpr => {
-    const segments: { end: number; expr: string; minV: number; isConst: boolean }[] = [];
+    const segments: { end: number; expr: string; minV: number; isConst: boolean; isSnapCut: boolean }[] = [];
     let globalMin = Infinity;
     let globalMax = -Infinity;
 
@@ -120,9 +144,14 @@ const buildChannelExprFromSamples = (
         if (minV < globalMin) globalMin = minV;
         if (maxV > globalMax) globalMax = maxV;
 
+        const isSnapCut = Boolean(snapCutLocals && snapCutLocals.has(s.bT));
         const prev = segments[segments.length - 1];
-        if (isConst && prev?.isConst && prev.expr === expr) prev.end = s.bT;
-        else segments.push({ end: s.bT, expr, minV, isConst });
+        if (isConst && prev?.isConst && prev.expr === expr) {
+            prev.end = s.bT;
+            prev.isSnapCut = isSnapCut;
+        } else {
+            segments.push({ end: s.bT, expr, minV, isConst, isSnapCut });
+        }
     }
 
     const endVal = selectValue(endFrame);
@@ -132,7 +161,11 @@ const buildChannelExprFromSamples = (
 
     const last = segments[segments.length - 1]!;
     const foldTail = last.isConst && Math.abs(endVal - last.minV) < 0.0005;
-    const expr = foldPiecewiseTimeExpr(foldTail ? segments.slice(0, -1) : segments, foldTail ? last.expr : endVal.toFixed(4));
+    const expr = foldPiecewiseTimeExpr(
+        foldTail ? segments.slice(0, -1) : segments,
+        foldTail ? last.expr : endVal.toFixed(4),
+        frameDurationSec
+    );
     return { isConstant: false, expr, minV: Math.min(globalMin, endVal), maxV: Math.max(globalMax, endVal) };
 };
 
@@ -229,25 +262,26 @@ export const buildSceneFramingPlan = (
     draft: VideoDraft,
     sceneStart: number,
     dur: number,
-    opts?: { is45: true; canvasH: number; hContain: number; scaleFill: number }
+    opts?: { is45?: boolean; canvasH?: number; hContain?: number; scaleFill?: number; frameDurationSec?: number }
 ) => {
     const safeDur = Number.isFinite(dur) && dur > 0 ? Math.max(0.002, dur) : 0.002;
     const sortedKfs = ensureSortedKeyframes(draft.keyframes);
-    const boundaries = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
+    const { boundaries, snapCutLocals } = collectSceneBoundaries(sortedKfs, sceneStart, safeDur);
     const fallback = getDefaultVideoFraming(draft, draft.aspectRatio);
     const { samples, endFrame } = sampleSceneSegments(sortedKfs, boundaries, fallback, sceneStart, safeDur);
+    const frameDur = opts?.frameDurationSec ?? 0;
 
-    const posXExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosXNorm, 0.003).expr;
-    const panYExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPanYNorm, 0.003).expr;
-    const zInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectZoom, 0.05);
+    const posXExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosXNorm, 0.003, snapCutLocals, frameDur).expr;
+    const panYExpr = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPanYNorm, 0.003, snapCutLocals, frameDur).expr;
+    const zInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectZoom, 0.05, snapCutLocals, frameDur);
     const staticZoomFactor = Math.max(1.0, zInfo.minV / 100);
 
-    if (!opts?.is45) {
+    if (!opts?.is45 || !opts.canvasH || !opts.hContain || !opts.scaleFill) {
         return { posXExpr, panYExpr, zoomExpr: deriveZoomFactorExpr(zInfo), staticZoomFactor, scale45Info: null, boxHInfo: null, topYInfo: null };
     }
     const scale45Info = derive45ScaleExpr(zInfo, opts.scaleFill);
     const boxHInfo = derive45BoxHExpr(zInfo, opts.canvasH, opts.hContain);
-    const yInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosY, 0.05);
+    const yInfo = buildChannelExprFromSamples(samples, endFrame, sceneStart, selectPosY, 0.05, snapCutLocals, frameDur);
     const topYInfo = deriveTopOffsetYExpr(sortedKfs, boundaries, fallback, sceneStart, safeDur, yInfo, boxHInfo, opts.canvasH, opts.hContain);
     const zoomExpr = boxHInfo.isConstant ? deriveZoomFactorExpr(zInfo) : null;
     return { posXExpr, panYExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
@@ -258,54 +292,112 @@ const BIDI_WEAK_PREFIX_RE = /^\s*[\d\u0660-\u0669\u06F0-\u06F9\-–—•+("'\[]
 
 const ASS_BACKDROP_PRESETS: Record<SubtitleBackdropId, readonly [string, string, number, number, number]> = {
     none: ["&H80000000", "&H66000000", 1, 1, 0.5],
-    shadow: ["&H20000000", "&H90000000", 1, 2.6, 2.2],
+    shadow: ["&H55000000", "&H45000000", 1, 1.0, 2.4],
     glass: ["&H78000000", "&H78000000", 3, 14, 0],
     pill: ["&H24000000", "&HC8000000", 3, 14, 0],
 };
 
-/** Generates an `.ass` subtitle script aligned to exported timeline scene boundaries. */
+/** Generates an `.ass` subtitle script aligned to exported timeline scene boundaries (supports primary `CC 1` + secondary `CC 2`). */
 export const buildAssSubtitles = (
     draft: VideoDraft, scenes: TimelineScene[], bounds: { start: number; end: number }[],
     W: number, H: number, is45: boolean, is916: boolean, masterDuration: number
 ): string | null => {
-    if (!draft.subtitles?.length) return null;
-    const projected = projectSubtitlesToTimeline(draft, { scenes, bounds, masterDuration, minCueDuration: MIN_PROJECTED_CUE_SEC });
-    if (!projected.length) return null;
-
     const ratioKey = is45 ? "4:5" : is916 ? "9:16" : "16:9";
-    const { marginPx: marginV, assAlignment } = getSubtitleVerticalLayout(ratioKey, draft.subtitlePosition);
-    const { left: marginL, right: marginR } = getSubtitleHorizontalMargins(ratioKey);
-    const rawFontKey = draft.subtitleFont || "plus-jakarta";
-    const fontOpt = (Object.hasOwn(SUBTITLE_FONT_OPTIONS, rawFontKey) ? SUBTITLE_FONT_OPTIONS[rawFontKey] : undefined)
-        ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
-    const cssFontSize = resolveSubtitleFontSize(draft);
-    // Calibrate CSS em-square px -> libass (usWinAscent + usWinDescent) metric for 1:1 visual parity
-    const fontSize = Math.round(cssFontSize * fontOpt.assScale);
-    const fontName = fontOpt.assName;
-    const rawBackdropKey = draft.subtitleBackdrop || "pill";
-    const [outlineColor, backColor, borderStyle, outline, shadow] =
-        (Object.hasOwn(ASS_BACKDROP_PRESETS, rawBackdropKey) ? ASS_BACKDROP_PRESETS[rawBackdropKey] : undefined)
-        ?? ASS_BACKDROP_PRESETS.pill!;
     const playResX = Number.isFinite(W) && W > 0 ? Math.round(W) : 1080;
     const playResY = Number.isFinite(H) && H > 0 ? Math.round(H) : 1920;
 
-    const speakerColorOn = draft.subtitleSpeakerColor !== false;
-    const formatAssLine = (line: string, isSpeaker2: boolean): string => {
-        const hasRtl = URDU_SCRIPT_RE.test(line);
-        const bidiLine = hasRtl
-            ? `\u2068${BIDI_WEAK_PREFIX_RE.test(line) ? "\u200F" : ""}${line}\u2069`
-            : line;
-        const escaped = escapeAssText(bidiLine);
-        const prefix = `${hasRtl ? "{\\fsp0}" : ""}${isSpeaker2 ? `{\\c${SPEAKER_2_ASS_BGR}}` : ""}`;
-        return `${prefix}${escaped}`;
+    const touchesSceneBoundary = (sec: number): boolean =>
+        bounds.some((b) => Math.abs(sec - b.start) < 0.015 || Math.abs(sec - b.end) < 0.015);
+
+    const formatCueBounds = (start: number, end: number): { startStr: string; endStr: string } | null => {
+        // Use floor centiseconds on scene boundaries so cues never bleed 1 frame across cuts or start 1 frame late
+        const sTouch = touchesSceneBoundary(start);
+        const eTouch = touchesSceneBoundary(end);
+        const sCs = sTouch ? Math.floor(Math.max(0, start) * 100 + 1e-6) : Math.round(Math.max(0, start) * 100);
+        const eCs = eTouch ? Math.floor(Math.max(0, end) * 100 + 1e-6) : Math.round(Math.max(0, end) * 100);
+        if (eCs <= sCs) return null;
+        return {
+            startStr: sTouch ? formatAssTimeFloor(start) : formatAssTimeCs(sCs),
+            endStr: eTouch ? formatAssTimeFloor(end) : formatAssTimeCs(eCs),
+        };
     };
-    const formatCueText = (text: string, speaker?: 1 | 2): string => {
-        const dualLines = getDualSpeakerLines(text);
-        if (dualLines) {
-            return dualLines.map((line, idx) => formatAssLine(line, speakerColorOn && idx > 0)).join("\\N");
+
+    const candidates: Array<{ styleName: "Default" | "Secondary"; layer: 0 | 1; track: ResolvedSubtitleTrack }> = [
+        { styleName: "Default", layer: 0, track: getPrimarySubtitleTrack(draft) },
+    ];
+    const secondary = getSecondarySubtitleTrack(draft);
+    if (secondary) candidates.push({ styleName: "Secondary", layer: 1, track: secondary });
+
+    const styleLines: string[] = [];
+    const dialogueLines: string[] = [];
+
+    for (const { styleName, layer, track } of candidates) {
+        const hasSceneTrackCues = scenes.some((sc) =>
+            isCustomVideoScene(sc) && Boolean(track.id === "secondary" ? sc.secondarySubtitles?.length : sc.subtitles?.length)
+        );
+        if (!track.subtitles.length && !hasSceneTrackCues) continue;
+        const projected = projectSubtitleListToTimeline(draft, track.subtitles, track.enabled, {
+            scenes, bounds, masterDuration, minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: track.id,
+        });
+        if (!projected.length) continue;
+
+        const offsetY = getSubtitleOffsetY(track.offsetYByRatio, ratioKey, track.position);
+        const { marginPx: marginV, assAlignment } = getSubtitleVerticalLayout(ratioKey, track.position, offsetY, track.grow);
+        const { left: marginL, right: marginR } = getSubtitleHorizontalMargins(ratioKey, track.ignoreSafeZone);
+        const fontOpt = (Object.hasOwn(SUBTITLE_FONT_OPTIONS, track.font) ? SUBTITLE_FONT_OPTIONS[track.font] : undefined)
+            ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
+        const cssFontSize = resolveSubtitleFontSize({ aspectRatio: ratioKey, subtitleFontSize: track.fontSize });
+        // Calibrate CSS em-square px -> libass (usWinAscent + usWinDescent) per-weight metric for 1:1 visual parity
+        const effectiveScale = track.bold ? fontOpt.assScale : fontOpt.assRegularScale;
+        const fontSize = Math.round(cssFontSize * effectiveScale);
+        const fontName = fontOpt.assName;
+        const nastaliqOpt = SUBTITLE_FONT_OPTIONS["noto-nastaliq"];
+        const nastaliqFontSize = Math.round(cssFontSize * (track.bold ? nastaliqOpt.assScale : nastaliqOpt.assRegularScale));
+        const usesDedicatedUrduFont = track.font === "noto-nastaliq" || track.font === "noto-arabic";
+        const primaryAssBgr = (Object.hasOwn(SUBTITLE_COLOR_OPTIONS, track.color) ? SUBTITLE_COLOR_OPTIONS[track.color] : undefined)?.assBgr
+            ?? SUBTITLE_COLOR_OPTIONS.white.assBgr;
+        const altAssBgr = track.color === "gold" ? "&H00FFFFFF&" : SPEAKER_2_ASS_BGR;
+        const [outlineColor, backColor, borderStyle, outline, shadow] =
+            (Object.hasOwn(ASS_BACKDROP_PRESETS, track.backdrop) ? ASS_BACKDROP_PRESETS[track.backdrop] : undefined)
+            ?? ASS_BACKDROP_PRESETS.pill!;
+        const boldFlag = track.bold ? -1 : 0;
+
+        styleLines.push(
+            `Style: ${styleName},${fontName},${fontSize},${primaryAssBgr},${primaryAssBgr},${outlineColor},${backColor},${boldFlag},0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${assAlignment},${marginL},${marginR},${marginV},1`
+        );
+
+        const formatAssLine = (line: string, isSpeaker2: boolean): string => {
+            const hasRtl = URDU_SCRIPT_RE.test(line);
+            const bidiLine = hasRtl
+                ? `\u2068${BIDI_WEAK_PREFIX_RE.test(line) ? "\u200F" : ""}${line}\u2069`
+                : line;
+            const escaped = escapeAssText(bidiLine);
+            const overrideTags: string[] = [];
+            if (hasRtl) {
+                if (!usesDedicatedUrduFont) overrideTags.push(`\\fn${nastaliqOpt.assName}\\fs${nastaliqFontSize}`);
+                overrideTags.push("\\fsp0");
+            }
+            if (track.backdrop === "shadow") overrideTags.push("\\blur1.8");
+            if (isSpeaker2) overrideTags.push(`\\c${altAssBgr}`);
+            const prefix = overrideTags.length ? `{${overrideTags.join("")}}` : "";
+            return `${prefix}${escaped}`;
+        };
+        const formatCueText = (text: string, speaker?: 1 | 2): string => {
+            const dualLines = getDualSpeakerLines(text);
+            if (dualLines) {
+                return dualLines.map((line, idx) => formatAssLine(line, track.speakerColor && idx > 0)).join("\\N");
+            }
+            return formatAssLine(text, track.speakerColor && speaker === 2);
+        };
+
+        for (const cue of projected) {
+            const tb = formatCueBounds(cue.start, cue.end);
+            if (!tb) continue;
+            dialogueLines.push(`Dialogue: ${layer},${tb.startStr},${tb.endStr},${styleName},,0,0,0,,${formatCueText(cue.text, cue.speaker)}`);
         }
-        return formatAssLine(text, speakerColorOn && speaker === 2);
-    };
+    }
+
+    if (!dialogueLines.length) return null;
 
     return [
         "[Script Info]",
@@ -317,11 +409,11 @@ export const buildAssSubtitles = (
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        `Style: Default,${fontName},${fontSize},&H00FFFFFF,&H00FFFFFF,${outlineColor},${backColor},-1,0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${assAlignment},${marginL},${marginR},${marginV},1`,
+        ...styleLines,
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-        ...projected.map((cue) => `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${formatCueText(cue.text, cue.speaker)}`),
+        ...dialogueLines,
         "",
     ].join("\n");
 };
@@ -362,4 +454,4 @@ export const buildAudioFadeFilters = (
 
 /** Single-pass broadcast limiter + EBU R128 loudnorm (`-14 LUFS / -1.5 dBTP` @ 48kHz). */
 export const buildBroadcastAudioMasterFilter = (inputLabel = "a_cat", outputLabel = "anorm"): string =>
-    `[${inputLabel}]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000[${outputLabel}]`;
+    `[${inputLabel}]alimiter=limit=0.841:attack=5:release=50,loudnorm=I=-14:TP=-1.5:LRA=11:linear=true,aresample=48000:resampler=soxr[${outputLabel}]`;

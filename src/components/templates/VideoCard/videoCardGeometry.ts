@@ -1,5 +1,5 @@
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { clamp, evaluateSceneTransition, getActiveSourceCrop, getTopBoxOffsetY, type DetectedCropRect, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
+import { clamp, evaluateSceneTransition, getActiveSourceCrop, getHeadingOffsetBounds, getTopBoxOffsetY, type DetectedCropRect, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
 
 export interface AmbientCropRect { xFrac: number; wFrac: number; yFrac: number; hFrac: number; }
 export interface ActiveCropMediaBox { left: number; top: number; width: number; height: number; originX: number; originY: number; }
@@ -188,13 +188,35 @@ export const hasVerticalPanSlack = (aspectRatio: VideoAspectRatio, mediaAspect: 
     return fb.coverH * fb.finalScale - dims.height > 1;
 };
 
-export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: VideoHeadlinePreset) => {
+export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: VideoHeadlinePreset, offsetY = 0) => {
+    const ratio: VideoAspectRatio = is45 ? "4:5" : is916 ? "9:16" : "16:9";
+    const { min, max } = getHeadingOffsetBounds(ratio, preset);
+    const dy = Math.round(clamp(Number.isFinite(offsetY) ? offsetY : 0, min, max));
+
+    let justify: "flex-start" | "center" | "flex-end";
+    let top: number;
+    let bottom: number;
     if (is45) {
-        if (preset === 'center') return { justify: 'center', top: '200px', bottom: '200px' };
-        if (preset === 'top') return { justify: 'flex-start', top: '200px', bottom: '160px' };
-        return { justify: 'flex-end', top: '160px', bottom: '115px' };
+        if (preset === "center") { justify = "center"; top = 200; bottom = 200; }
+        else if (preset === "top") { justify = "flex-start"; top = 200; bottom = 160; }
+        else { justify = "flex-end"; top = 160; bottom = 115; }
+    } else if (preset === "center") {
+        justify = "center";
+        top = is916 ? 200 : 100;
+        bottom = is916 ? 200 : 100;
+    } else if (preset === "top") {
+        justify = "flex-start";
+        top = is916 ? 390 : 260;
+        bottom = 140;
+    } else {
+        justify = "flex-end";
+        top = is916 ? 200 : 120;
+        bottom = is916 ? 460 : 125;
     }
-    if (preset === 'center') return { justify: 'center', top: is916 ? '200px' : '100px', bottom: is916 ? '200px' : '100px' };
-    if (preset === 'top') return { justify: 'flex-start', top: is916 ? '390px' : '260px', bottom: '140px' };
-    return { justify: 'flex-end', top: is916 ? '200px' : '120px', bottom: is916 ? '460px' : '125px' };
+
+    if (preset === "center") { top -= dy; bottom += dy; }
+    else if (preset === "top") { top -= dy; }
+    else { bottom += dy; }
+
+    return { justify, top: `${top}px`, bottom: `${bottom}px` };
 };

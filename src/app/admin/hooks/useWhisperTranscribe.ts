@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { SubtitleSegment, VideoDraft } from "@/types/news";
+import {
+    createSecondarySubtitleTrackFromPrimary, getSceneRoleLabel, type SubtitleSegment, type SubtitleTrackId, type VideoDraft,
+} from "@/types/news";
 import { consumeNdjsonStream } from "../utils/ndjsonStream";
 import { useLatestRef } from "./useTimelinePrimitives";
 
@@ -11,7 +13,7 @@ export interface WhisperTranscribeController {
     elapsedSec: number;
     errorMsg: string | null;
     generation: number;
-    startTranscribe: () => void;
+    startTranscribe: (targetTrack?: SubtitleTrackId, targetSceneId?: string | null) => void;
     cancelTranscribe: () => void;
 }
 
@@ -63,16 +65,23 @@ export function useWhisperTranscribe(
         return () => clearInterval(timer);
     }, [isTranscribing]);
 
-    const startTranscribe = () => {
+    const startTranscribe = (targetTrack: SubtitleTrackId = "primary", targetSceneId?: string | null) => {
         const { draft: curDraft, isTranscribing: busy } = latestRef.current;
-        const requestedVideoUrl = curDraft.videoUrl;
+        const scenes = curDraft.scenes || [];
+        const targetSceneIdx = targetSceneId ? scenes.findIndex((s) => s.id === targetSceneId) : -1;
+        const targetScene = targetSceneIdx >= 0 ? scenes[targetSceneIdx] : undefined;
+        const requestedVideoUrl = targetScene ? targetScene.mediaUrl : curDraft.videoUrl;
         if (!requestedVideoUrl || busy || abortRef.current) return;
+
+        const scopePrefix = targetScene
+            ? `${String(targetSceneIdx + 1).padStart(2, "0")}. ${getSceneRoleLabel(scenes, targetSceneIdx)} · `
+            : "";
 
         const controller = new AbortController();
         abortRef.current = controller;
         setElapsedSec(0);
         setIsTranscribing(true);
-        setProgress({ stage: "STARTING WHISPER ENGINE...", percent: 2 });
+        setProgress({ stage: `${scopePrefix}STARTING WHISPER ENGINE...`, percent: 2 });
         setErrorMsg(null);
 
         void (async () => {
@@ -95,7 +104,7 @@ export function useWhisperTranscribe(
                         if (evt.error) throw new Error(evt.error);
                         if (evt.stage) {
                             setProgress((prev) => ({
-                                stage: evt.stage!,
+                                stage: `${scopePrefix}${evt.stage!}`,
                                 percent: typeof evt.percent === "number" ? evt.percent : (prev?.percent ?? 0),
                             }));
                         }
@@ -108,9 +117,43 @@ export function useWhisperTranscribe(
                 const resolvedSegments: SubtitleSegment[] = finalSegments;
 
                 const { draft: latestDraft, onChange: commit } = latestRef.current;
-                if (controller.signal.aborted || latestDraft.videoUrl !== requestedVideoUrl) return;
+                if (controller.signal.aborted) return;
                 setGeneration((g) => g + 1);
-                commit({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true });
+                if (targetSceneId) {
+                    const liveScenes = latestDraft.scenes || [];
+                    const liveIdx = liveScenes.findIndex((s) => s.id === targetSceneId);
+                    const liveScene = liveIdx >= 0 ? liveScenes[liveIdx] : undefined;
+                    if (!liveScene || liveScene.mediaUrl !== requestedVideoUrl) return;
+                    const updatedScene = { ...liveScene };
+                    if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
+                    if (targetTrack === "secondary") {
+                        updatedScene.secondarySubtitles = resolvedSegments;
+                    } else {
+                        updatedScene.subtitles = resolvedSegments;
+                    }
+                    const nextScenes = [...liveScenes];
+                    nextScenes[liveIdx] = updatedScene;
+                    const nextSec = targetTrack === "secondary"
+                        ? (latestDraft.secondarySubtitles
+                            ? { ...latestDraft.secondarySubtitles, enabled: true }
+                            : { ...createSecondarySubtitleTrackFromPrimary(latestDraft, []), hideOnMaster: true })
+                        : latestDraft.secondarySubtitles;
+                    commit({
+                        ...latestDraft,
+                        scenes: nextScenes,
+                        ...(targetTrack === "secondary" && nextSec ? { secondarySubtitles: nextSec } : { showSubtitles: true }),
+                    });
+                } else {
+                    if (latestDraft.videoUrl !== requestedVideoUrl) return;
+                    if (targetTrack === "secondary") {
+                        const nextSec = latestDraft.secondarySubtitles
+                            ? { ...latestDraft.secondarySubtitles, enabled: true, subtitles: resolvedSegments }
+                            : createSecondarySubtitleTrackFromPrimary(latestDraft, resolvedSegments);
+                        commit({ ...latestDraft, secondarySubtitles: nextSec });
+                    } else {
+                        commit({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true });
+                    }
+                }
                 if (resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
             } catch (err) {
                 if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;

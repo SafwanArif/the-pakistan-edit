@@ -61,7 +61,6 @@ interface UseAmbientCanvasPainterOptions {
     ambientCrop: AmbientCropRect;
     ambientVisibility: AmbientVisibilityState;
     ctxRef: RefObject<VideoSyncRuntimeCtx>;
-    isCameraGlidingRef: RefObject<boolean>;
     isHeavyVideo?: boolean;
     getActiveVideo: () => HTMLVideoElement | null;
 }
@@ -72,9 +71,8 @@ interface UseAmbientCanvasPainterOptions {
  */
 export const useAmbientCanvasPainter = ({
     videoSrc, ambientBlurActive, activeCrop, ambientCrop, ambientVisibility,
-    ctxRef, isCameraGlidingRef, isHeavyVideo = false, getActiveVideo,
+    ctxRef, isHeavyVideo = false, getActiveVideo,
 }: UseAmbientCanvasPainterOptions) => {
-    void isCameraGlidingRef;
     const far = useRef<HTMLCanvasElement>(null);
     const mid = useRef<HTMLCanvasElement>(null);
     const near = useRef<HTMLCanvasElement>(null);

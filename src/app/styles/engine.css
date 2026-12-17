@@ -1,3 +1,4 @@
+@layer engine {
 /* Studio Shell, Container Queries & Off-Screen Rendering Optimization */
 .dashboard-container {
   display: flex;
@@ -348,4 +349,5 @@
   .tpe-monitor-platform-logo { padding-inline: 4px; }
   .tpe-monitor-platform-logo-image { width: 40px; }
   .tpe-mode-btn.tpe-monitor-aspect-button, .tpe-monitor-status-pill { padding-inline: 6px; }
+}
 }

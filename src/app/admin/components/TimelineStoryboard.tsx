@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type VideoDraft, type TimelineScene, applyScenesWithRipple, timelineTimeToMediaTime, getMasterClipDuration, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, resolveNativeFrameFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp, round2 } from "@/types/news";
+import { type VideoDraft, type TimelineScene, MAX_OUTRO_DURATION_SEC, MIN_OUTRO_DURATION_SEC, applyScenesWithRipple, timelineTimeToMediaTime, frameDurationSec, getMasterClipDuration, getMediaSubtitleTimelineTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, getTotalSubtitleCount, isCustomVideoScene, quantizeToFrame, resolveRationalFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -28,6 +28,7 @@ interface TimelineStoryboardProps {
     onScrubEnd?: (finalTime: number) => void;
     playbackMode?: 'play-all' | 'loop-angle';
     onTogglePlaybackMode?: () => void;
+    onSceneIngestStatusChange?: (status: string | null) => void;
     isMobileDrawerOpen: boolean;
     onCloseMobileDrawer: () => void;
 }
@@ -89,7 +90,7 @@ export function resolveSceneSubtitleSeekTime(
 
 /** Left-pane scene storyboard inspector with 60s monetisation pacing and cold-open hook extractor. */
 export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
-    draft, onChange, currentTime, liveClock, isPlaying = false, seekTo, onScrubStart, onScrubMove, onScrubEnd, playbackMode = 'play-all', onTogglePlaybackMode, isMobileDrawerOpen, onCloseMobileDrawer,
+    draft, onChange, currentTime, liveClock, isPlaying = false, seekTo, onScrubStart, onScrubMove, onScrubEnd, playbackMode = 'play-all', onTogglePlaybackMode, onSceneIngestStatusChange, isMobileDrawerOpen, onCloseMobileDrawer,
 }) => {
     const isMobileViewport = useMediaQuery("(max-width: 900px)");
     const [openSubSceneId, setOpenSubSceneId] = useState<string | null>(null);
@@ -121,17 +122,18 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const sceneBoundaries = getSceneBoundaries(scenes);
     const sceneSpans = getSceneMediaSpans(scenes);
     const clipDuration = getMasterClipDuration(draft);
-    const frameStepSec = 1 / resolveNativeFrameFps(draft);
+    const rationalFps = resolveRationalFps(draft);
+    const frameStepSec = frameDurationSec(rationalFps);
     const { hasReHook, storyIdx, preStoryDur, storyOffset } = getTimelineStructure(scenes);
     const sceneSubtitlesList = useMemo(() => {
-        if (!draft.subtitles?.length) return sceneBoundaries.map(() => []);
-        const subDraft = { scenes, subtitles: draft.subtitles, videoDuration: draft.videoDuration } as VideoDraft;
+        if (getTotalSubtitleCount(draft) === 0) return sceneBoundaries.map(() => []);
+        const subDraft = { scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles, videoDuration: draft.videoDuration } as VideoDraft;
         return sceneBoundaries.map((b) => getSceneSubtitles(subDraft, b.start, b.end));
-    }, [sceneBoundaries, scenes, draft.subtitles, draft.videoDuration]);
+    }, [sceneBoundaries, scenes, draft]);
     const sceneFadesList = scenes.map((_, idx) => resolveSceneFade(scenes, idx));
     const outroStart = sceneBoundaries.length > 0 ? sceneBoundaries[sceneBoundaries.length - 1]!.end : 0;
     const isOutroActive = Boolean(draft.enableOutro && currentTime >= outroStart);
-    const currentMediaTime = round2(timelineTimeToMediaTime(draft, currentTime));
+    const currentMediaTime = quantizeToFrame(timelineTimeToMediaTime(draft, currentTime), rationalFps, draft.sourceFrameIndex);
 
     const derivedSceneIndex = (() => {
         if (draft.enableOutro && currentTime >= outroStart) return scenes.length;
@@ -154,6 +156,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const seekToRef = useRef(seekTo);
     const liveClockRef = useRef(liveClock);
     const frameStepSecRef = useRef(frameStepSec);
+    const onSceneIngestStatusChangeRef = useRef(onSceneIngestStatusChange);
     useLayoutEffect(() => {
         mobileSceneIndexRef.current = mobileSceneIndex;
         currentTimeRef.current = currentTime;
@@ -164,11 +167,13 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         seekToRef.current = seekTo;
         liveClockRef.current = liveClock;
         frameStepSecRef.current = frameStepSec;
+        onSceneIngestStatusChangeRef.current = onSceneIngestStatusChange;
     });
 
     const getLiveMediaTime = useCallback(() => {
+        const curDraft = draftRef.current;
         const liveT = liveClockRef.current ? liveClockRef.current.getTime() : currentTimeRef.current;
-        return round2(timelineTimeToMediaTime(draftRef.current, liveT));
+        return quantizeToFrame(timelineTimeToMediaTime(curDraft, liveT), resolveRationalFps(curDraft), curDraft.sourceFrameIndex);
     }, []);
 
     const handleSeekTo = useCallback((time: number) => {
@@ -258,8 +263,16 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         const updated = [...(curDraft.scenes || [])];
         const prev = updated[index];
         if (!prev) return;
-        if ('mediaUrl' in patch && patch.mediaUrl !== prev.mediaUrl) releaseSceneMedia(prev.mediaUrl);
-        updated[index] = { ...prev, ...patch };
+        const mediaChanged = 'mediaUrl' in patch && patch.mediaUrl !== prev.mediaUrl;
+        if (mediaChanged) releaseSceneMedia(prev.mediaUrl);
+        const nextScene: TimelineScene = { ...prev, ...patch };
+        if (mediaChanged) {
+            if (!('mediaDuration' in patch)) delete nextScene.mediaDuration;
+            if (!('subtitles' in patch)) delete nextScene.subtitles;
+            if (!('secondarySubtitles' in patch)) delete nextScene.secondarySubtitles;
+            if (!('showSubtitles' in patch)) delete nextScene.showSubtitles;
+        }
+        updated[index] = nextScene;
         onChangeRef.current(applyScenesWithRipple(curDraft, updated));
     }, []);
 
@@ -271,6 +284,28 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         return true;
     }, [updateScene]);
 
+    const ingestAbortsRef = useRef<Map<string, AbortController>>(new Map());
+    const sceneIngestStagesRef = useRef<Map<string, string>>(new Map());
+    const syncSceneIngestStatus = useCallback(() => {
+        let latest: string | null = null;
+        sceneIngestStagesRef.current.forEach((stage) => {
+            latest = stage;
+        });
+        onSceneIngestStatusChangeRef.current?.(latest);
+    }, []);
+
+    useEffect(() => {
+        const aborts = ingestAbortsRef.current;
+        const stages = sceneIngestStagesRef.current;
+        const notifyStatus = onSceneIngestStatusChangeRef;
+        return () => {
+            aborts.forEach((ctrl) => ctrl.abort());
+            aborts.clear();
+            stages.clear();
+            notifyStatus.current?.(null);
+        };
+    }, []);
+
     const handleDeleteScene = useCallback((index: number) => {
         const curDraft = draftRef.current;
         const curScenes = curDraft.scenes || [];
@@ -279,10 +314,12 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         releaseSceneMedia(removed.mediaUrl);
         ingestAbortsRef.current.get(removed.id)?.abort();
         ingestAbortsRef.current.delete(removed.id);
+        sceneIngestStagesRef.current.delete(removed.id);
+        syncSceneIngestStatus();
         setOpenSubSceneId((prev) => (prev === removed.id ? null : prev));
         setOpenChecklistSceneId((prev) => (prev === removed.id ? null : prev));
         onChangeRef.current(applyScenesWithRipple(curDraft, curScenes.filter((_, i) => i !== index)));
-    }, []);
+    }, [syncSceneIngestStatus]);
 
     const setSceneOffset = useCallback((sceneIdx: number, nextOffset?: number, snapToStart = false) => {
         const nextDraft = setSceneClipStartOffset(draftRef.current, sceneIdx, nextOffset);
@@ -329,12 +366,23 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         onChange({ ...cur, outroSheenDirection: dir === "rtl" ? "ltr" : "rtl" });
     };
 
+    const handleToggleOutroAudioCarry = () => {
+        const cur = draftRef.current;
+        onChange({ ...cur, outroAudioCarry: !cur.outroAudioCarry });
+    };
+
+    const handleCycleOutroAudioFade = () => {
+        const cur = draftRef.current;
+        const next = cur.outroAudioFade === "fade-3" ? "hard" : cur.outroAudioFade === "hard" ? "fade-1.5" : "fade-3";
+        onChange({ ...cur, outroAudioFade: next });
+    };
+
     const handleRemoveOutro = () => {
         onChange({ ...draftRef.current, enableOutro: false });
     };
 
     const handleChangeOutroDuration = (nextDur: number) => {
-        onChange({ ...draftRef.current, outroDuration: clamp(Math.round(nextDur), 2, 10) });
+        onChange({ ...draftRef.current, outroDuration: clamp(Math.round(nextDur), MIN_OUTRO_DURATION_SEC, MAX_OUTRO_DURATION_SEC) });
     };
 
     const handleChangeOutroKicker = (val: string) => {
@@ -365,23 +413,37 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         setOpenSubSceneId((prev) => (prev === sceneId ? null : sceneId));
     }, []);
 
-    const ingestAbortsRef = useRef<Map<string, AbortController>>(new Map());
-    useEffect(() => () => {
-        const aborts = ingestAbortsRef.current;
-        aborts.forEach((ctrl) => ctrl.abort());
-        aborts.clear();
-    }, []);
-
     const handleUpdateSubtitleText = useCallback((id: string, text: string) => {
         const curDraft = draftRef.current;
         const allSubs = curDraft.subtitles || [];
-        onChangeRef.current({ ...curDraft, subtitles: allSubs.map((s) => (s.id === id ? { ...s, text } : s)) });
+        let touchedScene = false;
+        const nextScenes = (curDraft.scenes || []).map((sc) => {
+            if (!sc.subtitles?.some((s) => s.id === id)) return sc;
+            touchedScene = true;
+            return { ...sc, subtitles: sc.subtitles.map((s) => (s.id === id ? { ...s, text } : s)) };
+        });
+        onChangeRef.current({
+            ...curDraft,
+            subtitles: allSubs.map((s) => (s.id === id ? { ...s, text } : s)),
+            ...(touchedScene ? { scenes: nextScenes } : {}),
+        });
     }, []);
 
     const handleRemoveSubtitle = useCallback((id: string) => {
         const curDraft = draftRef.current;
         const allSubs = curDraft.subtitles || [];
-        onChangeRef.current({ ...curDraft, subtitles: allSubs.filter((s) => s.id !== id) });
+        let touchedScene = false;
+        const nextScenes = (curDraft.scenes || []).map((sc) => {
+            if (!sc.subtitles?.some((s) => s.id === id)) return sc;
+            touchedScene = true;
+            const remaining = sc.subtitles.filter((s) => s.id !== id);
+            return { ...sc, subtitles: remaining.length ? remaining : undefined };
+        });
+        onChangeRef.current({
+            ...curDraft,
+            subtitles: allSubs.filter((s) => s.id !== id),
+            ...(touchedScene ? { scenes: nextScenes } : {}),
+        });
     }, []);
 
     const handleSeekSceneSubtitle = useCallback((idx: number, mediaStart: number) => {
@@ -389,6 +451,10 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         const scene = curDraft.scenes?.[idx];
         const bounds = sceneBoundariesRef.current[idx];
         if (!scene) return;
+        if (isCustomVideoScene(scene)) {
+            seekToRef.current(getMediaSubtitleTimelineTime(curDraft, mediaStart, scene.id));
+            return;
+        }
         const { preStoryDur: preDur, storyOffset: sOff } = structRef.current;
         seekToRef.current(bounds
             ? resolveSceneSubtitleSeekTime(curDraft, bounds, scene.duration, mediaStart, preDur, sOff)
@@ -396,10 +462,14 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     }, []);
 
     const handleSceneMediaUpload = useCallback(async (idx: number, file: File) => {
-        const targetSceneId = draftRef.current.scenes?.[idx]?.id;
+        const curScenes = draftRef.current.scenes || [];
+        const targetSceneId = curScenes[idx]?.id;
         if (!targetSceneId) return;
+        const sceneLabel = `${String(idx + 1).padStart(2, '0')}. ${getSceneRoleLabel(curScenes, idx)}`;
         ingestAbortsRef.current.get(targetSceneId)?.abort();
         ingestAbortsRef.current.delete(targetSceneId);
+        sceneIngestStagesRef.current.delete(targetSceneId);
+        syncSceneIngestStatus();
         setSceneUploadWarning(null);
         const assignLocalBlob = (mediaType: 'image' | 'video') => {
             const url = URL.createObjectURL(file);
@@ -411,6 +481,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         }
         const controller = new AbortController();
         ingestAbortsRef.current.set(targetSceneId, controller);
+        sceneIngestStagesRef.current.set(targetSceneId, `${sceneLabel} · PREPARING UPLOAD STREAM...`);
+        syncSceneIngestStatus();
         try {
             if (!(await canUseServerIngest())) {
                 if (!controller.signal.aborted) assignLocalBlob('video');
@@ -418,8 +490,16 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
             }
             const formData = new FormData();
             formData.append('file', file, file.name);
-            const { url } = await uploadWithTelemetry(formData, () => {}, controller.signal);
-            if (controller.signal.aborted || !updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name })) {
+            const { url, duration } = await uploadWithTelemetry(
+                formData,
+                (stage) => {
+                    if (controller.signal.aborted) return;
+                    sceneIngestStagesRef.current.set(targetSceneId, `${sceneLabel} · ${stage}`);
+                    syncSceneIngestStatus();
+                },
+                controller.signal
+            );
+            if (controller.signal.aborted || !updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name, mediaDuration: duration })) {
                 deleteServerCachedVideo(url);
             }
             return;
@@ -429,10 +509,12 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         } finally {
             if (ingestAbortsRef.current.get(targetSceneId) === controller) {
                 ingestAbortsRef.current.delete(targetSceneId);
+                sceneIngestStagesRef.current.delete(targetSceneId);
+                syncSceneIngestStatus();
             }
         }
         if (!controller.signal.aborted) assignLocalBlob('video');
-    }, [updateSceneById]);
+    }, [syncSceneIngestStatus, updateSceneById]);
 
     const handleMobileSceneNavigate = (direction: -1 | 1) => {
         const rack = mobileSceneRackRef.current;
@@ -615,6 +697,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 outroFiledUnder={draft.outroFiledUnder}
                                 outroSheen={draft.outroSheen !== false}
                                 outroSheenDirection={draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr"}
+                                outroAudioCarry={Boolean(draft.outroAudioCarry)}
+                                outroAudioFade={draft.outroAudioFade ?? "fade-1.5"}
                                 outroStart={outroStart}
                                 isOutroActive={isOutroActive}
                                 onSeekOutro={seekTo}
@@ -623,6 +707,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 onChangeOutroFiledUnder={handleChangeOutroFiledUnder}
                                 onToggleOutroSheen={handleToggleOutroSheen}
                                 onToggleOutroSheenDirection={handleToggleOutroSheenDirection}
+                                onToggleOutroAudioCarry={handleToggleOutroAudioCarry}
+                                onCycleOutroAudioFade={handleCycleOutroAudioFade}
                                 onRemoveOutro={handleRemoveOutro}
                             />
                         </div>

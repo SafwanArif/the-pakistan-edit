@@ -1,7 +1,7 @@
 @layer reset, tokens, components, newscard, engine;
 
-@import "./styles/reset.css" layer(reset);
-@import "./styles/tokens.css" layer(tokens);
-@import "./styles/components.css" layer(components);
-@import "./styles/newscard.css" layer(newscard);
-@import "./styles/engine.css" layer(engine);
+@import "./styles/reset.css";
+@import "./styles/tokens.css";
+@import "./styles/components.css";
+@import "./styles/newscard.css";
+@import "./styles/engine.css";

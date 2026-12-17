@@ -1,4 +1,5 @@
 import type { PlaybackSyncProfile, SourceFrameIndex, SourceMediaInfo } from "@/types/news";
+import { rationalFromFloat } from "@/utils/mediaClock";
 
 export interface LocatedIsoBmffMoov {
     container: "mp4" | "mov";
@@ -331,7 +332,9 @@ export const parseMoovBuffer = (
 
     if (!videoTrack) return null;
 
-    const exactFps = videoTrack.exactFps > 0 ? videoTrack.exactFps : 30;
+    const rawFps = videoTrack.exactFps > 0 ? videoTrack.exactFps : 30;
+    const rat = rationalFromFloat(rawFps, 30);
+    const exactFps = Math.round((rat.num / rat.den) * 1000) / 1000;
     const durationSec = videoTrack.durationSec > 0 ? videoTrack.durationSec : (mvhdDurationSec > 0 ? mvhdDurationSec : undefined);
     const mediaTrimSec = audioTrack && audioTrack.timescale > 0 && audioTrack.elstMediaTimeTicks > 0
         ? audioTrack.elstMediaTimeTicks / audioTrack.timescale : 0;
@@ -350,6 +353,8 @@ export const parseMoovBuffer = (
             height: videoTrack.height,
             exactFps,
             nominalFps: Math.round(exactFps),
+            fpsNum: rat.num,
+            fpsDen: rat.den,
             videoCodec: videoTrack.codec ? normalizeVideoCodec(videoTrack.codec) : undefined,
             audioCodec: audioTrack?.codec ? normalizeAudioCodec(audioTrack.codec) : undefined,
             hasAudio: Boolean(audioTrack),

@@ -1,7 +1,11 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
-import { type VideoDraft, type VideoKeyframe, type BodyMediaSlice, formatTimecode, formatCentisecondTimecode, clamp, round1, round2, mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset } from "@/types/news";
+import {
+    type VideoDraft, type VideoKeyframe, type BodyMediaSlice,
+    formatTimecode, formatCentisecondTimecode, frameDurationSec, clamp, round1, round2,
+    mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset, quantizeToFrame, resolveRationalFps,
+} from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
 import { TimelineWaveformCanvas } from "./TimelineWaveformCanvas";
@@ -162,9 +166,10 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     } | null>(null);
     const [dragTarget, setDragTarget] = useState<"hook" | "rehook" | null>(null);
 
+    const rationalFps = waveformDraft ? resolveRationalFps(waveformDraft) : undefined;
     const safeDuration = Math.max(duration, 0.1);
     const pct = clamp((currentTime / safeDuration) * 100, 0, 100);
-    const outroPct = enableOutro && duration > 0 ? Math.min(25, (outroDuration / safeDuration) * 100) : 0;
+    const outroPct = enableOutro && duration > 0 ? clamp((outroDuration / safeDuration) * 100, 0, 100) : 0;
     const sceneEndPct = 100 - outroPct;
 
     const paintPlayhead = (nextPct: number) => {
@@ -317,10 +322,11 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         let next: number;
         if (bodyMediaSlices.length > 0) {
             const targetTimeline = (targetPct / 100) * safeDuration;
-            next = mapBodyTimelineToSourceOffset(bodyMediaSlices, targetTimeline, drag.maxOff, drag.spanDuration) ?? drag.lastSent;
+            next = mapBodyTimelineToSourceOffset(bodyMediaSlices, targetTimeline, drag.maxOff, drag.spanDuration, rationalFps) ?? drag.lastSent;
         } else {
             const fallbackRatio = fallbackSpanPct > 0 ? clamp((targetPct - bodyStartPct) / fallbackSpanPct, 0, 1) : 0;
-            next = clamp(round2(fallbackRatio * clipDuration), 0, drag.maxOff);
+            const rawFallback = fallbackRatio * clipDuration;
+            next = clamp(rationalFps ? quantizeToFrame(rawFallback, rationalFps) : round2(rawFallback), 0, drag.maxOff);
         }
         if (next !== drag.lastSent) {
             drag.lastSent = next;
@@ -375,7 +381,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
 
     const hasHandles = handleItems.length > 0;
     const waveformKey = waveformDraft
-        ? `${(waveformDraft.scenes || []).map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.mediaType ?? ''}:${s.mediaUrl ? 1 : 0}:${s.muteAudio ? 1 : 0}`).join('|')}|${waveformDraft.videoDuration ?? ''}|${waveformDraft.enableOutro ? waveformDraft.outroDuration : 0}`
+        ? `${(waveformDraft.scenes || []).map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.mediaType ?? ''}:${s.mediaUrl ? 1 : 0}:${s.muteAudio ? 1 : 0}`).join('|')}|${waveformDraft.videoDuration ?? ''}|${waveformDraft.enableOutro ? `${waveformDraft.outroDuration}:${waveformDraft.outroAudioCarry ? (waveformDraft.outroAudioFade ?? 'fade-1.5') : 0}` : 0}`
         : "";
 
     return (
@@ -448,7 +454,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
 
             {showKeyframesLane && (
                 <div className="tpe-main-scrubber-kf-overlay">
-                    <TimelineKeyframeTrack keyframes={keyframes} rangeStart={0} rangeDuration={safeDuration} currentTime={currentTime} isPlaying={isPlaying} size={10} zIndex={4} onJump={onJumpToTime} />
+                    <TimelineKeyframeTrack keyframes={keyframes} rangeStart={0} rangeDuration={safeDuration} currentTime={currentTime} fps={rationalFps} isPlaying={isPlaying} size={10} zIndex={4} onJump={onJumpToTime} />
                 </div>
             )}
 
@@ -481,12 +487,13 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                                 h.onPreview?.();
                                 return;
                             }
-                            const next = resolveSliderKeyValue(e, h.offset, 0, h.maxOff, 0.04, 1);
+                            const keyStep = rationalFps ? frameDurationSec(rationalFps) : 0.04;
+                            const next = resolveSliderKeyValue(e, h.offset, 0, h.maxOff, keyStep, 1);
                             if (next === null) return;
                             e.preventDefault();
                             e.stopPropagation();
-                            const rounded = round2(next);
-                            if (rounded !== h.offset) h.onChange?.(rounded);
+                            const snapped = rationalFps ? quantizeToFrame(next, rationalFps) : round2(next);
+                            if (Math.abs(snapped - h.offset) > 1e-6) h.onChange?.(snapped);
                         }}
                         title={h.inRange
                             ? `Drag to move ${h.label} in-point (${formatCentisecondTimecode(h.offset)}) or click to preview`

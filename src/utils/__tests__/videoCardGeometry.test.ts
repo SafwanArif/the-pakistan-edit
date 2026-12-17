@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, getActiveSourceCrop, getSubtitleVerticalLayout } from "@/types/news";
+import { createDefaultVideoDraft, getActiveSourceCrop, getHeadingOffsetBounds, getSubtitleVerticalLayout, getVideoHeadingOffsetY } from "@/types/news";
 import {
     PROGRESS_BAR_HEIGHT_PX,
     compute45FrameLayout,
@@ -210,5 +210,31 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
             detectedCrop: { x: 240, y: 0, width: 1440, height: 1080 },
         };
         expect(getActiveSourceCrop({ ...pillarDraft, cropBarTrim: { left: 1, right: 2 } })).toEqual({ x: 241, y: 0, width: 1437, height: 1080 });
+    });
+
+    it("applies clamped incremental vertical heading offsets cleanly across presets and aspect ratios", () => {
+        // Zero offset preserves exact anchor defaults
+        expect(resolvePresetLayout(true, false, "top", 0)).toEqual({ justify: "flex-start", top: "200px", bottom: "160px" });
+        expect(resolvePresetLayout(true, false, "center", 0)).toEqual({ justify: "center", top: "200px", bottom: "200px" });
+        expect(resolvePresetLayout(true, false, "bottom", 0)).toEqual({ justify: "flex-end", top: "160px", bottom: "115px" });
+
+        // Positive offset shifts headings UP (+40 moves 4:5 top from 200 -> 160; bottom from 115 -> 155)
+        expect(resolvePresetLayout(true, false, "top", 40)).toEqual({ justify: "flex-start", top: "160px", bottom: "160px" });
+        expect(resolvePresetLayout(true, false, "center", 50)).toEqual({ justify: "center", top: "150px", bottom: "250px" });
+        expect(resolvePresetLayout(true, false, "bottom", 80)).toEqual({ justify: "flex-end", top: "160px", bottom: "195px" });
+
+        // Negative offset shifts DOWN, clamped strictly to safe-zone bounds
+        expect(resolvePresetLayout(true, false, "top", -999)).toEqual({ justify: "flex-start", top: "420px", bottom: "160px" });
+        expect(resolvePresetLayout(true, false, "bottom", -999)).toEqual({ justify: "flex-end", top: "160px", bottom: "70px" });
+        expect(resolvePresetLayout(false, true, "top", 999)).toEqual({ justify: "flex-start", top: "250px", bottom: "140px" });
+
+        // Draft helper guards NaN and reads per-ratio bounds cleanly
+        const draft = createDefaultVideoDraft();
+        draft.aspectRatio = "4:5";
+        draft.headingPresets = { "4:5": "bottom", "9:16": "center" };
+        draft.headingOffsetYByRatio = { "4:5": 500, "9:16": -50 };
+        expect(getVideoHeadingOffsetY(draft, "4:5")).toBe(getHeadingOffsetBounds("4:5", "bottom").max);
+        expect(getVideoHeadingOffsetY(draft, "9:16")).toBe(-50);
+        expect(getVideoHeadingOffsetY({ ...draft, headingOffsetYByRatio: { "4:5": Number.NaN } }, "4:5")).toBe(0);
     });
 });

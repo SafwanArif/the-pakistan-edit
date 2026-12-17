@@ -6,6 +6,7 @@ import { isSafeMediaUrl } from "../domUtils";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../keyframeTelemetry";
 import { getAnchorKeyword, sanitize } from "../textUtils";
 import { parseMoovBuffer } from "../clientMediaInspector";
+import { resolveSlashBaselineY } from "../exportMotionSprites";
 
 describe("admin/utils Batch 5 hardened helpers", () => {
     it("DraftResolver guards out-of-bounds extraSlides holes (P126), slide-1 allow-list (P146), Slide 1 shadowing (P127), and atomic patchSlide", () => {
@@ -83,5 +84,30 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         const parsed = parseMoovBuffer(moov.buffer as ArrayBuffer);
         expect(parsed?.mediaInfo.width).toBe(1080);
         expect(parsed?.mediaInfo.height).toBe(1920);
+    });
+
+    it("resolveSlashBaselineY preserves sub-pixel CSS DOM alphabetic baseline in exported slash sprites", () => {
+        const r1Top = 100.3;
+        const boxHeight = 23;
+        const evenH = 34;
+        const y1 = Math.round(r1Top + boxHeight / 2 - evenH / 2); // 95
+        const boxTopY = r1Top - y1; // 5.3
+
+        // Exact Geist 20px metrics: ascent = 20.1, descent = 5.9
+        const baselineY = resolveSlashBaselineY({
+            boxTopY,
+            boxHeight,
+            fontSizePx: 20,
+            fontAscent: 20.1,
+            fontDescent: 5.9,
+        });
+        const expectedCssBaseline = r1Top + (boxHeight - (20.1 + 5.9)) / 2 + 20.1; // 118.9
+        expect(y1 + baselineY).toBeCloseTo(expectedCssBaseline, 5);
+
+        // Fallback when fontBoundingBoxAscent/Descent are unavailable
+        const fallbackBaseline = resolveSlashBaselineY({ boxTopY, boxHeight, fontSizePx: 20 });
+        expect(Number.isFinite(fallbackBaseline)).toBe(true);
+        expect(fallbackBaseline).toBeGreaterThan(0);
+        expect(fallbackBaseline).toBeLessThan(evenH);
     });
 });

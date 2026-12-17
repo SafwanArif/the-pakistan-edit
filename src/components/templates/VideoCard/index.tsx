@@ -4,18 +4,26 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import {
     type VideoDraft,
+    type ResolvedSubtitleTrack,
     SUBTITLE_FONT_OPTIONS,
+    SUBTITLE_COLOR_OPTIONS,
     clamp,
+    canCarryOutroAudio,
     getActiveSceneAtTime,
     getActiveSourceCrop,
     getMasterClipDuration,
     getSceneBoundaries,
     getTotalVideoDuration,
     getHookTransitionFade,
+    getSceneLocalMediaTime,
+    isCustomVideoScene,
     wrapMediaTime,
     resolveSubtitleFontSize,
     getSubtitleHorizontalMargins,
+    getSubtitleOffsetY,
     getSubtitleVerticalLayout,
+    getPrimarySubtitleTrack,
+    getSecondarySubtitleTrack,
     shouldShowSceneSubtitles,
     findSubtitleAtMediaTime,
     getDualSpeakerLines,
@@ -24,6 +32,7 @@ import {
     interpolateKeyframe,
     isSharedReHookScene,
     getVideoHeadingPreset,
+    getVideoHeadingOffsetY,
     getDefaultVideoFraming,
     has45LetterboxFraming,
     is45LetterboxZoom,
@@ -132,21 +141,27 @@ interface VideoSubtitleOverlayProps {
     hideSubtitles: boolean;
 }
 
-const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
-    draft, activeScene, isOutro, currentTime, hideSubtitles,
-}) => {
-    const captionsOn = !hideSubtitles && !isOutro && shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false);
-    const activeSubtitle = captionsOn && draft.subtitles?.length
-        ? findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, currentTime, getMasterClipDuration(draft)))
+const SubtitleTrackLayer: React.FC<{
+    draft: VideoDraft;
+    track: ResolvedSubtitleTrack;
+    mediaTime: number;
+}> = ({ draft, track, mediaTime }) => {
+    const activeSubtitle = track.subtitles.length
+        ? findSubtitleAtMediaTime(track.subtitles, mediaTime)
         : undefined;
     if (!activeSubtitle) return null;
 
-    const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio);
-    const ccVertical = getSubtitleVerticalLayout(draft.aspectRatio, draft.subtitlePosition);
-    const ccFontSize = resolveSubtitleFontSize(draft);
-    const ccFontFamily = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || 'plus-jakarta']?.cssFamily || 'var(--font-plus-jakarta), sans-serif';
-    const ccBackdrop = draft.subtitleBackdrop || 'pill';
-    const speakerColorOn = draft.subtitleSpeakerColor !== false;
+    const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio, track.ignoreSafeZone);
+    const offsetY = getSubtitleOffsetY(track.offsetYByRatio, draft.aspectRatio, track.position);
+    const ccVertical = getSubtitleVerticalLayout(draft.aspectRatio, track.position, offsetY, track.grow);
+    const ccFontSize = resolveSubtitleFontSize({ aspectRatio: draft.aspectRatio, subtitleFontSize: track.fontSize });
+    const ccFontOpt = SUBTITLE_FONT_OPTIONS[track.font] || SUBTITLE_FONT_OPTIONS["plus-jakarta"];
+    const ccFontFamily = ccFontOpt.cssFamily;
+    const usesDedicatedUrduFont = track.font === "noto-nastaliq" || track.font === "noto-arabic";
+    const baseLineHeight = ccFontOpt.assScale;
+    const urduLineHeight = usesDedicatedUrduFont ? baseLineHeight : SUBTITLE_FONT_OPTIONS["noto-nastaliq"].assScale;
+    const baseColor = SUBTITLE_COLOR_OPTIONS[track.color]?.cssColor || '#FFFFFF';
+    const altSpeakerColor = track.color === 'gold' ? '#FFFFFF' : SPEAKER_2_HEX;
     const dualLines = getDualSpeakerLines(activeSubtitle.text);
     const hasUrduCaption = URDU_SCRIPT_RE.test(activeSubtitle.text);
 
@@ -155,20 +170,54 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
             <span
                 dir="auto"
                 className="tpe-video-caption"
-                data-backdrop={ccBackdrop}
+                data-backdrop={track.backdrop}
                 style={{
-                    color: speakerColorOn && !dualLines && activeSubtitle.speaker === 2 ? SPEAKER_2_HEX : '#fff',
-                    fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`,
+                    color: track.speakerColor && !dualLines && activeSubtitle.speaker === 2 ? altSpeakerColor : baseColor,
+                    fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`, fontWeight: track.bold ? 700 : 400,
+                    lineHeight: !dualLines && hasUrduCaption ? urduLineHeight : baseLineHeight,
                     ...(hasUrduCaption ? { letterSpacing: '0px' } : {}),
                 }}
             >
                 {dualLines
-                    ? dualLines.map((line, idx) => (
-                        <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: speakerColorOn && idx > 0 ? SPEAKER_2_HEX : '#fff', ...(URDU_SCRIPT_RE.test(line) ? { letterSpacing: '0px' } : {}) }}>{line}</span>
-                    ))
+                    ? dualLines.map((line, idx) => {
+                        const lineIsUrdu = URDU_SCRIPT_RE.test(line);
+                        return (
+                            <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: track.speakerColor && idx > 0 ? altSpeakerColor : baseColor, lineHeight: lineIsUrdu ? urduLineHeight : baseLineHeight, ...(lineIsUrdu ? { letterSpacing: '0px' } : {}) }}>{line}</span>
+                        );
+                    })
                     : activeSubtitle.text.trim()}
             </span>
         </div>
+    );
+};
+
+const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
+    draft, activeScene, isOutro, currentTime, hideSubtitles,
+}) => {
+    if (hideSubtitles || isOutro) return null;
+    const track1 = getPrimarySubtitleTrack(draft);
+    const track2 = getSecondarySubtitleTrack(draft);
+    const customVid = isCustomVideoScene(activeScene);
+    const track1ForScene = customVid ? { ...track1, subtitles: activeScene?.subtitles || [] } : track1;
+    const track2ForScene = track2 ? (customVid ? { ...track2, subtitles: activeScene?.secondarySubtitles || [] } : track2) : null;
+    const show1 = track1ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track1.enabled);
+    const show2 = Boolean(track2ForScene && track2ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track2ForScene.enabled));
+    if (!show1 && !show2) return null;
+
+    let mediaTime: number;
+    if (customVid && activeScene) {
+        const scenes = draft.scenes || [];
+        const scIdx = scenes.findIndex((s) => s.id === activeScene.id);
+        const sceneStart = scIdx >= 0 ? (getSceneBoundaries(scenes)[scIdx]?.start ?? 0) : 0;
+        mediaTime = getSceneLocalMediaTime(activeScene, currentTime, sceneStart);
+    } else {
+        mediaTime = wrapMediaTime(draft, currentTime, getMasterClipDuration(draft));
+    }
+    return (
+        <>
+            {show1 && <SubtitleTrackLayer draft={draft} track={track1ForScene} mediaTime={mediaTime} />}
+            {show2 && track2ForScene && <SubtitleTrackLayer draft={draft} track={track2ForScene} mediaTime={mediaTime} />}
+        </>
     );
 };
 
@@ -181,7 +230,8 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const creditText = activeScene?.creditName || draft.creditName;
     const sourceText = activeScene?.sourceName || draft.sourceName;
     const preset = getVideoHeadingPreset(draft, draft.aspectRatio);
-    const presetLayout = resolvePresetLayout(is45, is916, preset);
+    const headingOffsetY = getVideoHeadingOffsetY(draft, draft.aspectRatio);
+    const presetLayout = resolvePresetLayout(is45, is916, preset, headingOffsetY);
 
     const narrativeBlocks = (
         <>
@@ -296,7 +346,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
             data-playing={isPlaying ? 'true' : 'false'} data-overlay-only="true" data-step={1}
             style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px` } as React.CSSProperties}
         >
-            {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} is916={is916} enableMotion={false} motionConfig={outroMotionConfig} exportMask={exportMotionMask} />}
+            {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} enableMotion={false} motionConfig={outroMotionConfig} exportMask={exportMotionMask} />}
             <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-transparent={!isOutro || undefined} data-hidden={isOutro || undefined}>
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
@@ -331,8 +381,11 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const safeAspect = sanitizeAspect(mediaNaturalAspect);
 
     const { scene: activeScene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, currentTime);
-    const hasMedia = Boolean(activeScene?.mediaUrl || draft.videoUrl);
-    const videoSrc = activeScene?.mediaUrl || draft.videoUrl || "";
+    const outroAudioCarryActive = isOutro && canCarryOutroAudio(draft);
+    const lastScene = draft.scenes?.length ? draft.scenes[draft.scenes.length - 1]! : null;
+    const effectiveMediaScene = outroAudioCarryActive ? lastScene : activeScene;
+    const hasMedia = Boolean(effectiveMediaScene?.mediaUrl || draft.videoUrl);
+    const videoSrc = effectiveMediaScene?.mediaUrl || draft.videoUrl || "";
     const effectiveMuted = draft.isMuted ?? isMuted;
 
     const sceneStart = isOutro ? 0 : (getSceneBoundaries(draft.scenes)[sceneIndex]?.start ?? 0);
@@ -341,9 +394,9 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const isLiveMediaLoop = isLiveLoopActive && !isOutro;
     const staticFramingTime = isLiveLoopActive ? sceneStart : currentTime;
 
-    const isImage = activeScene?.mediaType === 'image' || (Boolean(videoSrc) && (videoSrc.startsWith('data:image') || IMAGE_URL_RE.test(videoSrc)));
+    const isImage = effectiveMediaScene?.mediaType === 'image' || (Boolean(videoSrc) && (videoSrc.startsWith('data:image') || IMAGE_URL_RE.test(videoSrc)));
     const hasVideoElement = !isImage && hasMedia;
-    const isMasterMedia = !activeScene?.mediaUrl || activeScene.mediaUrl === draft.videoUrl;
+    const isMasterMedia = !effectiveMediaScene?.mediaUrl || effectiveMediaScene.mediaUrl === draft.videoUrl;
     const activeCrop = isMasterMedia && !isImage ? getActiveSourceCrop(draft) : undefined;
     const effectiveAspect = activeCrop ? sanitizeAspect(activeCrop.width / activeCrop.height) : safeAspect;
     const kenBurnsMul = computeKenBurnsMul(isImage, staticFramingTime, sceneStart, sceneDuration);
@@ -412,7 +465,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         handleCompanionAudioLoadedMetadata, refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata,
         handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
     } = useVideoElementSync({
-        draft, videoSrc: previewVideoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, playbackMode, playbackProfile,
+        draft, videoSrc: previewVideoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, outroAudioCarry: outroAudioCarryActive, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
         activeCrop, ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });
@@ -511,7 +564,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                 </div>
             )}
 
-            {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} is916={is916} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
+            {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
             <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-hidden={isOutro || undefined}>
                 {!grade.isNeutral && (
                     <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}>

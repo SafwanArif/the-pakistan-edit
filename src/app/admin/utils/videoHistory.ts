@@ -3,6 +3,7 @@ import {
     formatTimecode,
     getSceneRoleLabel,
     getVideoGradePresetId,
+    type SecondarySubtitleTrack,
     type SubtitleSegment,
     type TimelineScene,
     type VideoAspectRatio,
@@ -106,6 +107,10 @@ const describeKeyframeChange = (prevKfs: readonly VideoKeyframe[], nextKfs: read
     const prevById = new Map(prevKfs.map((k) => [k.id, k]));
     const nextById = new Map(nextKfs.map((k) => [k.id, k]));
 
+    const addedCount = nextKfs.filter((k) => !prevById.has(k.id)).length;
+    if (addedCount >= 2 || (prevKfs.length > 0 && addedCount === nextKfs.length && nextKfs.length > 0)) {
+        return `Keyframes imported (${nextKfs.length})`;
+    }
     for (const nk of nextKfs) {
         if (!prevById.has(nk.id)) return `Keyframe added @ ${formatTimecode(nk.time)}`;
     }
@@ -123,8 +128,12 @@ const describeKeyframeChange = (prevKfs: readonly VideoKeyframe[], nextKfs: read
 };
 
 const describeSubtitleChange = (prevSubs: readonly SubtitleSegment[], nextSubs: readonly SubtitleSegment[]): string => {
-    if (prevSubs.length === 0 && nextSubs.length > 0) return "Subtitles generated";
+    if (prevSubs.length === 0 && nextSubs.length > 0) return `Subtitles loaded (${nextSubs.length})`;
     if (prevSubs.length > 0 && nextSubs.length === 0) return "Subtitles cleared";
+    const prevIds = new Set(prevSubs.map((s) => s.id));
+    if (nextSubs.length > 0 && !nextSubs.some((s) => prevIds.has(s.id))) {
+        return `Subtitles replaced (${nextSubs.length})`;
+    }
     if (nextSubs.length > prevSubs.length) return "Subtitle line added";
     if (nextSubs.length < prevSubs.length) return "Subtitle line removed";
     return "Subtitle edited";
@@ -153,16 +162,33 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (prev.outroKicker !== next.outroKicker) return "Outro kicker edited";
     if (prev.outroFiledUnder !== next.outroFiledUnder) return "Outro index edited";
     if (prev.outroSheen !== next.outroSheen || prev.outroSheenDirection !== next.outroSheenDirection) return "Outro sheen updated";
+    if (prev.outroAudioCarry !== next.outroAudioCarry || prev.outroAudioFade !== next.outroAudioFade) return "Outro audio updated";
     if (!deepEqual(prev.subtitles ?? [], next.subtitles ?? [])) return describeSubtitleChange(prev.subtitles ?? [], next.subtitles ?? []);
     if (prev.showSubtitles !== next.showSubtitles || prev.subtitlePosition !== next.subtitlePosition
         || prev.subtitleFontSize !== next.subtitleFontSize || prev.subtitleFont !== next.subtitleFont
-        || prev.subtitleBackdrop !== next.subtitleBackdrop || prev.subtitleSpeakerColor !== next.subtitleSpeakerColor) {
+        || prev.subtitleBackdrop !== next.subtitleBackdrop || prev.subtitleColor !== next.subtitleColor
+        || prev.subtitleBold !== next.subtitleBold || prev.subtitleGrow !== next.subtitleGrow
+        || prev.subtitleSpeakerColor !== next.subtitleSpeakerColor || prev.subtitleIgnoreSafeZone !== next.subtitleIgnoreSafeZone
+        || !deepEqual(prev.subtitleOffsetYByRatio, next.subtitleOffsetYByRatio)) {
         return "Subtitle style updated";
+    }
+    if (!deepEqual(prev.secondarySubtitles, next.secondarySubtitles)) {
+        if (!prev.secondarySubtitles && next.secondarySubtitles) return "CC 2 added";
+        if (prev.secondarySubtitles && !next.secondarySubtitles) return "CC 2 removed";
+        if (prev.secondarySubtitles && next.secondarySubtitles
+            && !deepEqual(prev.secondarySubtitles.subtitles, next.secondarySubtitles.subtitles)) {
+            return `CC 2 · ${describeSubtitleChange(prev.secondarySubtitles.subtitles, next.secondarySubtitles.subtitles)}`;
+        }
+        return "CC 2 style updated";
     }
     if (!deepEqual(prev.defaultFramingByRatio, next.defaultFramingByRatio) || prev.zoom !== next.zoom || prev.posX !== next.posX || prev.posY !== next.posY) {
         return "Default framing updated";
     }
-    if (prev.headlinePreset !== next.headlinePreset || !deepEqual(prev.headingPresets, next.headingPresets)) return "Heading layout updated";
+    if (prev.headlinePreset !== next.headlinePreset
+        || !deepEqual(prev.headingPresets, next.headingPresets)
+        || !deepEqual(prev.headingOffsetYByRatio, next.headingOffsetYByRatio)) {
+        return "Heading layout updated";
+    }
     if (Boolean(prev.cropBlackBars) !== Boolean(next.cropBlackBars)) return `Black-bar crop ${next.cropBlackBars ? "ON" : "OFF"}`;
     if (!deepEqual(prev.cropBarTrim, next.cropBarTrim)) return "Crop bar edge trim updated";
     if (prev.enableAmbientBlur !== next.enableAmbientBlur) return `Ambient blur ${next.enableAmbientBlur === false ? "OFF" : "ON"}`;
@@ -214,16 +240,16 @@ const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
     "category", "headline", "subtitle", "sourceName", "sourcePrefix", "creditName", "creditPrefix",
     "aspectRatio", "headlinePreset", "zoom", "posX", "posY", "volume", "isMuted", "normalizeAudio",
     "gradeGamma", "gradeContrast", "gradeSaturation",
-    "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection",
-    "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleSpeakerColor",
+    "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection", "outroAudioCarry", "outroAudioFade",
+    "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleColor", "subtitleBold", "subtitleGrow", "subtitleSpeakerColor", "subtitleIgnoreSafeZone",
     "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
     "starCues", "sheenCues", "sheenDirection", "starMorphDuration", "starHoldDuration", "starScale",
     "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur", "cropBlackBars", "cropBarTrim",
 ];
 const SCENE_KEYS: readonly (keyof TimelineScene)[] = [
-    "title", "subtitle", "duration", "mediaType", "mediaUrl", "mediaName",
+    "title", "subtitle", "duration", "mediaType", "mediaUrl", "mediaName", "mediaDuration",
     "sourceName", "creditName", "clipStartOffset", "fadeOut", "fadeOutPreset",
-    "fadeIn", "fadeInPreset", "showSubtitles", "shareHookText", "muteAudio",
+    "fadeIn", "fadeInPreset", "showSubtitles", "shareHookText", "muteAudio", "subtitles", "secondarySubtitles",
 ];
 
 const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[], nextScenes: TimelineScene[]): TimelineScene[] => {
@@ -312,6 +338,55 @@ const revertSubtitleList = (
     return out.toSorted((a, b) => a.start - b.start);
 };
 
+const SECONDARY_TRACK_SCALAR_KEYS: readonly (keyof Omit<SecondarySubtitleTrack, "subtitles" | "offsetYByRatio">)[] = [
+    "enabled", "position", "fontSize", "font", "backdrop", "color", "bold", "grow", "speakerColor", "ignoreSafeZone",
+];
+
+const revertRatioNumberMap = (
+    curMap: Partial<Record<VideoAspectRatio, number>> | undefined,
+    prevMap: Partial<Record<VideoAspectRatio, number>> | undefined,
+    nextMap: Partial<Record<VideoAspectRatio, number>> | undefined
+): Partial<Record<VideoAspectRatio, number>> | undefined => {
+    const merged = { ...curMap };
+    for (const r of RATIOS) {
+        if (!deepEqual(prevMap?.[r], nextMap?.[r])) {
+            const prevVal = prevMap?.[r];
+            if (prevVal === undefined) delete merged[r];
+            else merged[r] = prevVal;
+        }
+    }
+    return Object.keys(merged).length ? merged : undefined;
+};
+
+const revertSecondaryTrack = (
+    curSec: SecondarySubtitleTrack | undefined,
+    prevSec: SecondarySubtitleTrack | undefined,
+    nextSec: SecondarySubtitleTrack | undefined
+): SecondarySubtitleTrack | undefined => {
+    if (!prevSec && nextSec) return undefined;
+    if (prevSec && !nextSec) return curSec ?? prevSec;
+    if (!prevSec || !nextSec) return curSec;
+    if (!curSec) return prevSec;
+
+    const patched: SecondarySubtitleTrack = { ...curSec };
+    const patchedRec = patched as unknown as Record<string, unknown>;
+    for (const key of SECONDARY_TRACK_SCALAR_KEYS) {
+        if (!deepEqual(prevSec[key], nextSec[key])) {
+            if (prevSec[key] === undefined) delete patchedRec[key];
+            else patchedRec[key] = prevSec[key];
+        }
+    }
+    if (!deepEqual(prevSec.offsetYByRatio, nextSec.offsetYByRatio)) {
+        const nextOff = revertRatioNumberMap(curSec.offsetYByRatio, prevSec.offsetYByRatio, nextSec.offsetYByRatio);
+        if (nextOff) patched.offsetYByRatio = nextOff;
+        else delete patched.offsetYByRatio;
+    }
+    if (!deepEqual(prevSec.subtitles, nextSec.subtitles)) {
+        patched.subtitles = revertSubtitleList(curSec.subtitles, prevSec.subtitles, nextSec.subtitles) ?? [];
+    }
+    return patched;
+};
+
 /** Selectively undoes ONLY the delta introduced between `prevSnap → nextSnap` onto `current`, preserving later unrelated edits. */
 export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraft, nextSnap: VideoDraft): VideoDraft => {
     const next: VideoDraft = { ...current };
@@ -348,6 +423,14 @@ export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraf
         next.headingPresets = merged;
     }
 
+    if (!deepEqual(prevSnap.headingOffsetYByRatio, nextSnap.headingOffsetYByRatio)) {
+        next.headingOffsetYByRatio = revertRatioNumberMap(current.headingOffsetYByRatio, prevSnap.headingOffsetYByRatio, nextSnap.headingOffsetYByRatio);
+    }
+
+    if (!deepEqual(prevSnap.subtitleOffsetYByRatio, nextSnap.subtitleOffsetYByRatio)) {
+        next.subtitleOffsetYByRatio = revertRatioNumberMap(current.subtitleOffsetYByRatio, prevSnap.subtitleOffsetYByRatio, nextSnap.subtitleOffsetYByRatio);
+    }
+
     if (!deepEqual(prevSnap.scenes || [], nextSnap.scenes || [])) {
         next.scenes = revertSceneList(current.scenes || [], prevSnap.scenes || [], nextSnap.scenes || []);
     }
@@ -356,6 +439,9 @@ export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraf
     }
     if (!deepEqual(prevSnap.subtitles, nextSnap.subtitles)) {
         next.subtitles = revertSubtitleList(current.subtitles, prevSnap.subtitles, nextSnap.subtitles);
+    }
+    if (!deepEqual(prevSnap.secondarySubtitles, nextSnap.secondarySubtitles)) {
+        next.secondarySubtitles = revertSecondaryTrack(current.secondarySubtitles, prevSnap.secondarySubtitles, nextSnap.secondarySubtitles);
     }
 
     return next;

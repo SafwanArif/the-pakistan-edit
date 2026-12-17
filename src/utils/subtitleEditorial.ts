@@ -97,7 +97,7 @@ const extractTimedWordsFromTokens = (
         const cleaned = cleanRawText(rawText);
         if (!cleaned || PURE_PUNCT_RE.test(cleaned)) continue;
         totalContentTokens++;
-        if (typeof tok.t_dtw === "number" && Number.isFinite(tok.t_dtw) && tok.t_dtw > 0) {
+        if (typeof tok.t_dtw === "number" && Number.isFinite(tok.t_dtw) && tok.t_dtw >= 0) {
             dtwContentTokens++;
             if (tok.t_dtw < minDtwCs) minDtwCs = tok.t_dtw;
             if (tok.t_dtw > maxDtwCs) maxDtwCs = tok.t_dtw;
@@ -163,7 +163,7 @@ const extractTimedWordsFromTokens = (
         const tokFrom = Number.isFinite(rawFrom) ? Math.min(Math.max(segFrom, rawFrom), segTo) : prevFallbackEnd;
         const tokTo = Number.isFinite(rawTo) ? Math.min(segTo, Math.max(tokFrom, rawTo)) : tokFrom;
 
-        const hasTokDtw = typeof tok.t_dtw === "number" && Number.isFinite(tok.t_dtw) && tok.t_dtw > 0;
+        const hasTokDtw = typeof tok.t_dtw === "number" && Number.isFinite(tok.t_dtw) && tok.t_dtw >= 0;
         const rawDtwSec = hasTokDtw ? tok.t_dtw! / 100 : (prev?.hasDtw ? prev.dtwEnd : (tokFrom + tokTo) / 2);
         const dtwSec = Math.max(lastDtwSec, Math.min(softMax, Math.max(softMin, rawDtwSec)));
         if (hasTokDtw) lastDtwSec = dtwSec;

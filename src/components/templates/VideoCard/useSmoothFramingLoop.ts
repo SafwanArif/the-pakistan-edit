@@ -3,7 +3,9 @@
 import { useLayoutEffect, useRef } from "react";
 import {
     type VideoDraft,
+    canCarryOutroAudio,
     clamp,
+    evaluateOutroAudioGain,
     evaluateSceneTransitionInto,
     getTotalVideoDuration,
     getDefaultVideoFraming,
@@ -287,6 +289,16 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
             o.logoWordmarkDriveRef?.current?.(liveT);
 
             if (o.isOutro) {
+                const audioEl = o.audioOutputRef?.current ?? video;
+                if (audioEl && !o.isImage && !audioEl.muted && canCarryOutroAudio(o.draft)) {
+                    const liveDur = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+                    const nextVol = clamp((o.draft.volume ?? 1) * evaluateOutroAudioGain(o.draft, liveT, liveDur), 0, 1);
+                    if (audioEl !== lastAudioEl || Number.isNaN(lastWrittenVol) || Math.abs(lastWrittenVol - nextVol) > 0.015 || (nextVol === 1 && lastWrittenVol < 0.999) || (nextVol === 0 && lastWrittenVol > 0.001)) {
+                        lastAudioEl = audioEl;
+                        lastWrittenVol = nextVol;
+                        audioEl.volume = nextVol;
+                    }
+                }
                 lastFade = NaN;
                 lastMediaEl = null;
                 lastClipPath = null;

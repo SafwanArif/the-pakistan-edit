@@ -2,7 +2,10 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
-import { clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput, stepMediaTimeToNativeFrame, type SourceFrameIndex } from "@/types/news";
+import {
+    clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput,
+    quantizeToFrame, rationalFromFloat, stepFrame, type SourceFrameIndex,
+} from "@/types/news";
 import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
@@ -53,7 +56,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     const safeMediaStart = typeof mediaStart === "number" && Number.isFinite(mediaStart) && mediaStart >= 0 ? mediaStart : safeOffset;
     const safeDuration = Number.isFinite(sceneDuration) && sceneDuration > 0 ? sceneDuration : 2;
     const safeFrameStep = Number.isFinite(frameStepSec) && frameStepSec > 0 ? frameStepSec : 1 / 30;
-    const fps = 1 / safeFrameStep;
+    const rationalFps = rationalFromFloat(1 / safeFrameStep, 30);
     const isHook = mode === 'hook' || mode === 'rehook';
 
     const currentEnd = roundUs(safeMediaStart + safeDuration);
@@ -68,7 +71,9 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         resetKey: `${sceneIdx}:start:${hasOffset}`,
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
-            if (parsed !== null && Math.abs(parsed - safeOffset) > 0.0005) onSetOffset(sceneIdx, roundUs(parsed), true);
+            if (parsed === null) return;
+            const snapped = quantizeToFrame(parsed, rationalFps, sourceFrameIndex);
+            if (Math.abs(snapped - safeOffset) > 0.0005) onSetOffset(sceneIdx, roundUs(snapped), true);
         },
     });
     const endBuffered = useBufferedInput({
@@ -76,7 +81,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed === null || !onSetSceneDuration) return;
-            const nextDur = clamp(roundUs(parsed - safeMediaStart), 2, maxDuration);
+            const snappedEnd = quantizeToFrame(parsed, rationalFps, sourceFrameIndex);
+            const nextDur = clamp(roundUs(snappedEnd - safeMediaStart), 2, maxDuration);
             if (Math.abs(nextDur - safeDuration) > 0.0005) onSetSceneDuration(sceneIdx, nextDur, true);
         },
     });
@@ -101,8 +107,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                 className="tpe-asset-btn tpe-offset-nudge-btn"
                 onClick={() => {
                     const next = kind === 'frame'
-                        ? clamp(stepMediaTimeToNativeFrame(currentVal, delta, fps, sourceFrameIndex), minVal, maxVal)
-                        : roundUs(clamp(currentVal + delta, minVal, maxVal));
+                        ? clamp(stepFrame(currentVal, delta, rationalFps, sourceFrameIndex), minVal, maxVal)
+                        : clamp(quantizeToFrame(currentVal + delta, rationalFps, sourceFrameIndex), minVal, maxVal);
                     if (Math.abs(next - currentVal) > 1e-7) onStep(next);
                 }}
             >

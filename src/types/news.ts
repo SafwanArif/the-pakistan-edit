@@ -36,8 +36,11 @@ export interface Draft extends SlideAsset {
 export type PostMode = "carousel" | "video";
 export type VideoHeadlinePreset = "bottom" | "center" | "top";
 export type PlaybackSyncProfile = "standard" | "keyframe-scrub" | "decoupled-audio-lock";
-export type SubtitleFontId = "plus-jakarta" | "onest" | "dm-sans" | "geist";
+export type SubtitleFontId = "plus-jakarta" | "onest" | "dm-sans" | "geist" | "noto-nastaliq" | "noto-arabic";
 export type SubtitleBackdropId = "pill" | "glass" | "shadow" | "none";
+export type SubtitlePosition = "bottom" | "middle" | "high";
+export type SubtitleColorId = "white" | "gold" | "green";
+export type SubtitleGrowDirection = "up" | "down";
 export type FadePresetMode = "auto" | "micro" | "editorial";
 export type StarSpinMode = "ccw" | "flag-tilt" | "cw-1x" | "cw-2x";
 export type StarSequenceMode = "star-crescent" | "star-only" | "crescent-only";
@@ -45,6 +48,21 @@ export type StarHoldFeel = "drift" | "still";
 
 export interface VideoFraming { zoom: number; posX: number; posY: number; panY?: number; }
 export interface SubtitleSegment { id: string; start: number; end: number; text: string; speaker?: 1 | 2; }
+export interface SecondarySubtitleTrack {
+    enabled: boolean;
+    subtitles: SubtitleSegment[];
+    hideOnMaster?: boolean;
+    position?: SubtitlePosition;
+    offsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
+    fontSize?: number;
+    font?: SubtitleFontId;
+    backdrop?: SubtitleBackdropId;
+    color?: SubtitleColorId;
+    bold?: boolean;
+    grow?: SubtitleGrowDirection;
+    speakerColor?: boolean;
+    ignoreSafeZone?: boolean;
+}
 export interface StarSpinCue { id: string; time: number; direction?: "ltr" | "rtl"; }
 export interface VideoKeyframeState { time?: number; zoom: number; posX: number; posY?: number; panY?: number; }
 export interface VideoKeyframeBase { id: string; time: number; zoom: number; posX: number; posY?: number; panY?: number; }
@@ -53,7 +71,7 @@ export type CutVideoKeyframe = VideoKeyframeBase & { easing: "snap"; pre?: Video
 export type VideoKeyframe = SmoothVideoKeyframe | CutVideoKeyframe;
 
 export interface SourceFrameIndex {
-    mediaUrl: string; fps: number; nominalFps: number; startTime: number; duration: number;
+    mediaUrl: string; fps: number; nominalFps: number; fpsNum?: number; fpsDen?: number; startTime: number; duration: number;
     frameCount: number; cfr: boolean; keyframes: number[]; pts: number[];
     audioPeaks?: number[];
 }
@@ -77,7 +95,7 @@ export const CROP_DETECT_VERSION = 2;
 export const LONG_GOP_PROXY_THRESHOLD_SEC = 4;
 
 export interface SourceMediaInfo {
-    width: number; height: number; exactFps: number; nominalFps: number;
+    width: number; height: number; exactFps: number; nominalFps: number; fpsNum?: number; fpsDen?: number;
     videoCodec?: string; audioCodec?: string; hasAudio?: boolean;
     videoBitrate?: number; isHdr: boolean;
     audioSampleRate?: number; audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
@@ -126,14 +144,19 @@ export const getActiveSourceCrop = (
 
 export interface TimelineScene {
     id: string; title: string; subtitle?: string; duration: number;
-    mediaType?: "video" | "image"; mediaUrl?: string; mediaName?: string;
+    mediaType?: "video" | "image"; mediaUrl?: string; mediaName?: string; mediaDuration?: number;
     sourceName?: string; creditName?: string; clipStartOffset?: number;
     fadeOut?: boolean; fadeOutPreset?: FadePresetMode; fadeIn?: boolean; fadeInPreset?: FadePresetMode;
     showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean;
+    subtitles?: SubtitleSegment[]; secondarySubtitles?: SubtitleSegment[];
 }
 
-export const DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
+export const LEGACY_DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
+export const DEFAULT_OUTRO_CTA = "Follow @thePakistanEdit for verified institutional intelligence";
 export const DEFAULT_OUTRO_PROMPT = "JOIN THE DISCUSSION IN THE COMMENTS";
+export const MIN_OUTRO_DURATION_SEC = 2;
+export const MAX_OUTRO_DURATION_SEC = 60;
+export type OutroAudioFadePreset = "fade-1.5" | "fade-3" | "hard";
 
 export interface VideoDraft {
     videoUrl: string; videoName?: string; videoDuration?: number; sourceFps?: number;
@@ -144,13 +167,16 @@ export interface VideoDraft {
     sourceName?: string; sourcePrefix?: string; creditName?: string; creditPrefix?: string;
     aspectRatio: VideoAspectRatio; headlinePreset: VideoHeadlinePreset;
     headingPresets?: Partial<Record<VideoAspectRatio, VideoHeadlinePreset>>;
+    headingOffsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
     defaultFramingByRatio?: Partial<Record<VideoAspectRatio, VideoFraming>>;
     zoom?: number; posX?: number; posY?: number; volume?: number; isMuted?: boolean; normalizeAudio?: boolean;
     gradeGamma?: number; gradeContrast?: number; gradeSaturation?: number;
-    enableOutro: boolean; outroDuration: number; outroCta?: string; outroPrompt?: string; outroKicker?: string; outroFiledUnder?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl";
+    enableOutro: boolean; outroDuration: number; outroCta?: string; outroPrompt?: string; outroKicker?: string; outroFiledUnder?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl"; outroAudioCarry?: boolean; outroAudioFade?: OutroAudioFadePreset;
     scenes: TimelineScene[]; keyframes?: VideoKeyframe[]; subtitles?: SubtitleSegment[];
-    showSubtitles?: boolean; subtitlePosition?: "bottom" | "middle" | "high";
-    subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleSpeakerColor?: boolean;
+    showSubtitles?: boolean; subtitlePosition?: SubtitlePosition;
+    subtitleOffsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
+    subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleColor?: SubtitleColorId; subtitleBold?: boolean; subtitleGrow?: SubtitleGrowDirection; subtitleSpeakerColor?: boolean; subtitleIgnoreSafeZone?: boolean;
+    secondarySubtitles?: SecondarySubtitleTrack;
     enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean; showProgressBar?: boolean; progressBarAnchor?: "footage" | "canvas";
     starCues?: StarSpinCue[]; sheenCues?: StarSpinCue[]; sheenDirection?: "ltr" | "rtl"; starMorphDuration?: number; starHoldDuration?: number; starScale?: number;
     starSpinMode?: StarSpinMode; starSequence?: StarSequenceMode; starHoldFeel?: StarHoldFeel;
@@ -165,6 +191,41 @@ export const getVideoHeadingPreset = (
     draft: Pick<VideoDraft, "headlinePreset" | "headingPresets">, aspectRatio: VideoAspectRatio
 ): VideoHeadlinePreset => draft.headingPresets?.[aspectRatio] ?? draft.headlinePreset ?? "bottom";
 
+const HEADING_OFFSET_Y_BOUNDS: Record<VideoAspectRatio, Record<VideoHeadlinePreset, { min: number; max: number }>> = {
+    "4:5": {
+        top: { min: -220, max: 40 },
+        center: { min: -200, max: 200 },
+        bottom: { min: -45, max: 220 },
+    },
+    "9:16": {
+        top: { min: -240, max: 140 },
+        center: { min: -200, max: 200 },
+        bottom: { min: -200, max: 240 },
+    },
+    "16:9": {
+        top: { min: -160, max: 100 },
+        center: { min: -100, max: 100 },
+        bottom: { min: -55, max: 180 },
+    },
+};
+
+/** Safe-zone vertical offset bounds (px, positive moves heading UP, negative moves DOWN) per aspect ratio and anchor preset. */
+export const getHeadingOffsetBounds = (
+    aspectRatio: VideoAspectRatio,
+    preset: VideoHeadlinePreset
+): { min: number; max: number } => HEADING_OFFSET_Y_BOUNDS[aspectRatio][preset];
+
+/** Resolves clamped integer vertical heading offset (px) for the active aspect ratio (0 = default preset anchor). */
+export const getVideoHeadingOffsetY = (
+    draft: Pick<VideoDraft, "headlinePreset" | "headingPresets" | "headingOffsetYByRatio">,
+    aspectRatio: VideoAspectRatio
+): number => {
+    const raw = draft.headingOffsetYByRatio?.[aspectRatio];
+    if (raw === undefined || !Number.isFinite(raw)) return 0;
+    const { min, max } = getHeadingOffsetBounds(aspectRatio, getVideoHeadingPreset(draft, aspectRatio));
+    return Math.round(clamp(raw, min, max));
+};
+
 export const getDefaultVideoFraming = (
     draft: Pick<VideoDraft, "aspectRatio" | "defaultFramingByRatio" | "zoom" | "posX" | "posY">,
     aspectRatio: VideoAspectRatio = draft.aspectRatio
@@ -175,7 +236,7 @@ export const getDefaultVideoFraming = (
     return {
         zoom: clamp(rawZoom, aspectRatio === "4:5" ? 0 : 100, 200),
         posX: clamp(finiteOr(stored?.posX ?? (usesLegacy ? draft.posX : undefined), 50), 0, 100),
-        posY: clamp(finiteOr(stored?.posY ?? (usesLegacy ? draft.posY : undefined), 100), 0, 100),
+        posY: clamp(finiteOr(stored?.posY ?? (usesLegacy ? draft.posY : undefined), aspectRatio === "4:5" ? 50 : 100), 0, 100),
         ...(stored?.panY !== undefined ? { panY: clamp(finiteOr(stored.panY, 50), 0, 100) } : {}),
     };
 };
@@ -215,11 +276,11 @@ export const switchVideoAspectRatio = (draft: VideoDraft, nextRatio: VideoAspect
     };
     const nextKeyframes = draft.keyframes?.map((kf): VideoKeyframe => {
         const nextZoom = migrateZoom(kf.zoom);
-        const nextPosY = is45LetterboxZoom(nextRatio, nextZoom) ? finiteOr(kf.posY, 100) : undefined;
+        const nextPosY = is45LetterboxZoom(nextRatio, nextZoom) ? finiteOr(kf.posY, 50) : undefined;
         if (kf.easing === "snap") {
             const nextPre = kf.pre ? (() => {
                 const preZoom = migrateZoom(kf.pre.zoom);
-                return { ...kf.pre, zoom: preZoom, posY: is45LetterboxZoom(nextRatio, preZoom) ? finiteOr(kf.pre.posY, 100) : undefined };
+                return { ...kf.pre, zoom: preZoom, posY: is45LetterboxZoom(nextRatio, preZoom) ? finiteOr(kf.pre.posY, 50) : undefined };
             })() : undefined;
             return { ...kf, zoom: nextZoom, posY: nextPosY, pre: nextPre };
         }
@@ -248,6 +309,12 @@ export const getTopBoxOffsetY = (posY: number | undefined, canvasHeight: number,
     return ((100 - clamp(finiteOr(posY, 100), 0, 100)) / 100) * maxTop;
 };
 
+export const SUBTITLE_COLOR_OPTIONS = {
+    white: { label: "White", cssColor: "#FFFFFF", assBgr: "&H00FFFFFF" },
+    gold: { label: "Gold", cssColor: "#D1A84B", assBgr: "&H004BA8D1" },
+    green: { label: "Green", cssColor: "#33854A", assBgr: "&H004A8533" },
+} as const satisfies Record<SubtitleColorId, { label: string; cssColor: string; assBgr: string }>;
+
 export const SUBTITLE_BACKDROP_OPTIONS = {
     shadow: { label: "Floating Shadow" },
     pill: { label: "Solid Pill" },
@@ -256,11 +323,49 @@ export const SUBTITLE_BACKDROP_OPTIONS = {
 } as const satisfies Record<SubtitleBackdropId, { label: string }>;
 
 export const SUBTITLE_FONT_OPTIONS = {
-    "plus-jakarta": { label: "Plus Jakarta Sans", cssFamily: "var(--font-plus-jakarta), sans-serif", assName: "Plus Jakarta Sans", assScale: 1.26 },
-    onest: { label: "Onest", cssFamily: "var(--font-onest), sans-serif", assName: "Onest", assScale: 1.275 },
-    "dm-sans": { label: "DM Sans", cssFamily: "var(--font-dm-sans), sans-serif", assName: "DM Sans", assScale: 1.302 },
-    geist: { label: "Geist", cssFamily: "var(--font-geist-sans), sans-serif", assName: "Geist", assScale: 1.3 },
-} as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assScale: number }>;
+    "plus-jakarta": {
+        label: "Plus Jakarta Sans",
+        cssFamily: "var(--font-plus-jakarta), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
+        assName: "Plus Jakarta Sans",
+        assScale: 1.26,
+        assRegularScale: 1.26,
+    },
+    onest: {
+        label: "Onest",
+        cssFamily: "var(--font-onest), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
+        assName: "Onest",
+        assScale: 1.275,
+        assRegularScale: 1.275,
+    },
+    "dm-sans": {
+        label: "DM Sans",
+        cssFamily: "var(--font-dm-sans), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
+        assName: "DM Sans",
+        assScale: 1.302,
+        assRegularScale: 1.302,
+    },
+    geist: {
+        label: "Geist",
+        cssFamily: "var(--font-geist-sans), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
+        assName: "Geist",
+        assScale: 1.3,
+        assRegularScale: 1.3,
+    },
+    "noto-nastaliq": {
+        label: "Noto Nastaliq Urdu",
+        cssFamily: "var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), var(--font-plus-jakarta), sans-serif",
+        assName: "Noto Nastaliq Urdu",
+        assScale: 2.5,
+        assRegularScale: 2.5,
+    },
+    "noto-arabic": {
+        label: "Noto Sans Arabic",
+        cssFamily: "var(--font-noto-sans-arabic), var(--font-plus-jakarta), sans-serif",
+        assName: "Noto Sans Arabic",
+        assScale: 2.169,
+        assRegularScale: 2.169,
+    },
+} as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assScale: number; assRegularScale: number }>;
 
 export type VideoGradePresetId = "original" | "mobile-pop" | "custom";
 
@@ -327,6 +432,7 @@ export const getVideoGradePresetId = (
     return "custom";
 };
 
+export * from "../utils/mediaClock";
 export * from "../utils/sceneTimeline";
 export * from "../utils/videoTimeline";
 export * from "../utils/subtitleTimeline";
@@ -350,7 +456,7 @@ export const createDefaultVideoDraft = (): VideoDraft => {
         aspectRatio: "9:16", headlinePreset: "bottom",
         defaultFramingByRatio: {
             "9:16": { zoom: 100, posX: 50, posY: 100 },
-            "4:5": { zoom: 0, posX: 50, posY: 100 },
+            "4:5": { zoom: 0, posX: 50, posY: 50 },
             "16:9": { zoom: 100, posX: 50, posY: 100 },
         },
         volume: 1, isMuted: false, normalizeAudio: true,

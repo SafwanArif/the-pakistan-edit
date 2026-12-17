@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Activity, useRef, useState } from "react";
-import { getActiveSourceCrop, getVideoGradePresetId, getVideoHeadingPreset, is45LetterboxZoom, MAX_CROP_EDGE_TRIM_PX, resolveVideoGrade, VIDEO_GRADE_BOUNDS, VIDEO_GRADE_PRESETS, type CropEdgeTrim, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
+import { getActiveSourceCrop, getHeadingOffsetBounds, getTotalSubtitleCount, getVideoGradePresetId, getVideoHeadingOffsetY, getVideoHeadingPreset, is45LetterboxZoom, MAX_CROP_EDGE_TRIM_PX, resolveVideoGrade, VIDEO_GRADE_BOUNDS, VIDEO_GRADE_PRESETS, type CropEdgeTrim, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoKeyframe } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -75,6 +75,7 @@ interface StudioFramingControlsProps {
     onSetKfEditSide: (side: 'post' | 'pre') => void;
     onToggleEasing: () => void;
     onClearAllKeyframes: () => void;
+    onImportKeyframes: (keyframes: VideoKeyframe[]) => void;
     onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
     onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
     transcribe: WhisperTranscribeController;
@@ -86,7 +87,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
-    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
+    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onImportKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
     const scheduleFocus = useSafeRaf();
@@ -118,8 +119,17 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     const [subtitlesMounted, setSubtitlesMounted] = useState(isSubtitlesOpen);
     if (isSubtitlesOpen && !subtitlesMounted) setSubtitlesMounted(true);
     const kfCount = draft.keyframes?.length ?? 0;
-    const subCount = draft.subtitles?.length ?? 0;
+    const subCount = getTotalSubtitleCount(draft);
     const headingPreset = getVideoHeadingPreset(draft, aspectRatio);
+    const headingOffsetBounds = getHeadingOffsetBounds(aspectRatio, headingPreset);
+    const headingOffsetY = getVideoHeadingOffsetY(draft, aspectRatio);
+    const setHeadingOffsetY = (nextOffset: number) => {
+        const clamped = Math.round(Math.min(headingOffsetBounds.max, Math.max(headingOffsetBounds.min, nextOffset)));
+        const nextMap = { ...draft.headingOffsetYByRatio };
+        if (clamped === 0) delete nextMap[aspectRatio];
+        else nextMap[aspectRatio] = clamped;
+        onUpdateDraft({ ...draft, headingOffsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined });
+    };
     const hasUploadedVideo = Boolean(draft.videoUrl.trim());
     const grade = resolveVideoGrade(draft);
     const activeGradePreset = getVideoGradePresetId(draft);
@@ -303,24 +313,80 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             {isLayoutOpen && (
                 <div className="tpe-deck-surface tpe-flex-col tpe-framing-layout-deck">
                     <span className="tpe-kicker">HEADING PLACEMENT · {aspectRatio}</span>
-                    <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
-                        {HEADLINE_PRESETS.map((p) => (
+                    <div className="tpe-flex-col tpe-heading-placement-capsule">
+                        <div className="tpe-nested-action-row" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
+                            {HEADLINE_PRESETS.map((p) => (
+                                <button
+                                    key={p.id}
+                                    type="button"
+                                    aria-pressed={headingPreset === p.id}
+                                    className="tpe-mode-btn tpe-nested-action"
+                                    data-active={headingPreset === p.id}
+                                    onClick={() => {
+                                        if (headingPreset !== p.id) {
+                                            const nextOffsets = { ...draft.headingOffsetYByRatio };
+                                            delete nextOffsets[aspectRatio];
+                                            onUpdateDraft({
+                                                ...draft,
+                                                headingPresets: { ...draft.headingPresets, [aspectRatio]: p.id },
+                                                headingOffsetYByRatio: Object.keys(nextOffsets).length ? nextOffsets : undefined,
+                                            });
+                                        }
+                                    }}
+                                    title={p.title}
+                                >
+                                    {p.label}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="tpe-heading-shift-row" role="group" aria-label={`Vertical heading offset for ${aspectRatio}`}>
+                            <div className="tpe-flex-row tpe-heading-shift-center">
+                                <button
+                                    type="button"
+                                    className="tpe-crop-trim-step"
+                                    disabled={headingOffsetY <= headingOffsetBounds.min}
+                                    aria-label="Move heading down"
+                                    title="Move heading down 10px (Shift+Click: 2px)"
+                                    onClick={(e) => setHeadingOffsetY(headingOffsetY - (e.shiftKey ? 2 : 10))}
+                                >
+                                    ↓
+                                </button>
+                                <ScrubPillSlider
+                                    label="Y SHIFT"
+                                    value={headingOffsetY}
+                                    min={headingOffsetBounds.min}
+                                    max={headingOffsetBounds.max}
+                                    step={2}
+                                    unit="px"
+                                    defaultValue={0}
+                                    width="132px"
+                                    title={`Vertical offset from ${headingPreset.toUpperCase()} anchor (+ up / - down within safe zones, Alt+Click resets to 0px)`}
+                                    onChange={setHeadingOffsetY}
+                                />
+                                <button
+                                    type="button"
+                                    className="tpe-crop-trim-step"
+                                    disabled={headingOffsetY >= headingOffsetBounds.max}
+                                    aria-label="Move heading up"
+                                    title="Move heading up 10px (Shift+Click: 2px)"
+                                    onClick={(e) => setHeadingOffsetY(headingOffsetY + (e.shiftKey ? 2 : 10))}
+                                >
+                                    ↑
+                                </button>
+                            </div>
                             <button
-                                key={p.id}
                                 type="button"
-                                aria-pressed={headingPreset === p.id}
-                                className="tpe-mode-btn tpe-nested-action"
-                                data-active={headingPreset === p.id}
-                                onClick={() => {
-                                    if (headingPreset !== p.id) {
-                                        onUpdateDraft({ ...draft, headingPresets: { ...draft.headingPresets, [aspectRatio]: p.id } });
-                                    }
-                                }}
-                                title={p.title}
+                                className="tpe-heading-shift-reset"
+                                data-hidden={headingOffsetY === 0 || undefined}
+                                disabled={headingOffsetY === 0}
+                                tabIndex={headingOffsetY === 0 ? -1 : undefined}
+                                aria-label="Reset heading vertical shift to 0px"
+                                title="Reset heading vertical shift to 0px"
+                                onClick={() => setHeadingOffsetY(0)}
                             >
-                                {p.label}
+                                ↺
                             </button>
-                        ))}
+                        </div>
                     </div>
                     {hasUploadedVideo && (
                         <>
@@ -489,7 +555,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             {subtitlesMounted && (
                 <Activity mode={isSubtitlesOpen ? "visible" : "hidden"}>
                     <div className="tpe-framing-subs-wrap">
-                        <SubtitleEditorTray draft={draft} onChange={onUpdateDraft} seekTo={seekTo} transcribe={transcribe} />
+                        <SubtitleEditorTray draft={draft} activeDisplayTime={activeDisplayTime} onChange={onUpdateDraft} seekTo={seekTo} transcribe={transcribe} />
                     </div>
                 </Activity>
             )}
@@ -535,6 +601,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     onSetKfEditSide={onSetKfEditSide}
                     onToggleEasing={onToggleEasing}
                     onClearAllKeyframes={onClearAllKeyframes}
+                    onImportKeyframes={onImportKeyframes}
                     onFramingSliderChange={onFramingSliderChange}
                 />
             )}

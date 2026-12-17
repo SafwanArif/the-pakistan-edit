@@ -1,4 +1,11 @@
-import { clamp, ensureSortedKeyframes, type VideoKeyframe } from "@/types/news";
+import {
+    clamp,
+    ensureSortedKeyframes,
+    getKeyframeParkTolerance,
+    getSplitPrePostThreshold,
+    type RationalFps,
+    type VideoKeyframe,
+} from "@/types/news";
 
 const PRE_COLOR = "var(--ui-pre)";
 const ACCENT_COLOR = "var(--ui-accent)";
@@ -60,15 +67,18 @@ export function resolveKeyframeJumpStop(
     keyframes: readonly VideoKeyframe[] | undefined,
     activeTime: number,
     direction: "prev" | "next",
-    tolerance = 0.06,
-    preSorted = false
+    tolerance?: number,
+    preSorted = false,
+    fps?: RationalFps
 ): KeyframeJumpStop | null {
     if (!keyframes?.length) return null;
+    const resolvedTol = tolerance ?? (fps ? getKeyframeParkTolerance(fps) : 0.06);
+    const splitGap = fps ? getSplitPrePostThreshold(fps) : 0.01;
     const safeTime = Number.isFinite(activeTime) ? activeTime : 0;
     const sorted = preSorted ? keyframes : ensureSortedKeyframes(keyframes);
     const stops: KeyframeJumpStop[] = [];
     for (const k of sorted) {
-        if (k.easing === "snap" && k.pre?.time !== undefined && k.pre.time < k.time - 0.01) {
+        if (k.easing === "snap" && k.pre?.time !== undefined && k.pre.time < k.time - splitGap) {
             stops.push({ time: k.pre.time, side: "pre" }, { time: k.time, side: "post" });
         } else {
             stops.push({ time: k.time, side: "post" });
@@ -77,6 +87,6 @@ export function resolveKeyframeJumpStop(
     stops.sort((a, b) => a.time - b.time);
     if (!stops.length) return null;
     return direction === "prev"
-        ? (stops.findLast((s) => s.time < safeTime - tolerance) ?? stops[stops.length - 1] ?? null)
-        : (stops.find((s) => s.time > safeTime + tolerance) ?? stops[0] ?? null);
+        ? (stops.findLast((s) => s.time < safeTime - resolvedTol) ?? stops[stops.length - 1] ?? null)
+        : (stops.find((s) => s.time > safeTime + resolvedTol) ?? stops[0] ?? null);
 }

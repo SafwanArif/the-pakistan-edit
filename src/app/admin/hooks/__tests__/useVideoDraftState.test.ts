@@ -249,5 +249,24 @@ describe("video aspect ratio presets", () => {
         expect(revertedSatOnly.gradeGamma).toBe(106);
         expect(revertedSatOnly.gradeContrast).toBe(105);
         expect(revertedSatOnly.gradeSaturation).toBe(106);
+
+        // Dual subtitle track diff labels & isolated selective revert
+        const subPrev = { ...d6, subtitleOffsetYByRatio: { "4:5": 10 }, subtitleColor: "white" as const };
+        const subBoth = {
+            ...d6,
+            subtitleOffsetYByRatio: { "4:5": 40, "9:16": -20 },
+            subtitleColor: "green" as const,
+            secondarySubtitles: {
+                enabled: true,
+                subtitles: [{ id: "c2-1", start: 1, end: 3, text: "Translation" }],
+                color: "gold" as const,
+                offsetYByRatio: { "4:5": -30 },
+            },
+        };
+        expect(describeVideoDraftDiff(subPrev, { ...subPrev, secondarySubtitles: subBoth.secondarySubtitles })).toBe("CC 2 added");
+        const revertedCc1Only = revertSingleHistoryEdit(subBoth, subPrev, { ...subPrev, subtitleOffsetYByRatio: { "4:5": 40 } });
+        expect(revertedCc1Only.subtitleOffsetYByRatio?.["4:5"]).toBe(10);
+        expect(revertedCc1Only.subtitleOffsetYByRatio?.["9:16"]).toBe(-20);
+        expect(revertedCc1Only.secondarySubtitles?.color).toBe("gold");
     });
 });

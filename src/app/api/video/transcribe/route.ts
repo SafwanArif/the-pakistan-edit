@@ -94,7 +94,7 @@ const runTranscriptionPipeline = async (
             onProgress?.("DECODING 16KHZ MONO AUDIO...", 10);
             await spawnExec("ffmpeg", [
                 "-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-                "-i", audioSourcePath, "-vn", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
+                "-i", audioSourcePath, "-vn", "-af", "asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
             ], {
                 signal,
                 timeoutMs: 120_000,

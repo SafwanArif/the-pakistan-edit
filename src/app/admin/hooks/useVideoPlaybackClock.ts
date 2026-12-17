@@ -5,10 +5,14 @@ import {
     clamp,
     findSubtitleAtMediaTime,
     getActiveSceneAtTime,
+    getBoundaryCutLookahead,
     getMasterClipDuration,
     getSceneBoundaries,
+    getSceneLocalMediaTime,
     getTimelineStructure,
     getTotalVideoDuration,
+    isCustomVideoScene,
+    resolveRationalFps,
     shouldShowSceneSubtitles,
     wrapMediaTime,
     type VideoDraft,
@@ -22,10 +26,21 @@ const resolveActiveSubtitleId = (
     timelineTime: number,
     sceneState: ReturnType<typeof getActiveSceneAtTime>
 ): string => {
-    if (sceneState.isOutro || !draft.subtitles?.length || !shouldShowSceneSubtitles(sceneState.scene, draft.showSubtitles !== false)) {
-        return "";
-    }
-    return findSubtitleAtMediaTime(draft.subtitles, wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft)))?.id ?? "";
+    if (sceneState.isOutro) return "";
+    const sc = sceneState.scene;
+    const customVid = isCustomVideoScene(sc);
+    const cc1Subs = customVid ? (sc?.subtitles || []) : (draft.subtitles || []);
+    const cc2Subs = customVid ? (sc?.secondarySubtitles || []) : (draft.secondarySubtitles?.subtitles || []);
+    const show1 = cc1Subs.length > 0 && shouldShowSceneSubtitles(sc, draft.showSubtitles !== false);
+    const show2 = Boolean(cc2Subs.length > 0 && draft.secondarySubtitles && shouldShowSceneSubtitles(sc, draft.secondarySubtitles.enabled !== false));
+    if (!show1 && !show2) return "";
+
+    const mediaTime = customVid && sc
+        ? getSceneLocalMediaTime(sc, timelineTime, getSceneBoundaries(draft.scenes)[sceneState.sceneIndex]?.start ?? 0)
+        : wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft));
+    const id1 = show1 ? (findSubtitleAtMediaTime(cc1Subs, mediaTime)?.id ?? "") : "";
+    const id2 = show2 ? (findSubtitleAtMediaTime(cc2Subs, mediaTime)?.id ?? "") : "";
+    return `${id1}|${id2}`;
 };
 
 interface UseVideoPlaybackClockOptions {
@@ -224,7 +239,8 @@ export function useVideoPlaybackClock({
             const { hasReHook, preStoryDur, hookOffset, storyOffset } = getTimelineStructure(videoDraftRef.current.scenes || []);
             // Hook/Re-Hook wraps with custom jumps are owned exclusively by `syncTimelineTick` (0.022s cut) to prevent double-seeks
             const ownedByVideoSync = Boolean(active && active.start < preStoryDur && (hasReHook || hookOffset > 0 || storyOffset > 0));
-            if (active && !ownedByVideoSync && safeTime >= active.end - 0.04) {
+            const lookahead = getBoundaryCutLookahead(resolveRationalFps(videoDraftRef.current));
+            if (active && !ownedByVideoSync && safeTime >= active.end - lookahead) {
                 seekTo(active.start);
                 return;
             }

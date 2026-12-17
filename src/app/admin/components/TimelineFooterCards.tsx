@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useId, useRef } from "react";
-import { clamp } from "@/types/news";
+import { clamp, MAX_OUTRO_DURATION_SEC, MIN_OUTRO_DURATION_SEC, type OutroAudioFadePreset } from "@/types/news";
 import { CloseIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 
@@ -18,6 +18,8 @@ interface TimelineOutroCardProps {
     outroFiledUnder?: string;
     outroSheen?: boolean;
     outroSheenDirection?: "ltr" | "rtl";
+    outroAudioCarry?: boolean;
+    outroAudioFade?: OutroAudioFadePreset;
     outroStart: number;
     isOutroActive: boolean;
     onSeekOutro: (t: number) => void;
@@ -26,6 +28,8 @@ interface TimelineOutroCardProps {
     onChangeOutroFiledUnder?: (val: string) => void;
     onToggleOutroSheen?: () => void;
     onToggleOutroSheenDirection?: () => void;
+    onToggleOutroAudioCarry?: () => void;
+    onCycleOutroAudioFade?: () => void;
     onRemoveOutro: () => void;
 }
 
@@ -46,7 +50,7 @@ const OutroMetaFieldRow: React.FC<{
     const inputRef = useRef<HTMLInputElement>(null);
     return (
         <div className="tpe-outro-meta-field">
-            <label htmlFor={inputId} className="tpe-kicker tpe-outro-meta-label" data-tone="muted">{label}</label>
+            <label htmlFor={inputId} className="tpe-kicker tpe-outro-meta-label">{label}</label>
             <div className="tpe-flex-row tpe-outro-meta-row">
                 <input
                     ref={inputRef}
@@ -129,6 +133,8 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     outroFiledUnder,
     outroSheen = true,
     outroSheenDirection = "ltr",
+    outroAudioCarry = false,
+    outroAudioFade = "fade-1.5",
     outroStart,
     isOutroActive,
     onSeekOutro,
@@ -137,6 +143,8 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     onChangeOutroFiledUnder,
     onToggleOutroSheen,
     onToggleOutroSheenDirection,
+    onToggleOutroAudioCarry,
+    onCycleOutroAudioFade,
     onRemoveOutro,
 }) => (
     <div
@@ -170,9 +178,9 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                     <div className="tpe-flex-row tpe-scene-dur-group" role="group" aria-label="Outro duration">
                         <button
                             type="button"
-                            disabled={outroDuration <= 2}
+                            disabled={outroDuration <= MIN_OUTRO_DURATION_SEC}
                             aria-label="Decrease Outro duration 1s"
-                            onClick={() => onChangeOutroDuration(clamp(Math.round(outroDuration - 1), 2, 10))}
+                            onClick={() => onChangeOutroDuration(clamp(Math.round(outroDuration - 1), MIN_OUTRO_DURATION_SEC, MAX_OUTRO_DURATION_SEC))}
                             className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step"
                             title="Decrease Outro 1s"
                         >
@@ -181,9 +189,9 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                         <span className="tpe-tabular-nums tpe-outro-dur">{outroDuration}s</span>
                         <button
                             type="button"
-                            disabled={outroDuration >= 10}
+                            disabled={outroDuration >= MAX_OUTRO_DURATION_SEC}
                             aria-label="Increase Outro duration 1s"
-                            onClick={() => onChangeOutroDuration(clamp(Math.round(outroDuration + 1), 2, 10))}
+                            onClick={() => onChangeOutroDuration(clamp(Math.round(outroDuration + 1), MIN_OUTRO_DURATION_SEC, MAX_OUTRO_DURATION_SEC))}
                             className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step"
                             title="Increase Outro 1s"
                         >
@@ -251,6 +259,34 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                         title="Toggle Gold Sheen sweep after the Outro Star & Crescent animation"
                     >
                         {outroSheen ? "ON" : "OFF"}
+                    </button>
+                </div>
+            </div>
+        )}
+        {onToggleOutroAudioCarry && (
+            <div className="tpe-row-between tpe-inset-box tpe-outro-sheen-tile" onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
+                <span className="tpe-kicker" data-tone="accent">🔊 OUTRO AUDIO</span>
+                <div className="tpe-flex-row tpe-outro-sheen-actions">
+                    {outroAudioCarry && onCycleOutroAudioFade && (
+                        <button
+                            type="button"
+                            onClick={onCycleOutroAudioFade}
+                            className="tpe-mode-btn tpe-scene-pill-btn"
+                            data-active={outroAudioFade !== "hard"}
+                            title="Cycle Outro tail fade-out (FADE 1.5s → FADE 3s → HARD)"
+                        >
+                            {outroAudioFade === "hard" ? "HARD" : outroAudioFade === "fade-3" ? "FADE 3s" : "FADE 1.5s"}
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        aria-pressed={outroAudioCarry}
+                        onClick={onToggleOutroAudioCarry}
+                        className="tpe-mode-btn tpe-scene-pill-btn"
+                        data-active={outroAudioCarry}
+                        title="Continue last angle card's audio into the Outro card instead of silence"
+                    >
+                        {outroAudioCarry ? "ON" : "OFF"}
                     </button>
                 </div>
             </div>

@@ -41,19 +41,19 @@ export const getNextCutMediaTarget = (
 };
 
 /** Pre-parks a paused, muted standby `<video>` at `targetMediaTime` so the upcoming cut swaps with 0ms seek latency. */
-export const preParkStandbyDeck = (standby: HTMLVideoElement | null, targetMediaTime: number): void => {
+export const preParkStandbyDeck = (standby: HTMLVideoElement | null, targetMediaTime: number, toleranceSec = 0.04): void => {
     if (!standby || standby.readyState < 1) return;
     const clamped = clampMediaTarget(targetMediaTime, standby.duration);
     standby.muted = true;
     if (!standby.paused) standby.pause();
-    if (!standby.seeking && Math.abs(standby.currentTime - clamped) > 0.04) {
+    if (!standby.seeking && Math.abs(standby.currentTime - clamped) > toleranceSec) {
         safeSetMediaTime(standby, clamped);
     }
 };
 
 /** Returns true if the standby deck has already decoded `targetMediaTime` and can swap in 0ms. */
-export const isStandbyReadyAt = (standby: HTMLVideoElement | null, targetMediaTime: number): boolean => {
+export const isStandbyReadyAt = (standby: HTMLVideoElement | null, targetMediaTime: number, toleranceSec = 0.04): boolean => {
     if (!standby || standby.readyState < 2 || standby.seeking) return false;
     const clamped = clampMediaTarget(targetMediaTime, standby.duration);
-    return Math.abs(standby.currentTime - clamped) <= 0.04;
+    return Math.abs(standby.currentTime - clamped) <= toleranceSec;
 };

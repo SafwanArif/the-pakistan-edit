@@ -2,7 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { VideoDraft } from "@/types/news";
-import { clamp, getActiveSourceCrop, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, wrapMediaTime } from "@/types/news";
+import {
+    canCarryOutroAudio, clamp, fpsToGopFrames, fpsToTrackTimescale, frameToTime, getActiveSourceCrop, getAudioSampleCount,
+    getSceneMediaSpans, getTimelineStructure, MAX_OUTRO_DURATION_SEC, parseRationalFps, rationalToFfmpegRate,
+    resolveExportRationalFps, resolveOutroAudioFadeSec, resolveOutroCarryPlayableDur, resolveQuantizedExportTimeline, timeToFrame, wrapMediaTime,
+} from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import {
     assertDiskHeadroom, CACHE_DIR, computeExportVbvCeiling, createFfmpegProgressListener, createFileWebStream,
@@ -10,7 +14,7 @@ import {
     handleRouteError, HttpRouteError, jsonNoStore, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE,
     spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
-import { buildAssSubtitles, buildBroadcastAudioMasterFilter, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
+import { buildAssSubtitles, buildAudioFadeFilters, buildBroadcastAudioMasterFilter, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
 import { build45ProgressBarYExpr, buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages, OV_SCALE_FLAGS, OVERLAY_OUTPUT_TAIL } from "@/lib/server/ffmpegSceneGraph";
 import type { EmblemSpriteMeta, ExportMotionManifest, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
@@ -24,9 +28,13 @@ const badRequest = (error: string) => jsonNoStore({ error }, 400);
 
 const probeVideoInfo = async (filePath: string, signal?: AbortSignal) => {
     const { durationSec, hasAudio, mediaInfo } = await probeMediaFile(filePath, { signal });
+    const rational = parseRationalFps(
+        mediaInfo.fpsNum && mediaInfo.fpsDen ? `${mediaInfo.fpsNum}/${mediaInfo.fpsDen}` : String(mediaInfo.exactFps || 30)
+    );
     return {
         width: mediaInfo.width, height: mediaInfo.height, duration: durationSec || 60,
-        hasAudio, fps: mediaInfo.nominalFps, isHdr: mediaInfo.isHdr, videoBitrate: mediaInfo.videoBitrate,
+        hasAudio, rational: { num: rational.fpsNum, den: rational.fpsDen },
+        fps: mediaInfo.exactFps, isHdr: mediaInfo.isHdr, videoBitrate: mediaInfo.videoBitrate,
     };
 };
 
@@ -144,7 +152,9 @@ export async function POST(request: Request) {
         if (!format) return badRequest("Unsupported video aspect ratio");
 
         const scenes = Array.isArray(draft.scenes) ? draft.scenes : [];
-        if (!scenes.length || !scenes.every((s) => s && typeof s === "object")) return badRequest("No valid timeline scenes to export");
+        if ((!scenes.length && !draft.enableOutro) || !scenes.every((s) => s && typeof s === "object")) {
+            return badRequest("No valid timeline scenes to export");
+        }
         if (scenes.length > 25) return badRequest("Timeline exceeds maximum 25 scenes per export");
 
         const masterPath = await resolveCachedVideoPath(draft.videoUrl);
@@ -211,18 +221,26 @@ export async function POST(request: Request) {
             const { width: W, height: H } = format;
             const is45 = draft.aspectRatio === "4:5";
             const is916 = draft.aspectRatio === "9:16";
-            const targetFps = masterInfo.fps || 30;
+            const exportFps = resolveExportRationalFps(masterInfo.rational);
+            const targetFps = exportFps.num / exportFps.den;
+            const fpsRatio = rationalToFfmpegRate(exportFps);
+            const gopFrames = fpsToGopFrames(exportFps, 2);
+            const trackTimescale = fpsToTrackTimescale(exportFps);
             const sceneMaxDur = Math.max(180, Math.min(MAX_TIMELINE_EXPORT_SEC, Math.ceil(masterInfo.duration) + 10));
-            const quantizedScenes = scenes.map((s) => ({
-                ...s,
-                duration: Math.max(1, Math.round(clamp(Number(s.duration) || 5, 0.5, sceneMaxDur) * targetFps)) / targetFps,
-            }));
-            const exportDraft: VideoDraft = { ...draft, scenes: quantizedScenes };
+            const {
+                entries: sceneGrid,
+                quantizedScenes,
+                bounds,
+                totalFrames: mainFrames,
+                totalDuration: mainDuration,
+                exportDraft,
+            } = resolveQuantizedExportTimeline(draft, exportFps, sceneMaxDur);
             const exportAudioVol = draft.isMuted ? 0 : clamp(Number.isFinite(draft.volume) ? draft.volume! : 1, 0, 1);
-            const bounds = getSceneBoundaries(quantizedScenes);
             const sceneSpans = getSceneMediaSpans(quantizedScenes);
-            const mainDuration = bounds.length > 0 ? bounds[bounds.length - 1]!.end : 0;
-            const outroCheckDur = draft.enableOutro ? clamp(Number(draft.outroDuration) || 5, 1, 15) : 0;
+            const outroFramesCheck = draft.enableOutro
+                ? Math.max(1, timeToFrame(clamp(Number(draft.outroDuration) || 5, 1, MAX_OUTRO_DURATION_SEC), exportFps, "nearest"))
+                : 0;
+            const outroCheckDur = outroFramesCheck > 0 ? frameToTime(outroFramesCheck, exportFps) : 0;
             if (mainDuration + outroCheckDur > MAX_TIMELINE_EXPORT_SEC) {
                 throw new HttpRouteError(
                     `Timeline duration exceeds maximum ${MAX_TIMELINE_EXPORT_SEC}s per export.`,
@@ -230,6 +248,17 @@ export async function POST(request: Request) {
                 );
             }
             const { hasReHook, storyIdx: setupIdx, storyOffset: setupOffset } = getTimelineStructure(quantizedScenes);
+
+            const outroBlob = formData.get("outroOverlay");
+            const hasOutro = Boolean(draft.enableOutro && outroBlob instanceof Blob && outroBlob.size > 0);
+            const outroFrames = hasOutro ? outroFramesCheck : 0;
+            let outroDur = hasOutro ? outroCheckDur : 0;
+            const outroSamples = hasOutro ? getAudioSampleCount(outroFrames, exportFps, 48_000) : 0;
+            const wantsOutroAudioCarry = hasOutro && canCarryOutroAudio(exportDraft);
+            let outroCarryAudioPad: string | null = null;
+            let outroCarrySceneSamples = 0;
+            let outroCarryPlayableSamples = 0;
+            let outroCarryPlayableDur = 0;
 
             const args: string[] = [];
             const filters: string[] = [];
@@ -241,15 +270,15 @@ export async function POST(request: Request) {
             const attachValidatedSprite = async <T>(
                 field: string,
                 meta: unknown,
-                validate: (m: unknown) => m is T,
-                durSec: number
+                validate: (m: unknown) => m is T
             ): Promise<{ inputIdx: number; meta: T } | undefined> => {
                 if (!validate(meta)) return undefined;
                 const raw = formData.get(field);
                 if (!(raw instanceof Blob) || raw.size === 0) return undefined;
                 const spritePath = await writeTempBuffer(Buffer.from(await raw.arrayBuffer()), ".png");
                 const idx = inputIdx++;
-                args.push("-loop", "1", "-framerate", String(targetFps), "-t", Math.max(0.05, durSec).toFixed(6), "-i", spritePath);
+                // Single PNG decode + graph-side loop avoids decoding identical PNG frames thousands of times
+                args.push("-i", spritePath);
                 return { inputIdx: idx, meta };
             };
 
@@ -277,8 +306,11 @@ export async function POST(request: Request) {
 
             for (let i = 0; i < quantizedScenes.length; i++) {
                 const s = quantizedScenes[i]!;
+                const gridEntry = sceneGrid[i]!;
                 const b = bounds[i]!;
-                const dur = s.duration;
+                const dur = gridEntry.duration;
+                const sceneFrames = gridEntry.durationFrames;
+                const sceneSamples = getAudioSampleCount(sceneFrames, exportFps, 48_000);
 
                 const rawCustomBlob = formData.get(`sceneMedia_${i}`);
                 const customMediaBlob = rawCustomBlob instanceof Blob && rawCustomBlob.size > 0 ? rawCustomBlob : null;
@@ -292,7 +324,7 @@ export async function POST(request: Request) {
                     srcPath = await writeTempBuffer(Buffer.from(await customMediaBlob.arrayBuffer()), isImage ? resolveImageExt(customMediaBlob.type) : ".mp4");
                     const probed = await getCachedProbe(srcPath);
                     srcInfo = isImage
-                        ? { width: probed.width || W, height: probed.height || H, duration: dur, hasAudio: false, fps: targetFps, isHdr: false, videoBitrate: undefined }
+                        ? { width: probed.width || W, height: probed.height || H, duration: dur, hasAudio: false, rational: exportFps, fps: targetFps, isHdr: false, videoBitrate: undefined }
                         : probed;
                 } else if (cachedSceneVideo) {
                     srcPath = cachedSceneVideo;
@@ -303,6 +335,17 @@ export async function POST(request: Request) {
                 const sceneCrop = !isImage && srcPath === masterPath ? validMasterCrop : undefined;
                 sceneGeoms.push({ start: b.start, dur, srcWidth: sceneCrop ? sceneCrop.width : srcInfo.width, srcHeight: sceneCrop ? sceneCrop.height : srcInfo.height });
 
+                const wantsCarryFromThisScene = wantsOutroAudioCarry
+                    && i === quantizedScenes.length - 1
+                    && !isImage
+                    && srcInfo.hasAudio
+                    && exportAudioVol > 0
+                    && !s.muteAudio;
+                const playableOutroDur = wantsCarryFromThisScene
+                    ? resolveOutroCarryPlayableDur(exportDraft, outroDur, srcInfo.duration)
+                    : 0;
+                const playableOutroSamples = Math.min(outroSamples, Math.max(0, Math.round(playableOutroDur * 48_000)));
+                const carryOutroFromThisScene = wantsCarryFromThisScene && playableOutroSamples > 0;
                 const mediaIdx = inputIdx++;
                 let loopTrim = "";
                 let aLoopTrim = "";
@@ -310,21 +353,21 @@ export async function POST(request: Request) {
                 let customLoopAudioSource: string | null = null;
 
                 if (isImage) {
-                    args.push("-framerate", String(targetFps), "-loop", "1", "-t", dur.toFixed(6), "-i", srcPath);
+                    args.push("-framerate", fpsRatio, "-loop", "1", "-t", dur.toFixed(6), "-i", srcPath);
                 } else {
                     const rawStart = i === 0 || (hasReHook && i === 1) || srcPath !== masterPath
                         ? clampOffset(s.clipStartOffset, srcInfo.duration)
                         : clampOffset(wrapMediaTime(exportDraft, b.start, srcInfo.duration), srcInfo.duration);
                     const needsLoop = rawStart + dur > srcInfo.duration - 0.1;
 
-                    if (needsLoop) {
-                        const span = sceneSpans[i];
-                        const loopStart = i === 0 || (hasReHook && i === 1) || srcPath !== masterPath || i < setupIdx || span?.hasExplicitOffset
-                            ? clampOffset(s.clipStartOffset, srcInfo.duration)
-                            : clampOffset(span ? span.loopAnchorStart : setupOffset, srcInfo.duration);
-                        const firstPassDur = Math.max(0.1, srcInfo.duration - rawStart);
-                        const loopSpanDur = Math.max(0.1, srcInfo.duration - loopStart);
+                    const span = sceneSpans[i];
+                    const loopStart = i === 0 || (hasReHook && i === 1) || srcPath !== masterPath || i < setupIdx || span?.hasExplicitOffset
+                        ? clampOffset(s.clipStartOffset, srcInfo.duration)
+                        : clampOffset(span ? span.loopAnchorStart : setupOffset, srcInfo.duration);
+                    const firstPassDur = Math.max(0.1, srcInfo.duration - rawStart);
+                    const loopSpanDur = Math.max(0.1, srcInfo.duration - loopStart);
 
+                    if (needsLoop) {
                         if ((rawStart > loopStart + 0.05 && firstPassDur < dur - 0.05) || (loopStart > 0.05 && dur > firstPassDur + 0.05)) {
                             const passes: { start: number; dur: number; input: number }[] = [{ start: rawStart, dur: Math.min(dur, firstPassDur), input: mediaIdx }];
                             args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", passes[0]!.dur.toFixed(6), "-i", srcPath);
@@ -341,14 +384,14 @@ export async function POST(request: Request) {
                             }
                             customLoopVideoSource = `v_loop_src_${i}`;
                             const vPads = passes.map((p, k) => {
-                                filters.push(`[${p.input}:V]fps=${targetFps},setpts=PTS-STARTPTS,trim=duration=${p.dur.toFixed(6)}[vt_${i}_${k}]`);
+                                filters.push(`[${p.input}:V]setpts=PTS-STARTPTS,fps=fps=${fpsRatio}:round=near,trim=duration=${p.dur.toFixed(6)},setpts=PTS-STARTPTS[vt_${i}_${k}]`);
                                 return `[vt_${i}_${k}]`;
                             });
                             filters.push(`${vPads.join("")}concat=n=${passes.length}:v=1:a=0[${customLoopVideoSource}]`);
-                            if (srcInfo.hasAudio && exportAudioVol > 0) {
+                            if (srcInfo.hasAudio && exportAudioVol > 0 && !carryOutroFromThisScene) {
                                 customLoopAudioSource = `a_loop_src_${i}`;
                                 const aPads = passes.map((p, k) => {
-                                    filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)}[at_${i}_${k}]`);
+                                    filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)},asetpts=PTS-STARTPTS[at_${i}_${k}]`);
                                     return `[at_${i}_${k}]`;
                                 });
                                 filters.push(`${aPads.join("")}concat=n=${passes.length}:v=0:a=1[${customLoopAudioSource}]`);
@@ -361,11 +404,59 @@ export async function POST(request: Request) {
                     } else {
                         args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", dur.toFixed(6), "-i", srcPath);
                     }
+
+                    if (carryOutroFromThisScene && playableOutroSamples > 0) {
+                        const audioTotalDur = dur + playableOutroDur;
+                        const audioTotalSamples = sceneSamples + playableOutroSamples;
+                        let carryRawLabel = "";
+                        if (rawStart + audioTotalDur <= srcInfo.duration - 0.1) {
+                            const cIdx = inputIdx++;
+                            args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", rawStart.toFixed(6), "-t", audioTotalDur.toFixed(6), "-i", srcPath);
+                            filters.push(`[${cIdx}:a]asetpts=PTS-STARTPTS[a_carry_raw_${i}]`);
+                            carryRawLabel = `a_carry_raw_${i}`;
+                        } else if (loopStart <= 0.05 && !(rawStart > loopStart + 0.05 && firstPassDur < audioTotalDur - 0.05)) {
+                            const cIdx = inputIdx++;
+                            args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-stream_loop", "-1", "-i", srcPath);
+                            filters.push(`[${cIdx}:a]atrim=start=${rawStart.toFixed(6)}:duration=${audioTotalDur.toFixed(6)},asetpts=PTS-STARTPTS[a_carry_raw_${i}]`);
+                            carryRawLabel = `a_carry_raw_${i}`;
+                        } else {
+                            const firstAudioDur = Math.min(audioTotalDur, firstPassDur);
+                            const c0Idx = inputIdx++;
+                            args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", rawStart.toFixed(6), "-t", firstAudioDur.toFixed(6), "-i", srcPath);
+                            const aPasses: { dur: number; input: number }[] = [{ dur: firstAudioDur, input: c0Idx }];
+                            let rem = audioTotalDur - firstAudioDur;
+                            while (rem > 0.005 && aPasses.length < 64) {
+                                const take = Math.min(rem, loopSpanDur);
+                                const cIdx = inputIdx++;
+                                args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", loopStart.toFixed(6), "-t", take.toFixed(6), "-i", srcPath);
+                                aPasses.push({ dur: take, input: cIdx });
+                                rem -= take;
+                            }
+                            if (rem > 0.05) {
+                                throw new Error(`Outro audio carry loop span is too short for ${audioTotalDur.toFixed(1)}s duration.`);
+                            }
+                            const aPads = aPasses.map((p, k) => {
+                                filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)},asetpts=PTS-STARTPTS[ac_${i}_${k}]`);
+                                return `[ac_${i}_${k}]`;
+                            });
+                            filters.push(`${aPads.join("")}concat=n=${aPasses.length}:v=0:a=1[a_carry_raw_${i}]`);
+                            carryRawLabel = `a_carry_raw_${i}`;
+                        }
+                        filters.push(
+                            `[${carryRawLabel}]aresample=48000:resampler=soxr,aformat=channel_layouts=stereo,apad=whole_len=${audioTotalSamples},atrim=end_sample=${audioTotalSamples},asetpts=PTS-STARTPTS,asplit=2[a_carry_sc_${i}][a_carry_outro]`,
+                        );
+                        customLoopAudioSource = `a_carry_sc_${i}`;
+                        aLoopTrim = "";
+                        outroCarryAudioPad = "a_carry_outro";
+                        outroCarrySceneSamples = sceneSamples;
+                        outroCarryPlayableSamples = playableOutroSamples;
+                        outroCarryPlayableDur = playableOutroDur;
+                    }
                 }
 
                 const stage = buildSceneFilterStages({
                     index: i, scenes: quantizedScenes, draft: exportDraft, start: b.start, duration: dur,
-                    width: W, height: H, targetFps, is45, isImage,
+                    width: W, height: H, targetFps, fpsRatio, frameCount: sceneFrames, sampleCount: sceneSamples, is45, isImage,
                     srcWidth: srcInfo.width, srcHeight: srcInfo.height, srcCrop: sceneCrop, srcHasAudio: srcInfo.hasAudio, srcIsHdr: !isImage && srcInfo.isHdr,
                     mediaIdx, overlayLabel: sceneOverlayLabels[i]!, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
                 });
@@ -373,38 +464,55 @@ export async function POST(request: Request) {
                 concatInputs.push(`${stage.vMap}${stage.aMap}`);
             }
 
-            let outroDur = 0;
-            const outroBlob = formData.get("outroOverlay");
-            const hasOutro = Boolean(draft.enableOutro && outroBlob instanceof Blob && outroBlob.size > 0);
             if (hasOutro && outroBlob instanceof Blob) {
-                outroDur = Math.max(1, Math.round(clamp(Number(draft.outroDuration) || 5, 1, 15) * targetFps)) / targetFps;
+                outroDur = frameToTime(outroFrames, exportFps);
                 const outroPath = await writeTempBuffer(Buffer.from(await outroBlob.arrayBuffer()), ".png");
                 const oIdx = inputIdx++;
                 args.push("-i", outroPath);
 
                 const outroMotion = buildOutroMotionFilters("v_outro_base", {
-                    emblem: await attachValidatedSprite("outroEmblemSprite", motionManifest.outroEmblem, isValidEmblemMeta, outroDur),
-                    wordmark: await attachValidatedSprite("outroWordmarkSprite", motionManifest.outroWordmark, isValidWordmarkMeta, outroDur),
-                });
+                    emblem: await attachValidatedSprite("outroEmblemSprite", motionManifest.outroEmblem, isValidEmblemMeta),
+                    wordmark: await attachValidatedSprite("outroWordmarkSprite", motionManifest.outroWordmark, isValidWordmarkMeta),
+                }, { fpsRatio, frameCount: outroFrames });
+                const outroAudioFilter = outroCarryAudioPad && outroCarryPlayableSamples > 0
+                    ? (() => {
+                        const outroFadeSec = resolveOutroAudioFadeSec(exportDraft, outroCarryPlayableDur);
+                        const outroFadeParts = buildAudioFadeFilters(
+                            exportAudioVol, outroCarryPlayableDur, 0, outroFadeSec, "none", outroFadeSec > 0.01 ? "full" : "declick"
+                        );
+                        const chain = [
+                            `atrim=start_sample=${outroCarrySceneSamples}:end_sample=${outroCarrySceneSamples + outroCarryPlayableSamples}`,
+                            `asetpts=PTS-STARTPTS`,
+                            ...outroFadeParts,
+                            `apad=whole_len=${outroSamples}`,
+                            `atrim=end_sample=${outroSamples}`,
+                            `asetpts=PTS-STARTPTS`,
+                        ].filter(Boolean).join(",");
+                        return `[${outroCarryAudioPad}]${chain}[a_outro]`;
+                    })()
+                    : `anullsrc=r=48000:cl=stereo:d=${outroDur.toFixed(6)},atrim=end_sample=${outroSamples}[a_outro]`;
                 filters.push(
-                    `[${oIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS}:out_color_matrix=bt709:out_range=tv,format=yuv420p,loop=loop=-1:size=1:start=0,fps=${targetFps},trim=duration=${outroDur.toFixed(6)}[v_outro_base]`,
+                    `[${oIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS}:out_color_matrix=bt709:out_range=tv,format=yuv420p,loop=loop=-1:size=1:start=0,fps=fps=${fpsRatio}:round=near,trim=end_frame=${outroFrames},setpts=PTS-STARTPTS[v_outro_base]`,
                     ...outroMotion.filters,
                     `[${outroMotion.outputLabel}]fade=t=in:st=0:d=0.25:color=#000000,${OVERLAY_OUTPUT_TAIL}[v_outro]`,
-                    `anullsrc=r=48000:cl=stereo:d=${outroDur.toFixed(6)}[a_outro]`,
+                    outroAudioFilter,
                 );
                 concatInputs.push(`[v_outro][a_outro]`);
             }
 
             const segCount = concatInputs.length;
+            if (segCount === 0) throw new HttpRouteError("No valid timeline segments to export", 400);
             filters.push(`${concatInputs.join("")}concat=n=${segCount}:v=1:a=1[v_cat][a_cat]`);
 
-            const globalMotion = buildGlobalMotionFilters("v_cat", {
-                emblem: await attachValidatedSprite("emblemSprite", motionManifest.emblem, isValidEmblemMeta, mainDuration),
-                wordmark: await attachValidatedSprite("wordmarkSprite", motionManifest.wordmark, isValidWordmarkMeta, mainDuration),
-                slashes: await attachValidatedSprite("slashSprite", motionManifest.slashes, isValidSlashMeta, mainDuration),
+            const globalMotion = mainFrames > 0 ? buildGlobalMotionFilters("v_cat", {
+                emblem: await attachValidatedSprite("emblemSprite", motionManifest.emblem, isValidEmblemMeta),
+                wordmark: await attachValidatedSprite("wordmarkSprite", motionManifest.wordmark, isValidWordmarkMeta),
+                slashes: await attachValidatedSprite("slashSprite", motionManifest.slashes, isValidSlashMeta),
                 mainDuration,
                 hasOutro,
-            });
+                fpsRatio,
+                frameCount: mainFrames,
+            }) : { filters: [], outputLabel: "v_cat" };
             filters.push(...globalMotion.filters);
 
             let finalVideoLabel = globalMotion.outputLabel;
@@ -432,6 +540,7 @@ export async function POST(request: Request) {
                     height: H,
                     totalDuration: totalExportDuration,
                     targetFps,
+                    fpsRatio,
                     is916,
                     yExpr,
                 });
@@ -469,9 +578,11 @@ export async function POST(request: Request) {
                     "-threads", getWorkerThreadCount(), "-max_muxing_queue_size", "4096",
                     "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-profile:v", "high", "-level", "4.2",
                     ...(vbvCeiling ? ["-maxrate", `${vbvCeiling.maxrateKbps}k`, "-bufsize", `${vbvCeiling.bufsizeKbps}k`] : []),
-                    "-g", String(targetFps * 2), "-keyint_min", String(targetFps * 2), "-sc_threshold", "0",
+                    "-g", String(gopFrames), "-keyint_min", String(gopFrames), "-sc_threshold", "0",
+                    "-x264-params", "open-gop=0:scenecut=0:colorprim=bt709:transfer=bt709:colormatrix=bt709",
                     "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-                    "-r", String(targetFps), "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-movflags", "+faststart", outPath,
+                    "-fps_mode", "cfr", "-r", fpsRatio, "-video_track_timescale", String(trackTimescale),
+                    "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-movflags", "+faststart", outPath,
                 ], {
                     signal,
                     timeoutMs: 300_000,

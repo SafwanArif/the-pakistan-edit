@@ -2,7 +2,8 @@
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import { del } from "idb-keyval";
-import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadSrtFile, getSceneRoleLabel, isSharedReHookScene } from "@/types/news";
+import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
+import { downloadKeyframesJsonFile } from "@/utils/videoKeyframes";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
@@ -121,8 +122,8 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
             fieldId: 'video-headline',
             ariaLabel: isOutro ? 'Outro closing statement' : 'Scene headline',
             idleFlex: 0.9,
-            extraClass: 'tpe-uppercase tpe-video-ribbon-hl',
-            placeholder: isOutro ? "OUTRO CLOSING STATEMENT..." : `${sceneRoleLabel} HEADLINE...`,
+            extraClass: isOutro ? 'tpe-video-ribbon-hl' : 'tpe-uppercase tpe-video-ribbon-hl',
+            placeholder: isOutro ? "Outro closing statement..." : `${sceneRoleLabel} HEADLINE...`,
             value: currentHeadlineValue,
             disabled: false,
             showEmoji: true,
@@ -133,7 +134,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
             fieldId: 'video-subtitle',
             ariaLabel: isOutro ? 'Outro call to action' : 'Scene subtitle',
             idleFlex: 1.15,
-            extraClass: isOutro ? 'tpe-uppercase tpe-video-ribbon-sub' : 'tpe-video-ribbon-sub',
+            extraClass: isOutro ? 'tpe-video-ribbon-sub tpe-uppercase' : 'tpe-video-ribbon-sub',
             placeholder: isOutro ? "CALL TO ACTION (CLEAR TO HIDE)..." : (activeSceneIndex === 0 ? "Hook subheading / juicy punchline..." : `${sceneRoleLabel} subheading...`),
             value: currentSubtitleValue,
             disabled: false,
@@ -141,6 +142,8 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
             onUpdate: handleSubtitleChange,
         },
     ];
+
+    const { timelineFileCount, sourceFileCount } = getSubtitleTrackPresence(draft);
 
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
@@ -251,8 +254,40 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
                             🖼️ PNG OVERLAYS (.ZIP)
                         </button>
-                        <button type="button" role="menuitem" disabled={!draft.subtitles?.length} onClick={() => { exportMenuRef.current?.hidePopover(); downloadSrtFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.subtitles?.length ? "Export .SRT subtitle file for YouTube Shorts, Facebook, or TikTok reference" : "Generate subtitles first in the Subtitles drawer"}>
-                            📝 SUBTITLES (.SRT)
+                        <button
+                            type="button"
+                            role="menuitem"
+                            disabled={timelineFileCount === 0}
+                            onClick={() => { exportMenuRef.current?.hidePopover(); downloadAllSrtFiles(draft); }}
+                            className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
+                            title={
+                                timelineFileCount > 1
+                                    ? "Export timeline-aligned .SRT files for both CC 1 and CC 2 (merged across all clips)"
+                                    : timelineFileCount === 1
+                                        ? "Export timeline-aligned .SRT subtitles for YouTube Shorts, Facebook, or TikTok reference"
+                                        : "Generate or import subtitles first in the Subtitles drawer"
+                            }
+                        >
+                            📝 SUBTITLES ({timelineFileCount > 1 ? `${timelineFileCount}× .SRT` : ".SRT"})
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            disabled={sourceFileCount === 0}
+                            onClick={() => { exportMenuRef.current?.hidePopover(); downloadAllSourceSrtFiles(draft); }}
+                            className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
+                            title={
+                                sourceFileCount > 1
+                                    ? "Export raw source-timed .SRT files for all populated tracks and custom clips"
+                                    : sourceFileCount === 1
+                                        ? "Export raw source-timed .SRT file for re-importing into this clip"
+                                        : "Generate or import subtitles first in the Subtitles drawer"
+                            }
+                        >
+                            📄 SOURCE SUBTITLES ({sourceFileCount > 1 ? `${sourceFileCount}× .SRT` : ".SRT"})
+                        </button>
+                        <button type="button" role="menuitem" disabled={!draft.keyframes?.length} onClick={() => { exportMenuRef.current?.hidePopover(); downloadKeyframesJsonFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.keyframes?.length ? "Export keyframe curve & SNAP PRE/POST states as reusable .JSON" : "Add camera keyframes first in the Keyframes drawer"}>
+                            🎯 KEYFRAMES (.JSON)
                         </button>
                     </div>
                 </div>

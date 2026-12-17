@@ -1,4 +1,11 @@
 import type { SceneMediaSpan, SourceFrameIndex, VideoDraft, VideoKeyframe } from "../types/news";
+import {
+    quantizeToFrame,
+    rationalFromFloat,
+    rationalToFloat,
+    resolveRationalFps,
+    stepFrame,
+} from "./mediaClock";
 import { clamp, findSceneSpanAtTime, finiteOr, getActiveSceneAtTime, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
 
 /** Parses `HH:MM:SS(.frac)`, `MM:SS(.frac)`, or raw seconds into a non-negative number of seconds. */
@@ -235,41 +242,13 @@ export const formatCentisecondTimecode = (seconds: number): string => formatScal
 /** Formats seconds as high-precision `MM:SS.ssss` for frame-level keyframe editing. */
 export const formatPreciseTimecode = (seconds: number): string => formatScaledTimecode(seconds, 10_000, 4);
 
-/** Snaps a timestamp to the nearest source PTS (for VFR clips) or uniform frame grid (for CFR clips). */
-export const snapTimeToSourceFrame = (time: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number => {
-    const safeTime = Math.max(0, finiteOr(time, 0));
-    if (sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0) {
-        const pts = sourceFrameIndex.pts;
-        let lo = 0, hi = pts.length - 1;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (pts[mid]! < safeTime) lo = mid + 1; else hi = mid; }
-        const curr = pts[lo]!, prev = lo > 0 ? pts[lo - 1]! : curr;
-        return Math.max(0, Math.abs(prev - safeTime) <= Math.abs(curr - safeTime) ? prev : curr);
-    }
-    const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
-    return Math.max(0, Math.round(safeTime * safeFps) / safeFps);
-};
+/** Snaps a timestamp to the nearest source PTS (for VFR clips) or exact rational frame grid (for CFR clips). */
+export const snapTimeToSourceFrame = (time: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number =>
+    quantizeToFrame(Math.max(0, finiteOr(time, 0)), rationalFromFloat(fps, 30), sourceFrameIndex);
 
 /** Moves from an exact manual time to the adjacent source frame in the requested direction. */
-export const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number => {
-    const safeTime = Math.max(0, finiteOr(time, 0));
-    const safeDelta = Number.isFinite(deltaFrames) ? Math.trunc(deltaFrames) : 0;
-    if (safeDelta === 0) return snapTimeToSourceFrame(safeTime, fps, sourceFrameIndex);
-
-    if (sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0) {
-        const pts = sourceFrameIndex.pts;
-        let lo = 0, hi = pts.length - 1, anchor = safeDelta > 0 ? -1 : pts.length;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (safeDelta > 0) { if (pts[mid]! <= safeTime + 1e-6) { anchor = mid; lo = mid + 1; } else hi = mid - 1; }
-            else { if (pts[mid]! >= safeTime - 1e-6) { anchor = mid; hi = mid - 1; } else lo = mid + 1; }
-        }
-        return Math.max(0, pts[clamp(anchor + safeDelta, 0, pts.length - 1)]!);
-    }
-
-    const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
-    const scaled = safeTime * safeFps;
-    return Math.max(0, (safeDelta > 0 ? Math.floor(scaled + 1e-7) + safeDelta : Math.ceil(scaled - 1e-7) + safeDelta) / safeFps);
-};
+export const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number =>
+    stepFrame(Math.max(0, finiteOr(time, 0)), deltaFrames, rationalFromFloat(fps, 30), sourceFrameIndex);
 
 export interface NativeFrameInfo {
     frameNumber: number;
@@ -278,44 +257,31 @@ export interface NativeFrameInfo {
     isVfr: boolean;
 }
 
-/** Resolves the exact native frame rate of the ingested master video (preferring container/probe FPS over fallback 30). */
+/** Resolves the exact native frame rate of the ingested master video (preferring rational `fpsNum`/`fpsDen` over fallback 30). */
 export const resolveNativeFrameFps = (
     draft: Pick<VideoDraft, "sourceFrameIndex" | "sourceMediaInfo" | "sourceFps">
-): number => {
-    const raw = draft.sourceFrameIndex?.fps || draft.sourceMediaInfo?.exactFps || draft.sourceFps;
-    return Number.isFinite(raw) && (raw ?? 0) > 0 ? raw! : 30;
-};
+): number => rationalToFloat(resolveRationalFps(draft));
 
 const stepMediaClock = (
     curMedia: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex
 ): NativeFrameInfo => {
+    const rat = rationalFromFloat(fps, 30);
+    const exactFpsFloat = rationalToFloat(rat);
     const origin = sourceFrameIndex && Number.isFinite(sourceFrameIndex.startTime) && sourceFrameIndex.startTime > 0 && sourceFrameIndex.startTime < 1
         ? sourceFrameIndex.startTime
         : 0;
     const relMedia = Math.max(0, curMedia - origin);
-
-    if (sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0) {
-        const pts = sourceFrameIndex.pts;
-        if (deltaFrames === 0) {
-            let lo = 0, hi = pts.length - 1;
-            while (lo < hi) { const mid = (lo + hi) >> 1; if (pts[mid]! < relMedia) lo = mid + 1; else hi = mid; }
-            const bestIdx = lo > 0 && Math.abs(pts[lo - 1]! - relMedia) <= Math.abs(pts[lo]! - relMedia) ? lo - 1 : lo;
-            return { frameNumber: bestIdx, mediaTime: origin + pts[bestIdx]!, fps, isVfr: true };
-        }
-        let lo = 0, hi = pts.length - 1, anchor = deltaFrames > 0 ? -1 : pts.length;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (deltaFrames > 0) { if (pts[mid]! <= relMedia + 1e-4) { anchor = mid; lo = mid + 1; } else hi = mid - 1; }
-            else { if (pts[mid]! >= relMedia - 1e-4) { anchor = mid; hi = mid - 1; } else lo = mid + 1; }
-        }
-        const targetIdx = clamp(anchor + deltaFrames, 0, pts.length - 1);
-        return { frameNumber: targetIdx, mediaTime: Math.round((origin + pts[targetIdx]!) * 1_000_000) / 1_000_000, fps, isVfr: true };
-    }
-
-    const frameNumber = deltaFrames === 0
-        ? Math.max(0, Math.round(relMedia * fps))
-        : Math.max(0, deltaFrames > 0 ? Math.floor(relMedia * fps + 1e-4) + deltaFrames : Math.ceil(relMedia * fps - 1e-4) + deltaFrames);
-    return { frameNumber, mediaTime: Math.round((origin + frameNumber / fps) * 1_000_000) / 1_000_000, fps, isVfr: false };
+    const isVfr = Boolean(sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0);
+    const nextRel = stepFrame(relMedia, deltaFrames, rat, sourceFrameIndex);
+    const frameNumber = isVfr && sourceFrameIndex
+        ? Math.max(0, sourceFrameIndex.pts.indexOf(nextRel))
+        : Math.max(0, Math.round((nextRel * rat.num) / rat.den));
+    return {
+        frameNumber,
+        mediaTime: Math.max(0, Math.round((origin + nextRel) * 1e12) / 1e12),
+        fps: exactFpsFloat,
+        isVfr,
+    };
 };
 
 /** Steps a source-clip media timestamp by `deltaFrames` aligned to the exact native PTS/FPS grid. */

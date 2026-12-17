@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import {
     assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, buildPreviewProxyFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
     createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
-    pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
+    pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, probeMp4EditListPreroll, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { CROP_DETECT_VERSION, LONG_GOP_PROXY_THRESHOLD_SEC, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
 
@@ -191,7 +191,7 @@ const extractPreviewProxy = async (mp4Path: string, fps: number, hasAudio: boole
 };
 
 const probeSourceFrameIndex = async (
-    inputPath: string, mediaUrl: string, nominalFps: number, exactFps: number, signal?: AbortSignal
+    inputPath: string, mediaUrl: string, nominalFps: number, exactFps: number, fpsNum?: number, fpsDen?: number, signal?: AbortSignal
 ): Promise<SourceFrameIndex | null> => {
     try {
         const entries: { pts: number; isKey: boolean }[] = [];
@@ -203,9 +203,12 @@ const probeSourceFrameIndex = async (
             onStdoutLine: (line) => {
                 const commaIdx = line.indexOf(",");
                 if (commaIdx <= 0) return;
+                const flags = line.slice(commaIdx + 1);
+                // Ignore MP4/MOV edit-list discarded pre-roll frames so native frame indices match visible t>=0 playback
+                if (flags.includes("D")) return;
                 const pts = Number(line.slice(0, commaIdx));
                 if (!Number.isFinite(pts)) return;
-                entries.push({ pts, isKey: line.slice(commaIdx + 1).includes("K") });
+                entries.push({ pts, isKey: flags.includes("K") });
             },
         });
         entries.sort((a, b) => a.pts - b.pts);
@@ -218,8 +221,10 @@ const probeSourceFrameIndex = async (
         for (let i = 0; i < entries.length; i++) if (entries[i]!.isKey) keyframes.push(i);
 
         return {
-            mediaUrl, fps: exactFps, nominalFps, startTime,
-            duration: frameTimes.at(-1)! + (medianInterval || 1 / nominalFps),
+            mediaUrl, fps: exactFps, nominalFps,
+            ...(fpsNum && fpsDen ? { fpsNum, fpsDen } : {}),
+            startTime,
+            duration: frameTimes.at(-1)! + (medianInterval || 1 / exactFps),
             frameCount: frameTimes.length, cfr, keyframes, pts: cfr ? [] : frameTimes,
         };
     } catch (err) {
@@ -278,22 +283,37 @@ const runLosslessVideoIngest = async (
     onStage?: (stage: string) => void, signal?: AbortSignal
 ) => {
     onStage?.("PROBING STREAMS & CODECS (FFPROBE)...");
-    const { copyAudio, durationSec, startTime, mediaInfo } = await probeMediaFile(inputPath, { fileSize, signal });
-    const fps = mediaInfo.nominalFps;
-    const rawVideoCodec = (mediaInfo.videoCodec || "").toLowerCase();
-    const canCopyVideo = !rawVideoCodec || MP4_COPYABLE_VIDEO_CODECS.has(rawVideoCodec);
-    let stageLabel = !canCopyVideo
-        ? `TRANSCODING ${rawVideoCodec.toUpperCase()} TO H.264 MP4`
-        : copyAudio
-            ? "AAC AUDIO DETECTED — LOSSLESS STREAM COPY (+FASTSTART)"
-            : "RE-ENCODING AUDIO TO 48KHZ AAC & MOVING MOOV ATOM";
+    const [{ copyAudio, durationSec, startTime, videoStartTime, audioStartTime, mediaInfo: rawMediaInfo }, preroll] = await Promise.all([
+        probeMediaFile(inputPath, { fileSize, signal }),
+        stripEditList ? probeMp4EditListPreroll(inputPath, signal) : Promise.resolve({ hasVideoPreroll: false, hasAudioPreroll: false }),
+    ]);
+    const gopFps = rawMediaInfo.nominalFps;
+    const rawVideoCodec = (rawMediaInfo.videoCodec || "").toLowerCase();
+    const videoEmptyEditDelay = stripEditList && rawMediaInfo.hasAudio && (videoStartTime ?? 0) > (audioStartTime ?? 0) + 0.03
+        ? (videoStartTime ?? 0)
+        : 0;
+    const needsVideoEditListBake = stripEditList && (preroll.hasVideoPreroll || videoEmptyEditDelay > 0.03);
+    const canCopyVideo = !needsVideoEditListBake && (!rawVideoCodec || MP4_COPYABLE_VIDEO_CODECS.has(rawVideoCodec));
+    const effectiveCopyAudio = copyAudio && !needsVideoEditListBake && !preroll.hasAudioPreroll;
+    const preserveEditListSync = Boolean(rawMediaInfo.audioDelaySec && Math.abs(rawMediaInfo.audioDelaySec) > 0.03);
+    const syncAudioFilter = !effectiveCopyAudio && Boolean(rawMediaInfo.hasAudio)
+        && (stripEditList || preroll.hasAudioPreroll || needsVideoEditListBake || preserveEditListSync);
+    const trimStartSec = videoEmptyEditDelay > 0.03 ? videoEmptyEditDelay : undefined;
+
+    let stageLabel = needsVideoEditListBake
+        ? "NORMALIZING MP4 EDIT-LIST A/V SYNC (H.264 + AAC)"
+        : !canCopyVideo
+            ? `TRANSCODING ${rawVideoCodec.toUpperCase()} TO H.264 MP4`
+            : effectiveCopyAudio
+                ? "AAC AUDIO DETECTED — LOSSLESS STREAM COPY (+FASTSTART)"
+                : "RE-ENCODING AUDIO TO 48KHZ AAC & MOVING MOOV ATOM";
     onStage?.(`${stageLabel}... 0%`);
 
     const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
-    const inlineAudioSidecar = Boolean(mediaInfo.hasAudio) && copyAudio;
+    const inlineAudioSidecar = Boolean(rawMediaInfo.hasAudio) && effectiveCopyAudio;
     const primaryArgs = buildIngestFfmpegArgs({
-        inputPath, outputPath, sidecarPath, stripEditList, isMkv, startTime,
-        canCopyVideo, rawVideoCodec, copyAudio, inlineAudioSidecar, audioChannels: mediaInfo.audioChannels,
+        inputPath, outputPath, sidecarPath, stripEditList, preserveEditListSync, syncAudioFilter, trimStartSec, isMkv, startTime,
+        canCopyVideo, rawVideoCodec, copyAudio: effectiveCopyAudio, inlineAudioSidecar, audioChannels: rawMediaInfo.audioChannels,
     });
     const runEncode = (args: string[], copyMode: boolean) => spawnExec("ffmpeg", args, {
         signal,
@@ -322,8 +342,8 @@ const runLosslessVideoIngest = async (
             didTranscodeVideo = true;
             didInlineAudioSidecar = false;
             const fallbackArgs = buildIngestFfmpegArgs({
-                inputPath, outputPath, sidecarPath, stripEditList, isMkv, startTime,
-                canCopyVideo: false, rawVideoCodec, copyAudio: false, inlineAudioSidecar: false, audioChannels: mediaInfo.audioChannels,
+                inputPath, outputPath, sidecarPath, stripEditList, preserveEditListSync, syncAudioFilter: Boolean(rawMediaInfo.hasAudio), trimStartSec, isMkv, startTime,
+                canCopyVideo: false, rawVideoCodec, copyAudio: false, inlineAudioSidecar: false, audioChannels: rawMediaInfo.audioChannels,
             });
             await withExportSlot(() => runEncode(fallbackArgs, false), signal);
         }
@@ -332,28 +352,32 @@ const runLosslessVideoIngest = async (
     }
 
     onStage?.(didInlineAudioSidecar ? "INDEXING SOURCE FRAMES & WAVEFORM..." : "INDEXING SOURCE FRAMES, WAVEFORM & AUDIO RAIL...");
+    // Re-probe normalized MP4 so cached dimensions, exact duration, rational FPS & audio metadata match disk 1:1
+    const outputProbe = await probeMediaFile(outputPath, { signal, timeoutMs: 15_000 });
+    const mediaInfo = outputProbe.probeOk ? { ...rawMediaInfo, ...outputProbe.mediaInfo } : rawMediaInfo;
+    const probedDurationSec = outputProbe.probeOk && outputProbe.durationSec > 0 ? outputProbe.durationSec : durationSec;
     const [frameIndex, audioPeaks, detectedCrop] = await Promise.all([
-        probeSourceFrameIndex(outputPath, "", fps, mediaInfo.exactFps, signal),
-        mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, durationSec, signal) : Promise.resolve(undefined),
-        detectBlackBars(outputPath, durationSec, mediaInfo.width, mediaInfo.height, signal),
+        probeSourceFrameIndex(outputPath, "", gopFps, mediaInfo.exactFps, mediaInfo.fpsNum, mediaInfo.fpsDen, signal),
+        mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, probedDurationSec, signal) : Promise.resolve(undefined),
+        detectBlackBars(outputPath, probedDurationSec, mediaInfo.width, mediaInfo.height, signal),
         mediaInfo.hasAudio && !didInlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
     ]);
     const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
-    const resolvedDuration = durationSec > 0 ? durationSec : (enrichedFrameIndex?.duration ?? 0);
+    const resolvedDuration = probedDurationSec > 0 ? probedDurationSec : (enrichedFrameIndex?.duration ?? 0);
     const gopStats = computeGopStats(enrichedFrameIndex, resolvedDuration);
     let hasPreviewProxy = false;
     if ((gopStats.maxGopSec ?? 0) > LONG_GOP_PROXY_THRESHOLD_SEC) {
         onStage?.("BUILDING FAST-SCRUB PREVIEW (1S GOP)...");
-        hasPreviewProxy = await extractPreviewProxy(outputPath, fps, Boolean(mediaInfo.hasAudio), signal);
+        hasPreviewProxy = await withExportSlot(() => extractPreviewProxy(outputPath, gopFps, Boolean(mediaInfo.hasAudio), signal), signal);
     }
     return {
-        fps,
+        fps: mediaInfo.exactFps,
         duration: resolvedDuration,
         frameIndex: enrichedFrameIndex,
         mediaInfo: {
             ...mediaInfo,
             ...(didTranscodeVideo ? { videoCodec: "h264" } : {}),
-            ...(mediaInfo.hasAudio && (!copyAudio || didTranscodeVideo) ? { audioCodec: "aac" } : {}),
+            ...(mediaInfo.hasAudio && (!effectiveCopyAudio || didTranscodeVideo) ? { audioCodec: "aac" } : {}),
             ...gopStats,
             ...(hasPreviewProxy ? { hasPreviewProxy: true } : {}),
             moovBeforeMdat: true,

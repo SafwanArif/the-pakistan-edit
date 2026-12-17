@@ -3,7 +3,7 @@
  * Keeps the single-coordinator state machine, boundary cuts, keyframe scrubbing,
  * and audio-master video-follower lock math directly unit-testable.
  */
-import { clamp, getSceneMediaSpans, getTimelineStructure, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
+import { clamp, getBoundaryCutLookahead, getSceneMediaSpans, getTimelineStructure, resolveRationalFps, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
 import { findNearestKeyframe } from "@/app/admin/utils/clientMediaInspector";
 
 /** Explicit single-source playback engine state shared across `useVideoElementSync`, `useCompanionAudioLock`, and `useSmoothFramingLoop`. */
@@ -57,7 +57,8 @@ export const resolveBoundaryCut = (
     const isPreStory = storyIdx >= 0 ? cur.idx < storyIdx : (cur.idx === 0 || (hasReHook && cur.idx === 1));
     const isDiscontinuousNext = Boolean(next && Math.abs(next.mediaStart - curMediaEnd) > 0.05);
 
-    if ((isDiscontinuousNext || (isPreStory && isLoop)) && mediaTime >= curMediaEnd - 0.022) {
+    const lookahead = getBoundaryCutLookahead(resolveRationalFps(draft));
+    if ((isDiscontinuousNext || (isPreStory && isLoop)) && mediaTime >= curMediaEnd - lookahead) {
         if (isLoop) {
             return { kind: 'transition', nextTimelineTime: cur.start, targetMediaTime: cur.mediaStart };
         }

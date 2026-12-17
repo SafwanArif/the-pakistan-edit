@@ -1,7 +1,4 @@
-:where(:root) {
-  interpolate-size: allow-keywords;
-}
-
+@layer reset {
 /* Zero-Specificity Base Reset & Accessibility Defaults */
 :where(*, ::before, ::after) {
   box-sizing: border-box;
@@ -71,4 +68,5 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
 }

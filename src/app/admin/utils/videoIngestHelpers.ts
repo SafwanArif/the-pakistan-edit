@@ -1,19 +1,23 @@
 import {
     createDefaultVideoDraft,
+    DEFAULT_OUTRO_CTA,
     ensureUniqueSceneIds,
     getDefaultVideoFraming,
+    LEGACY_DEFAULT_OUTRO_CTA,
     type SourceMediaInfo,
     type VideoAspectRatio,
     type VideoDraft,
     type VideoFraming,
 } from "@/types/news";
 import { revokeBlobUrl } from "@/utils/idUtils";
+import { sanitizeHydratedKeyframes } from "@/utils/videoKeyframes";
 import { postFormDataNdjson } from "./ndjsonStream";
 
 /** Clears clip-specific state (subtitles, keyframes, star cues, master clipStartOffsets, probe metadata) when loading a new video. */
 export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => ({
     ...draft,
     subtitles: [],
+    secondarySubtitles: undefined,
     keyframes: [],
     starCues: undefined,
     sheenCues: undefined,
@@ -145,6 +149,9 @@ export const normalizeHydratedVideoDraft = (
         ...savedDraft,
         aspectRatio: savedDraft.aspectRatio === "1:1" ? "16:9" : (savedDraft.aspectRatio ?? baseDraft.aspectRatio),
     };
+    if (draft.outroCta === LEGACY_DEFAULT_OUTRO_CTA) {
+        draft.outroCta = DEFAULT_OUTRO_CTA;
+    }
     const defaultFramingByRatio: Partial<Record<VideoAspectRatio, VideoFraming>> = {
         ...baseDraft.defaultFramingByRatio,
         ...savedDraft.defaultFramingByRatio,
@@ -172,9 +179,7 @@ export const normalizeHydratedVideoDraft = (
                 : s
         );
     }
-    draft.keyframes = Array.isArray(draft.keyframes) && draft.keyframes.length
-        ? draft.keyframes.toSorted((a, b) => a.time - b.time)
-        : [];
+    draft.keyframes = sanitizeHydratedKeyframes(draft.keyframes, draft.aspectRatio);
     draft.starCues = Array.isArray(draft.starCues) && draft.starCues.length
         ? draft.starCues.toSorted((a, b) => a.time - b.time)
         : undefined;

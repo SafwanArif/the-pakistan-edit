@@ -305,7 +305,11 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
         };
         rafId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(rafId);
-    }, [animateWordmark, showWordmark, wordmarkClipOn, externalDriveRef, readSheenRefs]);
+    }, [
+        animateWordmark, showWordmark, wordmarkClipOn, externalDriveRef, readSheenRefs,
+        motionConfig?.enableLogo, motionConfig?.enableWordmark,
+        motionConfig?.starScale, motionConfig?.sheenDirection, motionConfig?.sheenCues?.length,
+    ]);
 
     useLayoutEffect(() => {
         if (animateWordmark) return;

@@ -156,4 +156,35 @@ describe("trimPngTransparentBorder — auto-trimming transparent flag borders", 
         const result = trimPngTransparentBorder(tightPng);
         expect(result).toBe(tightPng);
     });
+
+    it("rejects corrupted CRCs, missing IEND, invalid PLTE, and preserves sRGB color profile chunks", () => {
+        const W = 8;
+        const H = 8;
+        const raw = Buffer.alloc((W * 4 + 1) * H, 0);
+        for (let y = 2; y < 6; y++) {
+            for (let x = 2; x < 6; x++) {
+                const px = y * (W * 4 + 1) + 1 + x * 4;
+                raw[px] = 17; raw[px + 1] = 87; raw[px + 2] = 64; raw[px + 3] = 255;
+            }
+        }
+        const srgbChunk = makeChunk("sRGB", Buffer.from([0]));
+        const valid = encodeTestPng(W, H, 6, raw, [srgbChunk]);
+        const trimmed = trimPngTransparentBorder(valid);
+        expect(trimmed.includes(Buffer.from("sRGB", "ascii"))).toBe(true);
+        expect(trimmed.readUInt32BE(16)).toBe(4);
+        expect(trimmed.readUInt32BE(20)).toBe(4);
+
+        // Corrupt last byte of IHDR CRC -> returns original Buffer untouched
+        const badCrc = Buffer.from(valid);
+        badCrc[8 + 4 + 13 + 3]! ^= 0xff;
+        expect(trimPngTransparentBorder(badCrc)).toBe(badCrc);
+
+        // Missing IEND chunk -> returns original Buffer untouched
+        const noIend = valid.subarray(0, valid.byteLength - 12);
+        expect(trimPngTransparentBorder(noIend)).toBe(noIend);
+
+        // Invalid PLTE length (not divisible by 3) -> returns original Buffer untouched
+        const badPlte = encodeTestPng(W, H, 3, Buffer.alloc((W + 1) * H, 0), [makeChunk("PLTE", Buffer.from([1, 2, 3, 4]))]);
+        expect(trimPngTransparentBorder(badPlte)).toBe(badPlte);
+    });
 });

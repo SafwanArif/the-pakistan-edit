@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { clamp, type DetectedCropRect, type SourceMediaInfo } from "@/types/news";
+import { clamp, type DetectedCropRect, type SourceMediaInfo, type TranscribeLanguageMode } from "@/types/news";
+import { extractIngestMediaId } from "@/utils/idUtils";
 import { parseRationalFps } from "@/utils/mediaClock";
 
 export const CACHE_DIR = path.join(process.cwd(), ".next", "cache", "tpe-videos");
@@ -226,12 +227,6 @@ export const createNdjsonResponse = (
             "X-Accel-Buffering": "no",
         },
     });
-};
-
-/** Resolves exact and nominal broadcast FPS from `avg_frame_rate` / `r_frame_rate` with `> 125` timebase protection. */
-export const parseVideoFrameRate = (avgRate?: string, rRate?: string): { exactFps: number; nominalFps: number } => {
-    const { exactFps, nominalFps } = parseRationalFps(avgRate, rRate);
-    return { exactFps, nominalFps };
 };
 
 /** Classifies sorted frame PTS values as CFR vs VFR using a 2ms tolerance around the median frame interval. */
@@ -471,7 +466,7 @@ export const fileExists = async (filePath: string): Promise<boolean> => {
 export const resolveCachedVideoPath = async (rawUrl?: string): Promise<string | null> => {
     if (!rawUrl) return null;
     try {
-        const id = new URL(rawUrl, "http://localhost").searchParams.get("id") || "";
+        const id = extractIngestMediaId(rawUrl) || "";
         if (!SAFE_MEDIA_ID_RE.test(id)) return null;
         const full = path.join(CACHE_DIR, path.basename(id));
         const st = await fs.promises.stat(full).catch(() => null);
@@ -686,17 +681,19 @@ export interface IngestFfmpegArgsOptions {
     outputPath: string;
     sidecarPath?: string;
     stripEditList: boolean;
-    preserveEditListSync?: boolean;
     syncAudioFilter?: boolean;
     trimStartSec?: number;
     isMkv: boolean;
     startTime: number;
     canCopyVideo: boolean;
     rawVideoCodec: string;
+    isHdr?: boolean;
     copyAudio: boolean;
     inlineAudioSidecar: boolean;
     audioChannels?: number;
 }
+
+const INGEST_HDR_TONEMAP_VF = "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
 
 /** Builds deterministic FFmpeg remux/transcode arguments for ingested `.mp4`, `.mov`, `.webm`, `.mkv`, and `.m4v` files. */
 export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] => {
@@ -714,7 +711,10 @@ export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] =
         "-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn",
         ...(opts.canCopyVideo
             ? ["-c:v", "copy", ...(opts.rawVideoCodec === "hevc" ? ["-tag:v", "hvc1"] : [])]
-            : ["-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]),
+            : [
+                ...(opts.isHdr ? ["-vf", INGEST_HDR_TONEMAP_VF] : []),
+                "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p",
+            ]),
         ...(opts.copyAudio
             ? ["-c:a", "copy"]
             : [
@@ -877,13 +877,14 @@ export const parseFfmpegSilences = (stderr: string, totalDurationSec: number): S
 export const buildSpeechChunksFromSilence = (
     silences: readonly SpeechWindow[],
     totalDurationSec: number,
-    opts?: { maxChunkSec?: number; hardSplitSilenceSec?: number; padSec?: number; minSpeechSec?: number }
+    opts?: { maxChunkSec?: number; hardSplitSilenceSec?: number; padSec?: number; minSpeechSec?: number; subdivideLongSpans?: boolean }
 ): SpeechWindow[] => {
     if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) return [];
     const maxChunkSec = opts?.maxChunkSec ?? 24;
     const hardSplitSilenceSec = opts?.hardSplitSilenceSec ?? 1.6;
     const padSec = opts?.padSec ?? 0.25;
     const minSpeechSec = opts?.minSpeechSec ?? 0.15;
+    const subdivideLongSpans = Boolean(opts?.subdivideLongSpans);
 
     const mergedSilences: SpeechWindow[] = [];
     const sortedSilences = silences
@@ -931,11 +932,73 @@ export const buildSpeechChunksFromSilence = (
             cur.start = mid;
         }
     }
-    if (padded.length === 1 && padded[0]!.start < 1.2 && totalDurationSec - padded[0]!.end < 1.2 && totalDurationSec <= 28) {
+    if (
+        padded.length === 1
+        && padded[0]!.start < 1.2
+        && totalDurationSec - padded[0]!.end < 1.2
+        && totalDurationSec <= 28
+        && (!subdivideLongSpans || totalDurationSec <= maxChunkSec + 0.5)
+    ) {
         return [{ start: 0, end: roundSecMs(totalDurationSec) }];
     }
-    return padded.map((w) => ({ start: roundSecMs(w.start), end: roundSecMs(w.end) }));
+    const result: SpeechWindow[] = [];
+    for (const w of padded) {
+        const dur = w.end - w.start;
+        if (subdivideLongSpans && dur > maxChunkSec + 0.5) {
+            const count = Math.ceil(dur / maxChunkSec);
+            const step = dur / count;
+            for (let k = 0; k < count; k++) {
+                const start = w.start + k * step;
+                const end = k === count - 1 ? w.end : w.start + (k + 1) * step;
+                result.push({ start: roundSecMs(start), end: roundSecMs(end) });
+            }
+        } else {
+            result.push({ start: roundSecMs(w.start), end: roundSecMs(w.end) });
+        }
+    }
+    return result;
 };
+
+/** Ordered preference list of local Whisper GGML models (best accuracy/speed first). */
+export const WHISPER_MODEL_PRIORITY = [
+    "ggml-large-v3-turbo.bin",
+    "ggml-large-v3-turbo-q8_0.bin",
+    "ggml-large-v3-turbo-q5_0.bin",
+    "ggml-medium.bin",
+    "ggml-small.bin",
+    "ggml-base.bin",
+    "ggml-tiny.bin",
+] as const;
+
+/** Ordered preference list of local Whisper GGML models for English (fast full-precision fp16 `small` first). */
+export const WHISPER_ENGLISH_MODEL_PRIORITY = [
+    "ggml-small.bin",
+    "ggml-medium.bin",
+    "ggml-large-v3-turbo.bin",
+    "ggml-large-v3-turbo-q8_0.bin",
+    "ggml-large-v3-turbo-q5_0.bin",
+    "ggml-base.bin",
+    "ggml-tiny.bin",
+] as const;
+
+/** Picks the highest-priority installed Whisper model filename for the requested language (`small` for `en`, `large-v3-turbo` for `ur`). */
+export const selectWhisperModelFilename = (
+    availableFiles: readonly string[],
+    mode: TranscribeLanguageMode = "ur"
+): string | null => {
+    const byLower = new Map<string, string>();
+    for (const f of availableFiles) byLower.set(path.basename(f).toLowerCase(), f);
+    const priority = mode === "en" ? WHISPER_ENGLISH_MODEL_PRIORITY : WHISPER_MODEL_PRIORITY;
+    for (const mod of priority) {
+        const hit = byLower.get(mod.toLowerCase());
+        if (hit) return hit;
+    }
+    return null;
+};
+
+/** Builds whisper-cli language/context flags (`-mc 0` stops decoder loops in Urdu; avoids non-ASCII `--prompt` argv corruption on Windows). */
+export const buildWhisperLanguageFlags = (mode: TranscribeLanguageMode): string[] =>
+    mode === "ur" ? ["-l", "ur", "-mc", "0"] : ["-l", "en"];
 
 /** Maps a Whisper GGML model filename to its native `-dtw` token-alignment preset (`null` if unknown). */
 export const resolveWhisperDtwPreset = (modelFilename: string): string | null => {

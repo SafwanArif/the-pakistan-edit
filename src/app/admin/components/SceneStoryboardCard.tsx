@@ -15,14 +15,15 @@ import {
     type VideoKeyframe,
 } from "@/types/news";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
-import { stopEventPropagation, isSafeMediaUrl } from "../utils/domUtils";
+import { isInteractiveTarget, stopEventPropagation, isSafeMediaUrl } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { ClipOffsetTrimmer, HookGlyph } from "./ClipOffsetTrimmer";
 import { FadePresetControl, SceneChecklistPopover } from "./SceneChecklistPopover";
+import { SceneHeadingTimingPopover } from "./SceneHeadingTimingPopover";
 import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { useNativePopover } from "./EditorialTools";
-import { ChecklistIcon, CloseIcon, UploadIcon } from "@/components/icons/TPEIcons";
+import { ChecklistIcon, CloseIcon, EyeIcon, EyeOffIcon, UploadIcon } from "@/components/icons/TPEIcons";
 
 const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = ({ value, sceneId, onCommit }) => {
     const buffered = useBufferedInput({
@@ -102,6 +103,11 @@ interface SceneStoryboardCardProps {
     cardSubs: SubtitleSegment[];
     isSubsOpen: boolean;
     checklistDraft?: VideoDraft;
+    canMoveUp?: boolean;
+    canMoveDown?: boolean;
+    canHide?: boolean;
+    isUsedByHook?: boolean;
+    hookSourceLabel?: string;
     onChecklistOpenChange?: (sceneId: string, open: boolean) => void;
     onSeekTo: (time: number) => void;
     onScrubStart?: () => void;
@@ -109,6 +115,8 @@ interface SceneStoryboardCardProps {
     onScrubEnd?: (finalTime: number) => void;
     onUpdateScene: (index: number, patch: Partial<TimelineScene>) => void;
     onDeleteScene: (index: number) => void;
+    onToggleHide?: (index: number) => void;
+    onMoveScene?: (index: number, direction: -1 | 1) => void;
     onSetOffset: (sceneIdx: number, nextOffset?: number, snapToStart?: boolean) => void;
     onSetSceneDuration: (sceneIdx: number, nextDuration: number, snapToEnd?: boolean) => void;
     onToggleSubs: (index: number) => void;
@@ -175,6 +183,11 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     cardSubs,
     isSubsOpen,
     checklistDraft,
+    canMoveUp = false,
+    canMoveDown = false,
+    canHide = true,
+    isUsedByHook = false,
+    hookSourceLabel,
     onChecklistOpenChange,
     onSeekTo,
     onScrubStart,
@@ -182,6 +195,8 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     onScrubEnd,
     onUpdateScene,
     onDeleteScene,
+    onToggleHide,
+    onMoveScene,
     onSetOffset,
     onSetSceneDuration,
     onToggleSubs,
@@ -199,8 +214,11 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     const handleSeekSub = (ms: number) => onSeekSceneSubtitle(idx, ms);
 
     const isCustomVid = isCustomVideoScene(scene);
-    const hasCardSubtitles = isCustomVid ? cardSubs.length > 0 : hasSubtitles;
-    const cardCcOn = shouldShowSceneSubtitles(scene, globalShowSubtitles);
+    const isLinkedHook = Boolean(hookSourceLabel);
+    const hasCardSubtitles = isCustomVid || isLinkedHook ? cardSubs.length > 0 : hasSubtitles;
+    const cardCcOn = isLinkedHook
+        ? (cardSubs.length > 0 && (scene.showSubtitles !== undefined ? scene.showSubtitles : globalShowSubtitles))
+        : shouldShowSceneSubtitles(scene, globalShowSubtitles);
     const isVideoMode = (scene.mediaType || 'video') === 'video';
     const maxDur = Math.max(180, Math.ceil(videoDuration || 0));
     const checklistTitle = idx === 0
@@ -214,6 +232,53 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
         if (next !== scene.duration) onUpdateScene(idx, { duration: next });
     };
 
+    if (scene.hidden) {
+        return (
+            <div
+                role="group"
+                aria-roledescription="slide"
+                aria-label={`${sceneLabel} (hidden), scene ${idx + 1} of ${carouselItemCount}`}
+                className="tpe-storyboard-card tpe-storyboard-slide tpe-scene-card"
+                data-active="false"
+                data-hidden="true"
+                style={{ "--role-color": roleColor } as React.CSSProperties}
+            >
+                <div className="tpe-row-between tpe-scene-card-row">
+                    <div className="tpe-flex-row tpe-scene-card-head-left">
+                        <span className="tpe-scene-card-label">{sceneLabel}</span>
+                        <span className="tpe-scene-hidden-pill">HIDDEN</span>
+                        {isUsedByHook && (
+                            <span className="tpe-scene-hook-src-pill" title="Hidden from timeline, still supplying footage & captions to Hook">
+                                HOOK SRC
+                            </span>
+                        )}
+                        <span className="tpe-tabular-nums tpe-scene-hidden-dur">
+                            {scene.duration}s{scene.mediaName ? ` · ${scene.mediaName}` : ""}
+                        </span>
+                    </div>
+                    <div className="tpe-flex-row tpe-rel tpe-scene-card-actions">
+                        {onToggleHide && (
+                            <button
+                                type="button"
+                                aria-pressed="true"
+                                aria-label={`Show ${sceneLabel} in timeline`}
+                                onClick={() => onToggleHide(idx)}
+                                className="tpe-asset-btn tpe-icon-btn tpe-scene-vis-btn"
+                                data-hidden="true"
+                                title={`Show ${sceneLabel} in timeline`}
+                            >
+                                <EyeOffIcon />
+                            </button>
+                        )}
+                        {canDelete && (
+                            <button type="button" aria-label={`Delete ${sceneLabel} scene`} onClick={() => onDeleteScene(idx)} className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn" title="Delete scene"><CloseIcon width={16} height={16} /></button>
+                        )}
+                    </div>
+                </div>
+            </div>
+        );
+    }
+
     return (
         <div
             role="group"
@@ -222,7 +287,10 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
             aria-current={isSceneActive ? "step" : undefined}
             className="tpe-storyboard-card tpe-storyboard-slide tpe-scene-card"
             data-active={isSceneActive}
-            onClick={() => { if (bounds && !isSceneActive) onSeekTo(bounds.start); }}
+            onClick={(e) => {
+                if (!bounds || isSceneActive || isInteractiveTarget(e.target)) return;
+                onSeekTo(bounds.start);
+            }}
             style={{ "--role-color": roleColor } as React.CSSProperties}
         >
             <div className="tpe-row-between tpe-scene-card-row">
@@ -240,9 +308,38 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         <span className="tpe-scene-card-label">{sceneLabel}</span>
                     )}
                     {isSceneActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
+                    {hookSourceLabel && (
+                        <span className="tpe-scene-hook-src-pill" title={`Pulling footage from ${hookSourceLabel}`}>
+                            FROM {hookSourceLabel}
+                        </span>
+                    )}
                 </div>
 
-                <div className="tpe-flex-row tpe-rel tpe-scene-card-actions" onClick={stopEventPropagation}>
+                <div className="tpe-flex-row tpe-rel tpe-scene-card-actions">
+                    {(canMoveUp || canMoveDown) && onMoveScene && (
+                        <div className="tpe-mode-cluster tpe-scene-reorder-cluster" role="group" aria-label={`Reorder ${sceneLabel}`}>
+                            <button
+                                type="button"
+                                disabled={!canMoveUp}
+                                aria-label={`Move ${sceneLabel} up`}
+                                onClick={() => onMoveScene(idx, -1)}
+                                className="tpe-mode-btn tpe-scene-reorder-btn"
+                                title={canMoveUp ? `Move ${sceneLabel} earlier in timeline` : "Already first body card"}
+                            >
+                                ↑
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!canMoveDown}
+                                aria-label={`Move ${sceneLabel} down`}
+                                onClick={() => onMoveScene(idx, 1)}
+                                className="tpe-mode-btn tpe-scene-reorder-btn"
+                                title={canMoveDown ? `Move ${sceneLabel} later in timeline` : "Already last card"}
+                            >
+                                ↓
+                            </button>
+                        </div>
+                    )}
                     {(idx === 0 || isReHook || isSetup) && (
                         <>
                             <button
@@ -382,6 +479,19 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                         <button type="button" aria-pressed={isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={isVideoMode} onClick={() => { if (!isVideoMode) onUpdateScene(idx, { mediaType: 'video' }); }} title="Loop native video footage">🎬 VIDEO</button>
                         <button type="button" aria-pressed={!isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={!isVideoMode} onClick={() => { if (isVideoMode) onUpdateScene(idx, { mediaType: 'image' }); }} title="Kinetic Ken Burns drift (100% to 104% continuous zoom)">🖼️ PHOTO</button>
                     </div>
+                    {onToggleHide && (
+                        <button
+                            type="button"
+                            disabled={!canHide}
+                            aria-pressed="false"
+                            aria-label={`Hide ${sceneLabel} from timeline`}
+                            onClick={() => onToggleHide(idx)}
+                            className="tpe-asset-btn tpe-icon-btn tpe-scene-vis-btn"
+                            title={canHide ? `Hide ${sceneLabel} from timeline (keeps footage & hook links)` : "At least one scene must stay visible"}
+                        >
+                            <EyeIcon />
+                        </button>
+                    )}
                     {canDelete && (
                         <button type="button" aria-label={`Delete ${sceneLabel} scene`} onClick={() => onDeleteScene(idx)} className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn" title="Delete scene"><CloseIcon width={16} height={16} /></button>
                     )}
@@ -389,7 +499,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
             </div>
 
             {/* Duration Timer & Actions */}
-            <div className="tpe-row-between tpe-scene-card-row" onClick={stopEventPropagation}>
+            <div className="tpe-row-between tpe-scene-card-row">
                 <div className="tpe-flex-row tpe-scene-dur-group">
                     <button type="button" disabled={scene.duration <= 2} aria-label="Decrease duration 1s" onClick={() => stepDuration(-1)} className="tpe-asset-btn tpe-icon-btn tpe-scene-dur-step" title="Decrease 1s">-</button>
                     <div className="tpe-scene-dur-box">
@@ -400,6 +510,15 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                 </div>
                 <div className="tpe-flex-row tpe-scene-meta-actions">
                     {!isVideoMode && <span className="tpe-scene-kb-badge">KEN BURNS ✨</span>}
+                    <SceneHeadingTimingPopover
+                        scene={scene}
+                        sceneLabel={sceneLabel}
+                        isSceneActive={isSceneActive}
+                        localTime={localTime}
+                        sceneStart={bounds?.start}
+                        liveClock={liveClock}
+                        onUpdate={handleChecklistUpdate}
+                    />
                     {Boolean(hasCardSubtitles && bounds) && (
                         <button
                             type="button"
@@ -489,7 +608,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                     clipDuration={clipDuration ?? videoDuration}
                     mediaStart={mediaStart}
                     loopAnchorStart={loopAnchorStart}
-                    isWaveformMuted={!isVideoMode || Boolean(scene.mediaUrl) || Boolean(scene.muteAudio)}
+                    isWaveformMuted={!isVideoMode || Boolean(scene.mediaUrl) || isLinkedHook || Boolean(scene.muteAudio)}
                     onSeek={onSeekTo}
                     onScrubStart={onScrubStart}
                     onScrubMove={onScrubMove}
@@ -560,11 +679,16 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.globalShowSubtitles === next.globalShowSubtitles
     && prev.keyframes === next.keyframes
     && prev.localTime === next.localTime
-    && prev.currentMediaTime === next.currentMediaTime
+    && (prev.currentMediaTime === next.currentMediaTime || (!prev.isSceneActive && !next.isSceneActive && prev.scene.clipStartOffset !== undefined && next.scene.clipStartOffset !== undefined))
     && prev.liveClock === next.liveClock
     && prev.isPlaying === next.isPlaying
     && prev.isSubsOpen === next.isSubsOpen
     && prev.checklistDraft === next.checklistDraft
+    && prev.canMoveUp === next.canMoveUp
+    && prev.canMoveDown === next.canMoveDown
+    && prev.canHide === next.canHide
+    && prev.isUsedByHook === next.isUsedByHook
+    && prev.hookSourceLabel === next.hookSourceLabel
     && prev.onChecklistOpenChange === next.onChecklistOpenChange
     && areFadesEqual(prev.rf, next.rf)
     && areSubArraysEqual(prev.cardSubs, next.cardSubs)
@@ -574,6 +698,8 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.onScrubEnd === next.onScrubEnd
     && prev.onUpdateScene === next.onUpdateScene
     && prev.onDeleteScene === next.onDeleteScene
+    && prev.onToggleHide === next.onToggleHide
+    && prev.onMoveScene === next.onMoveScene
     && prev.onSetOffset === next.onSetOffset
     && prev.onSetSceneDuration === next.onSetSceneDuration
     && prev.onToggleSubs === next.onToggleSubs

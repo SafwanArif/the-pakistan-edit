@@ -1,7 +1,8 @@
 import {
+    HEADING_ENTER_OFFSET_PX, HEADING_EXIT_OFFSET_PX,
     canCarryOutroAudio, clamp, frameDurationSec, frameToTime, getAudioSampleCount, rationalFromFloat, rationalToFfmpegRate,
-    resolveAudioBoundaryModes, resolveSceneFade, resolveVideoGrade, timeToFrame,
-    type DetectedCropRect, type RationalFps, type TimelineScene, type VideoDraft,
+    resolveAudioBoundaryModes, resolveSceneFade, resolveSceneHeadingTiming, resolveVideoGrade, timeToFrame,
+    type DetectedCropRect, type RationalFps, type ResolvedHeadingTiming, type TimelineScene, type VideoDraft,
 } from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
 import { buildAudioFadeFilters, buildSceneFramingPlan, foldPiecewiseTimeExpr } from "./ffmpegFilters";
@@ -16,7 +17,9 @@ interface SceneFilterContext {
     width: number;
     height: number;
     targetFps: number;
+    rationalFps?: RationalFps;
     fpsRatio?: string;
+    videoInputPreNormalizedFps?: boolean;
     frameCount?: number;
     sampleCount?: number;
     is45: boolean;
@@ -28,6 +31,8 @@ interface SceneFilterContext {
     srcIsHdr?: boolean;
     mediaIdx: number;
     overlayLabel: string;
+    headingOverlayLabel?: string;
+    carryOutroAudio?: boolean;
     customLoopVideoSource: string | null;
     customLoopAudioSource: string | null;
     loopTrim: string;
@@ -148,39 +153,51 @@ const buildSpriteCropFilter = (
     return `[${inputIdx}:v]format=rgba,${loopChain}${cropExpr}[${outLabel}]`;
 };
 
-const wrapCueWindowExpr = (
-    baseExpr: string,
-    cues: readonly number[] | undefined,
-    duration: number,
-    buildFrameExpr: (startStr: string) => string
-): string => {
-    if (!cues?.length || !Number.isFinite(duration) || duration <= 0) return baseExpr;
-    let expr = baseExpr;
-    const limit = Math.min(cues.length, 64);
-    for (let i = limit - 1; i >= 0; i--) {
-        const raw = cues[i];
-        if (typeof raw !== "number" || !Number.isFinite(raw)) continue;
-        const start = Math.max(0, raw);
+const buildEmblemIndexExpr = (meta: EmblemSpriteMeta): string => {
+    const maxActive = Math.max(1, meta.frameCount - 1);
+    const limit = Math.min(meta.cues.length, 64);
+    const sorted = meta.cues
+        .slice(0, limit)
+        .filter((c): c is number => typeof c === "number" && Number.isFinite(c))
+        .map((c) => Math.max(0, c))
+        .sort((a, b) => a - b);
+    let expr = "0";
+    // Wrap ascending so the most recently triggered cue sits outermost and overrides earlier overlapping cues
+    for (let i = 0; i < sorted.length; i++) {
+        const start = sorted[i]!;
         const startStr = start.toFixed(3);
-        const endStr = (start + duration).toFixed(3);
-        // Half-open [start, end) prevents holding the final animated frame 1 extra video frame
-        expr = `if(gte(t,${startStr})*lt(t,${endStr}),${buildFrameExpr(startStr)},${expr})`;
+        // Match preview (`local >= 0.005`) so t=0 stays on resting gold dot Frame 0
+        const winStartStr = start < 0.005 ? "0.005" : startStr;
+        const endStr = (start + meta.cueDuration).toFixed(3);
+        expr = `if(gte(t,${winStartStr})*lt(t,${endStr}),min(${maxActive},max(1,floor((t-${startStr})*${meta.fps})+1)),${expr})`;
     }
     return expr;
 };
 
-const buildEmblemIndexExpr = (meta: EmblemSpriteMeta): string => {
-    const maxActive = Math.max(1, meta.frameCount - 1);
-    return wrapCueWindowExpr("0", meta.cues, meta.cueDuration, (s) => `min(${maxActive},max(1,floor((t-${s})*${meta.fps})+1))`);
-};
-
 const buildWordmarkIndexExpr = (meta: WordmarkSpriteMeta): string => {
-    const applySheen = (base: string, cues: readonly number[] | undefined, startIdx: number | undefined): string => {
-        if (meta.sheenFrames <= 0 || startIdx === undefined) return base;
-        const maxIdx = startIdx + meta.sheenFrames - 1;
-        return wrapCueWindowExpr(base, cues, meta.sheenDuration, (s) => `min(${maxIdx},max(${startIdx},${startIdx}+floor((t-${s})*${meta.fps})))`);
-    };
-    let expr = applySheen(applySheen(String(meta.restIndex), meta.rtlSheenCues, meta.rtlSheenStartIndex), meta.sheenCues, meta.sheenStartIndex);
+    const combined: Array<{ time: number; startIdx: number }> = [];
+    if (meta.sheenFrames > 0) {
+        if (meta.sheenStartIndex !== undefined && Array.isArray(meta.sheenCues)) {
+            for (const c of meta.sheenCues.slice(0, 64)) {
+                if (typeof c === "number" && Number.isFinite(c)) combined.push({ time: Math.max(0, c), startIdx: meta.sheenStartIndex });
+            }
+        }
+        if (meta.rtlSheenStartIndex !== undefined && Array.isArray(meta.rtlSheenCues)) {
+            for (const c of meta.rtlSheenCues.slice(0, 64)) {
+                if (typeof c === "number" && Number.isFinite(c)) combined.push({ time: Math.max(0, c), startIdx: meta.rtlSheenStartIndex });
+            }
+        }
+    }
+    combined.sort((a, b) => a.time - b.time);
+    let expr = String(meta.restIndex);
+    // Wrap ascending so the most recently triggered sheen cue sits outermost (matches starMorphMath.ts)
+    for (let i = 0; i < combined.length; i++) {
+        const entry = combined[i]!;
+        const startStr = entry.time.toFixed(3);
+        const endStr = (entry.time + meta.sheenDuration).toFixed(3);
+        const maxIdx = entry.startIdx + meta.sheenFrames - 1;
+        expr = `if(gte(t,${startStr})*lt(t,${endStr}),min(${maxIdx},max(${entry.startIdx},${entry.startIdx}+floor((t-${startStr})*${meta.fps}))),${expr})`;
+    }
     if (meta.enableWipe && meta.wipeFrames > 0) {
         const wipeDur = (meta.wipeFrames / meta.fps).toFixed(3);
         expr = `if(lt(t,${wipeDur}),min(${meta.wipeFrames - 1},max(0,floor(t*${meta.fps}))),${expr})`;
@@ -351,15 +368,67 @@ export const buildProgressBarFilters = (
     };
 };
 
+/** Builds 1:1 FFmpeg alpha + Y-lift filters matching `evaluateHeadingPresenceInto` for timed scene headings. */
+export function buildHeadingOverlayFilters(
+    baseLabel: string,
+    headingLabel: string,
+    outLabel: string,
+    index: number,
+    timing: ResolvedHeadingTiming,
+    fpsRatio: string,
+    targetFps: number,
+    sceneFrames: number
+): string[] {
+    const startStr = timing.start.toFixed(4);
+    const endStr = timing.end.toFixed(4);
+    // Half-open [start, end) prevents 1-frame overshoot on cut transitions
+    const enableExpr = `gte(t,${startStr})*lt(t,${endStr})`;
+    const hasAlphaFade = timing.inDur > 0 || timing.outDur > 0;
+    const filters: string[] = [];
+
+    let srcPad = headingLabel;
+    if (hasAlphaFade) {
+        const animPad = `hd_anim_${index}`;
+        const trimFrames = Math.min(Math.max(2, sceneFrames), Math.max(2, Math.ceil((timing.end + 0.15) * targetFps)));
+        const fades: string[] = [];
+        if (timing.inDur > 0) fades.push(`fade=t=in:st=${startStr}:d=${timing.inDur.toFixed(4)}:alpha=1`);
+        if (timing.outDur > 0) fades.push(`fade=t=out:st=${Math.max(0, timing.end - timing.outDur).toFixed(4)}:d=${timing.outDur.toFixed(4)}:alpha=1`);
+        filters.push(
+            `[${headingLabel}]loop=loop=-1:size=1:start=0,fps=fps=${fpsRatio}:round=near,trim=end_frame=${trimFrames},setpts=PTS-STARTPTS,${fades.join(",")}[${animPad}]`
+        );
+        srcPad = animPad;
+    }
+
+    let yExpr = "0";
+    if (timing.style === "lift" && hasAlphaFade) {
+        const terms: string[] = [];
+        if (timing.inDur > 0) {
+            const sInStr = (timing.start + timing.inDur).toFixed(4);
+            const inDStr = timing.inDur.toFixed(4);
+            terms.push(`between(t,${startStr},${sInStr})*${HEADING_ENTER_OFFSET_PX}*pow(max(0,1-(t-${startStr})/${inDStr}),3)`);
+        }
+        if (timing.outDur > 0) {
+            const eOutStr = Math.max(0, timing.end - timing.outDur).toFixed(4);
+            const outDStr = timing.outDur.toFixed(4);
+            terms.push(`between(t,${eOutStr},${endStr})*(${HEADING_EXIT_OFFSET_PX})*(1-cos(PI*(t-${eOutStr})/${outDStr}))/2`);
+        }
+        if (terms.length) yExpr = `'${terms.join("+")}'`;
+    }
+
+    const eofTail = hasAlphaFade ? "eof_action=pass" : "eof_action=repeat:repeatlast=1";
+    filters.push(`[${baseLabel}][${srcPad}]overlay=x=0:y=${yExpr}:enable='${enableExpr}':format=auto:alpha=straight:${eofTail},${OVERLAY_OUTPUT_TAIL}[${outLabel}]`);
+    return filters;
+}
+
 /** Builds the FFmpeg filtergraph stages for a single scene (4:5 ambient spill or 9:16/16:9 full bleed, fade, overlay, audio). */
 export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: string[]; vMap: string; aMap: string } {
     const {
         index: i, scenes, draft, start, duration, width: W, height: H, targetFps,
         is45, isImage, srcWidth, srcHeight, srcHasAudio, srcIsHdr,
-        mediaIdx, overlayLabel, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
+        mediaIdx, overlayLabel, headingOverlayLabel, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,
     } = ctx;
 
-    const rationalFps: RationalFps = rationalFromFloat(targetFps, 30);
+    const rationalFps: RationalFps = ctx.rationalFps ?? rationalFromFloat(targetFps, 30);
     const fpsExpr = ctx.fpsRatio || rationalToFfmpegRate(rationalFps);
     const frameCount = ctx.frameCount && ctx.frameCount > 0 ? Math.round(ctx.frameCount) : Math.max(1, timeToFrame(duration, rationalFps, "nearest"));
     const dur = Math.max(0.05, Number.isFinite(duration) ? duration : frameToTime(frameCount, rationalFps));
@@ -394,7 +463,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     // Always setpts=PTS-STARTPTS BEFORE fps=round=near, then hard-cap at exact frameCount for zero concat drift
     const mediaPrep = isImage
         ? `fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${gradeFilter}`
-        : `${loopTrim}setpts=PTS-STARTPTS,fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${gradeFilter}`;
+        : `${loopTrim}setpts=PTS-STARTPTS,${ctx.videoInputPreNormalizedFps ? "" : `fps=fps=${fpsExpr}:round=near,`}trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${gradeFilter}`;
     const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {
@@ -494,10 +563,26 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const vFaded = fadeParts.length ? `v_fad_${i}` : vLabel;
     if (fadeParts.length) filters.push(`[${vLabel}]${fadeParts.join(",")}[${vFaded}]`);
 
-    // Lock all scene branding & editorial overlays at 100% opacity from Frame 0 (zero whole-overlay fade-in)
-    filters.push(
-        `[${vFaded}][${overlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
-    );
+    // Composite chrome/scrim underneath optional heading layer (matches preview z-index: topScrim z-6 < heading z-9)
+    if (headingOverlayLabel) {
+        const vChr = `v_chr_${i}`;
+        const headingTiming = resolveSceneHeadingTiming(scenes[i]);
+        filters.push(`[${vFaded}][${overlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1[${vChr}]`);
+        if (headingTiming.isTimed) {
+            filters.push(
+                ...buildHeadingOverlayFilters(vChr, headingOverlayLabel, `v_sc_${i}`, i, headingTiming, fpsExpr, targetFps, frameCount),
+            );
+        } else {
+            // Always consume headingOverlayLabel even if timing falls back to static (prevents unconnected pad crash)
+            filters.push(
+                `[${vChr}][${headingOverlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
+            );
+        }
+    } else {
+        filters.push(
+            `[${vFaded}][${overlayLabel}]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1,${OVERLAY_OUTPUT_TAIL}[v_sc_${i}]`,
+        );
+    }
 
     const aLabel = `a_sc_${i}`;
     const aInputPad = customLoopAudioSource ? `[${customLoopAudioSource}]` : `[${mediaIdx}:a]`;
@@ -506,7 +591,9 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     if (isImage || !srcHasAudio || vol === 0) {
         filters.push(`anullsrc=r=48000:cl=stereo:d=${durStr},atrim=end_sample=${sampleCount}[${aLabel}]`);
     } else {
-        const { inAudioMode, outAudioMode } = resolveAudioBoundaryModes(scenes, i, Boolean(draft.enableOutro), canCarryOutroAudio(draft));
+        const { inAudioMode, outAudioMode } = resolveAudioBoundaryModes(
+            scenes, i, Boolean(draft.enableOutro), ctx.carryOutroAudio ?? canCarryOutroAudio(draft)
+        );
         const aFades = [
             `${aLoopTrim}asetpts=PTS-STARTPTS`, `aresample=48000:resampler=soxr`, `aformat=channel_layouts=stereo`,
             ...buildAudioFadeFilters(vol, dur, inDur, outDur, inAudioMode, outAudioMode),
@@ -517,3 +604,65 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
 
     return { filters, vMap: `[v_sc_${i}]`, aMap: `[${aLabel}]` };
 }
+
+/** True when a multi-pass looped scene needs an `[a_loop_src_i]` audio concat pad. */
+export const shouldAllocateLoopAudioPad = (opts: {
+    hasAudio: boolean;
+    exportAudioVol: number;
+    sceneMuted?: boolean;
+    carryOutroFromThisScene: boolean;
+}): boolean => Boolean(opts.hasAudio && opts.exportAudioVol > 0 && !opts.sceneMuted && !opts.carryOutroFromThisScene);
+
+const isValidSprite = (m: unknown): m is SpriteTrackMeta => {
+    const s = m as Partial<SpriteTrackMeta> | null | undefined;
+    return Boolean(
+        s && typeof s === "object"
+        && Number.isFinite(s.x) && Number.isFinite(s.y)
+        && Number.isFinite(s.cellW) && (s.cellW ?? 0) >= 2 && (s.cellW ?? 0) <= 8192
+        && Number.isFinite(s.cellH) && (s.cellH ?? 0) >= 2 && (s.cellH ?? 0) <= 8192
+        && Number.isInteger(s.cols) && (s.cols ?? 0) >= 1 && (s.cols ?? 0) <= 4096
+        && Number.isInteger(s.frameCount) && (s.frameCount ?? 0) >= 1 && (s.frameCount ?? 0) <= 4096
+        && Number.isFinite(s.fps) && (s.fps ?? 0) >= 1 && (s.fps ?? 0) <= 120
+    );
+};
+
+const isValidCueList = (cues: unknown): cues is number[] =>
+    Array.isArray(cues) && cues.length <= 64 && cues.every((c) => typeof c === "number" && Number.isFinite(c) && c >= 0);
+
+/** Validates emblem sprite metadata sent in an export motion manifest. */
+export const isValidEmblemMeta = (m: unknown): m is EmblemSpriteMeta => {
+    const e = m as Partial<EmblemSpriteMeta> | null | undefined;
+    return isValidSprite(m) && Boolean(e && typeof e.cueDuration === "number" && Number.isFinite(e.cueDuration) && e.cueDuration > 0 && e.cueDuration <= 30 && isValidCueList(e.cues));
+};
+
+/** Validates wordmark sprite metadata and bounds-checks `sheenStartIndex` / `rtlSheenStartIndex`. */
+export const isValidWordmarkMeta = (m: unknown): m is WordmarkSpriteMeta => {
+    const w = m as Partial<WordmarkSpriteMeta> | null | undefined;
+    if (!isValidSprite(m) || !w || typeof w.frameCount !== "number") return false;
+    const fc = w.frameCount;
+    const validIndex = (idx: unknown): idx is number =>
+        typeof idx === "number" && Number.isInteger(idx) && idx >= 0
+        && (w.sheenFrames === 0 ? idx <= fc : idx + (w.sheenFrames ?? 0) <= fc);
+    return (
+        typeof w.restIndex === "number" && Number.isInteger(w.restIndex) && w.restIndex >= 0 && w.restIndex < fc
+        && typeof w.wipeFrames === "number" && Number.isInteger(w.wipeFrames) && w.wipeFrames >= 0 && w.wipeFrames <= fc
+        && typeof w.sheenFrames === "number" && Number.isInteger(w.sheenFrames) && w.sheenFrames >= 0 && w.sheenFrames <= fc
+        && (w.sheenStartIndex === undefined || validIndex(w.sheenStartIndex))
+        && (w.rtlSheenStartIndex === undefined || validIndex(w.rtlSheenStartIndex))
+        && typeof w.sheenDuration === "number" && Number.isFinite(w.sheenDuration) && w.sheenDuration >= 0 && w.sheenDuration <= 30
+        && isValidCueList(w.sheenCues)
+        && (w.rtlSheenCues === undefined || isValidCueList(w.rtlSheenCues))
+    );
+};
+
+/** Validates slash vector motion metadata sent in an export motion manifest. */
+export const isValidSlashMeta = (m: unknown): m is SlashMotionMeta => {
+    const s = m as Partial<SlashMotionMeta> | null | undefined;
+    return Boolean(
+        s && typeof s === "object"
+        && Number.isFinite(s.x1) && Number.isFinite(s.y1)
+        && Number.isFinite(s.x2) && Number.isFinite(s.y2)
+        && Number.isFinite(s.w) && (s.w ?? 0) >= 2 && (s.w ?? 0) <= 8192
+        && Number.isFinite(s.h) && (s.h ?? 0) >= 2 && (s.h ?? 0) <= 8192
+    );
+};

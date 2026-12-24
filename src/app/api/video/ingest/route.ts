@@ -10,6 +10,7 @@ import {
     pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, probeMp4EditListPreroll, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { CROP_DETECT_VERSION, LONG_GOP_PROXY_THRESHOLD_SEC, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
+import { extractIngestMediaId } from "@/utils/idUtils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -287,7 +288,6 @@ const runLosslessVideoIngest = async (
         probeMediaFile(inputPath, { fileSize, signal }),
         stripEditList ? probeMp4EditListPreroll(inputPath, signal) : Promise.resolve({ hasVideoPreroll: false, hasAudioPreroll: false }),
     ]);
-    const gopFps = rawMediaInfo.nominalFps;
     const rawVideoCodec = (rawMediaInfo.videoCodec || "").toLowerCase();
     const videoEmptyEditDelay = stripEditList && rawMediaInfo.hasAudio && (videoStartTime ?? 0) > (audioStartTime ?? 0) + 0.03
         ? (videoStartTime ?? 0)
@@ -312,8 +312,8 @@ const runLosslessVideoIngest = async (
     const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
     const inlineAudioSidecar = Boolean(rawMediaInfo.hasAudio) && effectiveCopyAudio;
     const primaryArgs = buildIngestFfmpegArgs({
-        inputPath, outputPath, sidecarPath, stripEditList, preserveEditListSync, syncAudioFilter, trimStartSec, isMkv, startTime,
-        canCopyVideo, rawVideoCodec, copyAudio: effectiveCopyAudio, inlineAudioSidecar, audioChannels: rawMediaInfo.audioChannels,
+        inputPath, outputPath, sidecarPath, stripEditList, syncAudioFilter, trimStartSec, isMkv, startTime,
+        canCopyVideo, rawVideoCodec, isHdr: rawMediaInfo.isHdr, copyAudio: effectiveCopyAudio, inlineAudioSidecar, audioChannels: rawMediaInfo.audioChannels,
     });
     const runEncode = (args: string[], copyMode: boolean) => spawnExec("ffmpeg", args, {
         signal,
@@ -342,8 +342,8 @@ const runLosslessVideoIngest = async (
             didTranscodeVideo = true;
             didInlineAudioSidecar = false;
             const fallbackArgs = buildIngestFfmpegArgs({
-                inputPath, outputPath, sidecarPath, stripEditList, preserveEditListSync, syncAudioFilter: Boolean(rawMediaInfo.hasAudio), trimStartSec, isMkv, startTime,
-                canCopyVideo: false, rawVideoCodec, copyAudio: false, inlineAudioSidecar: false, audioChannels: rawMediaInfo.audioChannels,
+                inputPath, outputPath, sidecarPath, stripEditList, syncAudioFilter: Boolean(rawMediaInfo.hasAudio), trimStartSec, isMkv, startTime,
+                canCopyVideo: false, rawVideoCodec, isHdr: rawMediaInfo.isHdr, copyAudio: false, inlineAudioSidecar: false, audioChannels: rawMediaInfo.audioChannels,
             });
             await withExportSlot(() => runEncode(fallbackArgs, false), signal);
         }
@@ -356,6 +356,7 @@ const runLosslessVideoIngest = async (
     const outputProbe = await probeMediaFile(outputPath, { signal, timeoutMs: 15_000 });
     const mediaInfo = outputProbe.probeOk ? { ...rawMediaInfo, ...outputProbe.mediaInfo } : rawMediaInfo;
     const probedDurationSec = outputProbe.probeOk && outputProbe.durationSec > 0 ? outputProbe.durationSec : durationSec;
+    const gopFps = mediaInfo.nominalFps;
     const [frameIndex, audioPeaks, detectedCrop] = await Promise.all([
         probeSourceFrameIndex(outputPath, "", gopFps, mediaInfo.exactFps, mediaInfo.fpsNum, mediaInfo.fpsDen, signal),
         mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, probedDurationSec, signal) : Promise.resolve(undefined),
@@ -383,7 +384,6 @@ const runLosslessVideoIngest = async (
             moovBeforeMdat: true,
             container: "mp4",
             detectedCrop,
-            cropChecked: true,
             cropDetectVersion: CROP_DETECT_VERSION,
         },
     };
@@ -450,9 +450,9 @@ const parseByteRange = (rangeHeader: string, totalSize: number): { start: number
 };
 
 const resolveMediaFile = async (request: Request): Promise<{ filePath: string; totalSize: number; contentType: string } | NextResponse> => {
-    const url = new URL(request.url);
-    const id = url.searchParams.get("id") || "";
+    const id = extractIngestMediaId(request.url) || "";
     if (!SAFE_MEDIA_ID_RE.test(id)) return NextResponse.json({ error: "Invalid video id" }, { status: 400 });
+    const url = new URL(request.url);
     const basePath = path.join(CACHE_DIR, path.basename(id));
     if (url.searchParams.get("track") === "audio") {
         const sidecar = await resolveAudioSidecar(basePath);
@@ -637,6 +637,8 @@ const serveCropDetectRequest = async (request: Request, mediaId: string): Promis
 };
 
 const servePreviewProxyRequest = async (request: Request, mediaId: string): Promise<Response> => {
+    const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
+    if (blocked) return blocked;
     if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
     const unpin = pinCachedMedia([mediaId]);
     try {
@@ -646,8 +648,12 @@ const servePreviewProxyRequest = async (request: Request, mediaId: string): Prom
         if (await resolvePreviewProxy(mp4Path)) {
             return NextResponse.json({ hasPreviewProxy: true }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
         }
-        const { mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
-        const hasPreviewProxy = await extractPreviewProxy(mp4Path, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), request.signal);
+        const hasPreviewProxy = await withExportSlot(async () => {
+            if (await resolvePreviewProxy(mp4Path)) return true;
+            await assertDiskHeadroom();
+            const { mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
+            return extractPreviewProxy(mp4Path, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), request.signal);
+        }, request.signal);
         return NextResponse.json(
             { hasPreviewProxy },
             { headers: { "Cache-Control": hasPreviewProxy ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
@@ -708,7 +714,7 @@ export async function GET(request: Request) {
 /** Immediately removes a cached studio video and its frame-index & audio sidecars on explicit clear/reset. */
 export async function DELETE(request: Request) {
     if (process.env.VERCEL === "1") return new Response(null, { status: 204 });
-    const id = new URL(request.url).searchParams.get("id") || "";
+    const id = extractIngestMediaId(request.url) || "";
     if (!SAFE_MEDIA_ID_RE.test(id)) return NextResponse.json({ error: "Invalid video id" }, { status: 400 });
     await requestMediaDelete(id, unlinkMediaWithSidecars);
     return new Response(null, { status: 204 });

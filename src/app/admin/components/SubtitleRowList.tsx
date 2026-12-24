@@ -15,6 +15,7 @@ export interface SubtitleDeletedNotice {
 interface SubtitleRowListProps {
     segments: SubtitleSegment[];
     onUpdateText: (id: string, text: string) => void;
+    onUpdateTranslation?: (id: string, translation: string) => void;
     onUpdateTiming?: (id: string, field: 'start' | 'end', nextSec: number) => void;
     onRemoveSeg: (id: string) => void;
     onSeekMedia: (mediaStart: number) => void;
@@ -67,12 +68,25 @@ const InlineTimeInput: React.FC<{
 
 /** Compact scrollable list of editable subtitle rows with inline timing, join/insert, dual-speaker, and undo controls. */
 export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
-    segments, onUpdateText, onUpdateTiming, onRemoveSeg, onSeekMedia, onToggleSpeaker, onJoinNext, onInsertAdjacent, onSplitDual, onMergeDual, alteredIds, onUndoRow, deletedNotice, onUndoDelete, onDismissDelete, focusRowId, onDidFocusRow, searchMatchIds, activeSearchRowId, searchScrollNonce,
+    segments, onUpdateText, onUpdateTranslation, onUpdateTiming, onRemoveSeg, onSeekMedia, onToggleSpeaker, onJoinNext, onInsertAdjacent, onSplitDual, onMergeDual, alteredIds, onUndoRow, deletedNotice, onUndoDelete, onDismissDelete, focusRowId, onDidFocusRow, searchMatchIds, activeSearchRowId, searchScrollNonce,
 }) => {
     const [rowPrompt, setRowPrompt] = useState<{ id: string; mode: RowPromptMode } | null>(null);
+    const [openTrIds, setOpenTrIds] = useState<Record<string, boolean>>({});
+    const pendingFocusTrIdRef = useRef<string | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
     const notifyDidFocusRow = useEffectEvent(() => onDidFocusRow?.());
+
+    useEffect(() => {
+        const targetId = pendingFocusTrIdRef.current;
+        if (!targetId) return;
+        const el = listRef.current?.querySelector<HTMLTextAreaElement>(`[data-sub-row="${CSS.escape(targetId)}"] .tpe-sub-tr-input`);
+        if (el) {
+            el.focus();
+            el.scrollIntoView({ block: 'nearest' });
+            pendingFocusTrIdRef.current = null;
+        }
+    }, [openTrIds]);
 
     useEffect(() => {
         if (!focusRowId) return;
@@ -124,6 +138,8 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                 const isSearchCurrent = activeSearchRowId === seg.id;
                 const activeMode = rowPrompt?.id === seg.id ? rowPrompt.mode : null;
                 const speaker = seg.speaker === 2 ? 2 : 1;
+                const hasTranslation = Boolean(seg.translation && seg.translation.length > 0);
+                const showTrRow = Boolean(onUpdateTranslation && (hasTranslation || openTrIds[seg.id]));
                 return (
                     <React.Fragment key={seg.id}>
                         {deletedNotice && deletedNotice.index === idx && renderDeletedRow()}
@@ -182,6 +198,34 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                         ↶
                                     </button>
                                 )}
+                                {onUpdateTranslation && (
+                                    <button
+                                        type="button"
+                                        aria-expanded={showTrRow}
+                                        onClick={() => {
+                                            if (showTrRow && !hasTranslation) {
+                                                setOpenTrIds((prev) => {
+                                                    const next = { ...prev };
+                                                    delete next[seg.id];
+                                                    return next;
+                                                });
+                                            } else if (!showTrRow) {
+                                                pendingFocusTrIdRef.current = seg.id;
+                                                setOpenTrIds((prev) => ({ ...prev, [seg.id]: true }));
+                                            } else {
+                                                const el = listRef.current?.querySelector<HTMLTextAreaElement>(`[data-sub-row="${CSS.escape(seg.id)}"] .tpe-sub-tr-input`);
+                                                el?.focus();
+                                                el?.scrollIntoView({ block: 'nearest' });
+                                            }
+                                        }}
+                                        className="tpe-mode-btn tpe-sub-pair-btn"
+                                        data-active={showTrRow}
+                                        title={hasTranslation ? "Focus English translation below this line" : "Add English translation directly underneath this line"}
+                                        aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
+                                    >
+                                        TR
+                                    </button>
+                                )}
                                 {showAddBtn && (
                                     <button
                                         type="button"
@@ -219,7 +263,47 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                 </button>
                             </div>
 
-                            {activeMode && (activeMode !== 'time' || onUpdateTiming) && (
+                            {showTrRow && onUpdateTranslation && (
+                                <div className="tpe-flex-row tpe-sub-tr-row">
+                                    <span className="tpe-sub-tr-badge" aria-hidden="true">TR</span>
+                                    <textarea
+                                        dir="auto"
+                                        rows={seg.translation?.includes('\n') ? 2 : 1}
+                                        enterKeyHint="done"
+                                        autoCapitalize="sentences"
+                                        spellCheck={true}
+                                        placeholder="English translation..."
+                                        aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
+                                        value={seg.translation ?? ""}
+                                        onChange={(e) => onUpdateTranslation(seg.id, e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                                e.preventDefault();
+                                                e.currentTarget.blur();
+                                            }
+                                        }}
+                                        className="tpe-sub-text-input tpe-sub-tr-input"
+                                    />
+                                    <button
+                                        type="button"
+                                        aria-label="Remove translation line"
+                                        title="Remove translation line"
+                                        onClick={() => {
+                                            if (hasTranslation) onUpdateTranslation(seg.id, "");
+                                            setOpenTrIds((prev) => {
+                                                const next = { ...prev };
+                                                delete next[seg.id];
+                                                return next;
+                                            });
+                                        }}
+                                        className="tpe-asset-btn tpe-icon-btn tpe-sub-del-btn"
+                                    >
+                                        ×
+                                    </button>
+                                </div>
+                            )}
+
+                            {activeMode && (activeMode !== 'time' || onUpdateTiming) && (activeMode !== 'dual' || showDualBtn) && (activeMode !== 'add' || showAddBtn) && (
                                 <div
                                     className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar"
                                     role="region"

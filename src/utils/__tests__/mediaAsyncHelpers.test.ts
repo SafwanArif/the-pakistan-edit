@@ -110,6 +110,37 @@ describe("mediaAsyncHelpers — AbortSignal-scoped media synchronization", () =>
         expect(currentTime).toBe(24.5);
     });
 
+    it("settles clamped EOF seeks cleanly and returns false on error or missed timeout", async () => {
+        const clampedEl = new EventTarget();
+        let cTime = 0;
+        let seeking = false;
+        Object.defineProperties(clampedEl, {
+            readyState: { value: 4 },
+            duration: { value: 10 },
+            error: { value: null },
+            currentTime: {
+                get() { return cTime; },
+                set() {
+                    cTime = 10;
+                    seeking = true;
+                    queueMicrotask(() => { seeking = false; clampedEl.dispatchEvent(new Event("seeked")); });
+                },
+            },
+            seeking: { get() { return seeking; } },
+        });
+        expect(await seekMediaElement(clampedEl as unknown as HTMLMediaElement, 10.02, { signal: new AbortController().signal, toleranceSec: 0.045, timeoutMs: 250 })).toBe(true);
+
+        const errEl = new EventTarget();
+        Object.defineProperties(errEl, {
+            readyState: { value: 4 },
+            duration: { value: 10 },
+            error: { value: { code: 4 } },
+            currentTime: { get() { return 0; }, set() { queueMicrotask(() => errEl.dispatchEvent(new Event("error"))); } },
+            seeking: { get() { return false; } },
+        });
+        expect(await seekMediaElement(errEl as unknown as HTMLMediaElement, 5, { signal: new AbortController().signal, timeoutMs: 250 })).toBe(false);
+    });
+
     it("falls back to video.currentTime when rVFC reports a non-finite mediaTime (P175)", async () => {
         const target = new EventTarget();
         const fakeVideo = Object.assign(target, {
@@ -150,5 +181,27 @@ describe("mediaAsyncHelpers — AbortSignal-scoped media synchronization", () =>
         // Timeout with readyState < 3 returns null instead of blindly launching audio (eliminates bug A11)
         const ac2 = new AbortController();
         expect(await waitForNextVideoFrame(fakeVideo, { signal: ac2.signal, timeoutMs: 20 })).toBeNull();
+    });
+
+    it("aborts seekMediaElement cleanly and stops listening to subsequent seeked events", async () => {
+        const target = new EventTarget();
+        let currentTime = 0;
+        let seeking = false;
+        Object.defineProperties(target, {
+            readyState: { value: 4 },
+            duration: { value: 60 },
+            currentTime: {
+                get() { return currentTime; },
+                set(v: number) { currentTime = v; seeking = true; },
+            },
+            seeking: { get() { return seeking; } },
+        });
+        const ac = new AbortController();
+        const p = seekMediaElement(target as unknown as HTMLMediaElement, 25, { signal: ac.signal, timeoutMs: 5000 });
+        ac.abort();
+        expect(await p).toBe(false);
+        seeking = false;
+        target.dispatchEvent(new Event("seeked"));
+        expect(currentTime).toBe(25);
     });
 });

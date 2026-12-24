@@ -38,6 +38,38 @@ export const insertTextAtCursor = (fieldId: string, value: string, textToInsert:
     }
 };
 
+const countTrailingRun = (str: string, ch: string): number => {
+    let n = 0;
+    for (let i = str.length - 1; i >= 0 && str[i] === ch; i--) n++;
+    return n;
+};
+
+const countLeadingRun = (str: string, ch: string): number => {
+    let n = 0;
+    for (let i = 0; i < str.length && str[i] === ch; i++) n++;
+    return n;
+};
+
+const hasBalancedOuterWrap = (inner: string, open: string, close: string): boolean => {
+    const lo = open.toLowerCase();
+    const lc = close.toLowerCase();
+    const li = inner.toLowerCase();
+    if (lo === lc) {
+        let count = 0;
+        let idx = 0;
+        while ((idx = li.indexOf(lo, idx)) !== -1) {
+            if (lo === "*" && (li[idx - 1] === "*" || li[idx + 1] === "*")) {
+                idx++;
+                continue;
+            }
+            count++;
+            idx += lo.length;
+        }
+        return count === 0;
+    }
+    return !li.includes(lc);
+};
+
 /**
  * Toggles inline formatting markers (e.g. ==...==, **...**) around the active text selection
  * to avoid duplicate nested markers. Slices live `el.value` so Android IME composition indices never drift.
@@ -49,23 +81,34 @@ export const wrapSelectionWithSyntax = (fieldId: string, _value: string, syntaxO
     const liveVal = el.value;
     const start = el.selectionStart;
     const end = el.selectionEnd;
+    if (start === end) return;
     const selection = liveVal.substring(start, end);
     const lowerSelection = selection.toLowerCase();
     const lowerOpen = syntaxOpen.toLowerCase();
     const lowerClose = syntaxClose.toLowerCase();
+    const isSingleStar = syntaxOpen === "*" && syntaxClose === "*";
 
-    // 1. If selection ITSELF is wrapped in the markers, toggle them OFF
-    if (selection.length >= syntaxOpen.length + syntaxClose.length && lowerSelection.startsWith(lowerOpen) && lowerSelection.endsWith(lowerClose)) {
+    // 1. If selection ITSELF is wrapped in a single matching pair of markers, toggle them OFF
+    const selfWrapped = selection.length > syntaxOpen.length + syntaxClose.length
+        && lowerSelection.startsWith(lowerOpen)
+        && lowerSelection.endsWith(lowerClose)
+        && (!isSingleStar || (countLeadingRun(selection, "*") % 2 === 1 && countTrailingRun(selection, "*") % 2 === 1));
+    if (selfWrapped) {
         const innerText = selection.substring(syntaxOpen.length, selection.length - syntaxClose.length);
-        onUpdate(liveVal.substring(0, start) + innerText + liveVal.substring(end));
-        restoreInputSelection(el, start, start + innerText.length);
-        return;
+        if (hasBalancedOuterWrap(innerText, syntaxOpen, syntaxClose)) {
+            onUpdate(liveVal.substring(0, start) + innerText + liveVal.substring(end));
+            restoreInputSelection(el, start, start + innerText.length);
+            return;
+        }
     }
 
-    // 2. If the SURROUNDING text is the markers, toggle them OFF
+    // 2. If the SURROUNDING text is the exact markers (distinguishing `*` vs `**`), toggle them OFF
     const prefix = liveVal.substring(0, start);
     const suffix = liveVal.substring(end);
-    if (prefix.toLowerCase().endsWith(lowerOpen) && suffix.toLowerCase().startsWith(lowerClose)) {
+    const surroundWrapped = prefix.toLowerCase().endsWith(lowerOpen)
+        && suffix.toLowerCase().startsWith(lowerClose)
+        && (!isSingleStar || (countTrailingRun(prefix, "*") % 2 === 1 && countLeadingRun(suffix, "*") % 2 === 1));
+    if (surroundWrapped) {
         onUpdate(prefix.substring(0, prefix.length - syntaxOpen.length) + selection + suffix.substring(syntaxClose.length));
         restoreInputSelection(el, start - syntaxOpen.length, end - syntaxOpen.length);
         return;
@@ -119,6 +162,12 @@ export const resolveSliderKeyValue = (
     if ((e.key === "Backspace" || e.key === "Delete") && resetValue !== undefined) return resetValue;
     return null;
 };
+
+/** Returns true when a click target belongs to an interactive nested control so card-level seek delegates cleanly. */
+export const isInteractiveTarget = (target: EventTarget | null): boolean =>
+    typeof Element !== "undefined"
+    && target instanceof Element
+    && Boolean(target.closest("button, input, textarea, select, label, a, [role='slider'], [popover]"));
 
 /** Validates media URLs before clearing/replacing loaded studio assets (rejects `javascript:` and malformed hosts). */
 export const isSafeMediaUrl = (raw: string, allowDataOrBlob = false): boolean => {

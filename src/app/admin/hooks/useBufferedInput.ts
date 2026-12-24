@@ -21,6 +21,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
     const [prevResetKey, setPrevResetKey] = useState(resetKey);
     const draftTextRef = useRef<string | null>(null);
     const cancelRef = useRef(false);
+    const isDirtyRef = useRef(false);
     const selectRafRef = useRef<number | null>(null);
 
     if (resetKey !== prevResetKey) {
@@ -30,6 +31,8 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
 
     useLayoutEffect(() => {
         draftTextRef.current = null;
+        cancelRef.current = false;
+        isDirtyRef.current = false;
     }, [resetKey]);
 
     useEffect(() => () => {
@@ -38,18 +41,21 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
 
     const startEdit = (initialValue: string) => {
         cancelRef.current = false;
+        isDirtyRef.current = false;
         draftTextRef.current = initialValue;
         setDraftText(initialValue);
     };
 
     const clearEdit = () => {
         cancelRef.current = false;
+        isDirtyRef.current = false;
         draftTextRef.current = null;
         setDraftText(null);
     };
 
     const handleFocus = (e: FocusEvent<HTMLInputElement>, initialValue?: string) => {
         cancelRef.current = false;
+        isDirtyRef.current = false;
         if (initialValue !== undefined) {
             draftTextRef.current = initialValue;
             setDraftText(initialValue);
@@ -68,6 +74,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
 
     const handleChange = (raw: string) => {
         const next = sanitize ? sanitize(raw) : raw;
+        isDirtyRef.current = true;
         draftTextRef.current = next;
         setDraftText(next);
     };
@@ -75,15 +82,18 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
     const handleBlur = () => {
         if (cancelRef.current) {
             cancelRef.current = false;
+            isDirtyRef.current = false;
             draftTextRef.current = null;
             setDraftText(null);
             return;
         }
         const raw = draftTextRef.current;
+        const wasDirty = isDirtyRef.current;
+        isDirtyRef.current = false;
         if (raw === null) return;
         draftTextRef.current = null;
         setDraftText(null);
-        onCommit(raw);
+        if (wasDirty) onCommit(raw);
     };
 
     const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -94,8 +104,9 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
             onExit?.();
         } else if (e.key === "Escape") {
             e.preventDefault();
-            e.nativeEvent.stopImmediatePropagation();
+            e.stopPropagation();
             cancelRef.current = true;
+            isDirtyRef.current = false;
             draftTextRef.current = null;
             setDraftText(null);
             e.currentTarget.blur();

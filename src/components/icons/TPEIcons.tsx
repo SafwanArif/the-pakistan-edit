@@ -134,3 +134,24 @@ export const LoopAngleIcon = ({ width = 11, height = 11, stroke }: IconProps) =>
         <path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" />
     </StrokeSvg>
 );
+
+export const EyeIcon = ({ width = 12, height = 12, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.2}>
+        <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" /><circle cx="12" cy="12" r="3" />
+    </StrokeSvg>
+);
+
+export const EyeOffIcon = ({ width = 12, height = 12, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.2}>
+        <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 5c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19" /><line x1="1" y1="1" x2="23" y2="23" />
+    </StrokeSvg>
+);
+
+export const TrashIcon = ({ width = 11, height = 11, stroke }: IconProps) => (
+    <StrokeSvg width={width} height={height} stroke={stroke} strokeWidth={2.2}>
+        <polyline points="3 6 5 6 21 6" />
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        <path d="M10 11v6M14 11v6" />
+        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+    </StrokeSvg>
+);

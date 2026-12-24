@@ -1,18 +1,146 @@
 import type { SubtitleSegment } from "../types/news";
 import { generateShortId } from "./idUtils";
 
+export type TranscribeLanguageMode = "en" | "ur";
+
+export interface TimeRange {
+    start: number;
+    end: number;
+}
+
+export const TRANSCRIBE_LANGUAGE_OPTIONS = [
+    { id: "en", label: "ENGLISH", title: "Transcribe spoken English" },
+    { id: "ur", label: "URDU", title: "Transcribe spoken Urdu & Pakistani Punjabi in Nastaliq script" },
+] as const satisfies readonly { id: TranscribeLanguageMode; label: string; title: string }[];
+
+/** Normalizes untrusted request/UI language values to a valid `TranscribeLanguageMode`. */
+export const normalizeTranscribeLanguageMode = (raw: unknown): TranscribeLanguageMode =>
+    raw === "ur" ? "ur" : "en";
+
+/** Computes sorted, padded, subdivided uncovered audio windows for non-destructive gap-fill transcription. */
+export const computeUncoveredSubtitleWindows = (
+    existing: readonly TimeRange[],
+    totalDurationSec: number,
+    opts?: { minGapSec?: number; guardPadSec?: number; maxWindowSec?: number }
+): TimeRange[] => {
+    if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) return [];
+    const minGapSec = opts?.minGapSec ?? 1.0;
+    const guardPadSec = opts?.guardPadSec ?? 0.12;
+    const maxWindowSec = opts?.maxWindowSec ?? 20;
+    const roundMs = (v: number) => Math.round(v * 1000) / 1000;
+
+    const padded = existing
+        .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+        .map((r) => ({
+            start: Math.max(0, r.start - guardPadSec),
+            end: Math.min(totalDurationSec, r.end + guardPadSec),
+        }))
+        .filter((r) => r.end > r.start)
+        .sort((a, b) => a.start - b.start || a.end - b.end);
+
+    const occupied: TimeRange[] = [];
+    for (const span of padded) {
+        const prev = occupied[occupied.length - 1];
+        if (prev && span.start <= prev.end + 0.01) prev.end = Math.max(prev.end, span.end);
+        else occupied.push({ ...span });
+    }
+
+    const rawGaps: TimeRange[] = [];
+    let cursor = 0;
+    for (const occ of occupied) {
+        if (occ.start - cursor >= minGapSec) rawGaps.push({ start: cursor, end: occ.start });
+        cursor = Math.max(cursor, occ.end);
+    }
+    if (totalDurationSec - cursor >= minGapSec) rawGaps.push({ start: cursor, end: totalDurationSec });
+
+    const windows: TimeRange[] = [];
+    for (const gap of rawGaps) {
+        const dur = gap.end - gap.start;
+        if (dur > maxWindowSec + 0.5) {
+            const count = Math.ceil(dur / maxWindowSec);
+            const step = dur / count;
+            for (let i = 0; i < count; i++) {
+                const start = gap.start + i * step;
+                const end = i === count - 1 ? gap.end : gap.start + (i + 1) * step;
+                windows.push({ start: roundMs(start), end: roundMs(end) });
+            }
+        } else {
+            windows.push({ start: roundMs(gap.start), end: roundMs(gap.end) });
+        }
+    }
+    return windows;
+};
+
+/** Merges incoming gap-fill cues into existing subtitles without modifying or overlapping any existing non-empty cue. */
+export const mergeGapSubtitles = (
+    existing: readonly SubtitleSegment[],
+    incoming: readonly SubtitleSegment[]
+): SubtitleSegment[] => {
+    const occupied = existing
+        .filter((s) => s.text.trim().length > 0 && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
+        .map((s) => ({ start: s.start, end: s.end }))
+        .sort((a, b) => a.start - b.start || a.end - b.end);
+
+    const usedIds = new Set(existing.map((s) => s.id));
+    const accepted: SubtitleSegment[] = [];
+
+    for (const seg of incoming) {
+        if (!seg.text.trim() || !Number.isFinite(seg.start) || !Number.isFinite(seg.end) || seg.end <= seg.start) continue;
+        let start = seg.start;
+        let end = seg.end;
+        let dropped = false;
+        for (const occ of occupied) {
+            if (end <= occ.start || start >= occ.end) continue;
+            if (start >= occ.start && end <= occ.end) {
+                dropped = true;
+                break;
+            }
+            if (start < occ.start && end > occ.end) {
+                if (occ.start - start >= end - occ.end) end = occ.start;
+                else start = occ.end;
+            } else if (start < occ.start) {
+                end = occ.start;
+            } else {
+                start = occ.end;
+            }
+        }
+        if (dropped || end - start < 0.15) continue;
+        let id = seg.id && !usedIds.has(seg.id) ? seg.id : `sub-gap-${generateShortId()}`;
+        while (usedIds.has(id)) id = `sub-gap-${generateShortId()}`;
+        usedIds.add(id);
+        accepted.push({ ...seg, id, start: round2(start), end: round2(end) });
+    }
+
+    return [...existing, ...accepted].sort((a, b) => a.start - b.start || a.end - b.end);
+};
+
 export const SPEAKER_2_HEX = "#E2C275";
 export const SPEAKER_2_ASS_BGR = "&H0075C2E2&";
 
-/** TikTok vertical broadcast subtitle rhythm (3-5 word single-fixation phrases; easy to add future platform presets). */
-const TIKTOK_SUBTITLE_RHYTHM = {
-    targetMaxWords: 5,
-    hardMaxWords: 6,
-    maxCharsPerCue: 34,
-    pauseBreakSec: 0.28,
+export interface SubtitleRhythmConfig {
+    targetMaxWords: number;
+    hardMaxWords: number;
+    maxCharsPerCue: number;
+    clauseBreakMinWords: number;
+    clauseBreakMinChars: number;
+    pauseBreakSec: number;
+    maxCueDurationSec: number;
+    bridgeGapSec: number;
+    minDwellSec: number;
+}
+
+/** Editorial 2-line broadcast subtitle rhythm (~68-70 chars / 2 balanced lines at 42px on 4:5 and 48px on 9:16). */
+export const EDITORIAL_SUBTITLE_RHYTHM: SubtitleRhythmConfig = {
+    targetMaxWords: 11,
+    hardMaxWords: 14,
+    maxCharsPerCue: 70,
+    clauseBreakMinWords: 7,
+    clauseBreakMinChars: 42,
+    pauseBreakSec: 0.55,
+    maxCueDurationSec: 6.0,
     bridgeGapSec: 0.14,
     minDwellSec: 0.45,
-} as const;
+};
 
 const NO_TRAILING_WORDS = new Set([
     "a", "an", "the", "to", "of", "in", "on", "at", "by", "for", "with", "from", "into",
@@ -231,6 +359,33 @@ const extractTimedWordsFromTokens = (
     return words;
 };
 
+const isRepetitionHallucination = (words: readonly string[]): boolean => {
+    const norm: string[] = [];
+    for (const w of words) {
+        const cleaned = w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+        if (cleaned) norm.push(cleaned);
+    }
+    if (norm.length < 4) return false;
+    let run = 1;
+    let maxFreq = 0;
+    const freq = new Map<string, number>();
+    for (let i = 0; i < norm.length; i++) {
+        const tok = norm[i]!;
+        const count = (freq.get(tok) ?? 0) + 1;
+        freq.set(tok, count);
+        if (count > maxFreq) maxFreq = count;
+        if (i > 0) {
+            if (tok === norm[i - 1]) {
+                run += 1;
+                if (run >= 4) return true;
+            } else {
+                run = 1;
+            }
+        }
+    }
+    return norm.length >= 6 && (freq.size <= 2 || (maxFreq >= 4 && maxFreq / norm.length >= 0.55));
+};
+
 const extractWordsFromWhisper = (items: readonly WhisperJsonSegment[]): TimedWord[] => {
     const words: TimedWord[] = [];
     for (const seg of items) {
@@ -238,26 +393,38 @@ const extractWordsFromWhisper = (items: readonly WhisperJsonSegment[]): TimedWor
         const segTo = Number(seg.offsets?.to) / 1000;
         if (!Number.isFinite(segFrom) || !Number.isFinite(segTo) || segTo <= segFrom) continue;
 
+        let segWords: TimedWord[] = [];
         if (Array.isArray(seg.tokens) && seg.tokens.length > 0) {
             const tokenWords = extractTimedWordsFromTokens(seg.tokens, segFrom, segTo);
             if (tokenWords === null) continue;
-            if (tokenWords.length > 0) {
-                words.push(...tokenWords);
-                continue;
-            }
+            segWords = tokenWords;
         }
-
-        const cleaned = cleanRawText(typeof seg.text === "string" ? seg.text : "");
-        if (!cleaned) continue;
-        appendProportionalWords(words, cleaned, segFrom, segTo);
+        if (!segWords.length) {
+            const cleaned = cleanRawText(typeof seg.text === "string" ? seg.text : "");
+            if (!cleaned) continue;
+            appendProportionalWords(segWords, cleaned, segFrom, segTo);
+        }
+        if (isRepetitionHallucination(segWords.map((w) => w.word))) continue;
+        for (const w of segWords) {
+            const prev = words[words.length - 1];
+            const start = prev && w.start < prev.start + 0.02 ? prev.start + 0.02 : w.start;
+            const end = Math.max(start + 0.04, w.end);
+            words.push({ word: w.word, start, end });
+        }
     }
     return words;
 };
 
-/** Re-chunks Whisper `-ojf`/`-oj` JSON segments into TikTok-ready 3-5 word grammatical phrases with zero-flicker gap bridging. */
+const isDanglingWord = (word: string): boolean =>
+    NO_TRAILING_WORDS.has(word.toLowerCase().replace(/[^a-z']/g, ""));
+
+const bufCharLength = (words: readonly TimedWord[]): number =>
+    words.reduce((sum, x) => sum + x.word.length, 0) + Math.max(0, words.length - 1);
+
+/** Re-chunks Whisper `-ojf`/`-oj` JSON segments into 2-line broadcast editorial phrases with zero-flicker gap bridging. */
 export const rechunkWhisperTranscript = (
     items: readonly WhisperJsonSegment[],
-    rhythm = TIKTOK_SUBTITLE_RHYTHM
+    rhythm: SubtitleRhythmConfig = EDITORIAL_SUBTITLE_RHYTHM
 ): SubtitleSegment[] => {
     const words = extractWordsFromWhisper(items);
     if (!words.length) return [];
@@ -277,23 +444,42 @@ export const rechunkWhisperTranscript = (
     for (let i = 0; i < words.length; i++) {
         const w = words[i]!;
         const prev = buf[buf.length - 1];
-        if (prev && buf.length >= 2) {
-            const prevTail = prev.word.toLowerCase().replace(/[^a-z']/g, "");
-            const pauseThreshold = NO_TRAILING_WORDS.has(prevTail) ? Math.max(0.6, rhythm.pauseBreakSec) : rhythm.pauseBreakSec;
+        if (prev) {
+            const pauseThreshold = buf.length >= 2
+                ? (isDanglingWord(prev.word) ? Math.max(0.75, rhythm.pauseBreakSec) : rhythm.pauseBreakSec)
+                : Math.max(0.8, rhythm.pauseBreakSec);
             if (w.start - prev.end >= pauseThreshold) flush();
+        }
+
+        if (buf.length >= 4) {
+            const projectedLen = bufCharLength(buf) + 1 + w.word.length;
+            const projectedDur = w.end - buf[0]!.start;
+            if (projectedLen > rhythm.maxCharsPerCue || projectedDur > rhythm.maxCueDurationSec) {
+                const allowSentenceClose =
+                    SENTENCE_END_RE.test(w.word)
+                    && projectedLen <= rhythm.maxCharsPerCue + 8
+                    && buf.length < rhythm.hardMaxWords;
+                if (!allowSentenceClose) {
+                    const carried: TimedWord[] = [];
+                    while (carried.length < 2 && buf.length > 3 && isDanglingWord(buf[buf.length - 1]!.word)) {
+                        carried.unshift(buf.pop()!);
+                    }
+                    flush();
+                    buf = carried;
+                }
+            }
         }
 
         buf.push(w);
         const next = words[i + 1];
-        const joinedLen = buf.reduce((sum, x) => sum + x.word.length, 0) + buf.length - 1;
+        const joinedLen = bufCharLength(buf);
         const endsSentence = SENTENCE_END_RE.test(w.word);
         const endsClause = CLAUSE_END_RE.test(w.word);
-        const lowerTail = w.word.toLowerCase().replace(/[^a-z']/g, "");
-        const isDanglingTail = NO_TRAILING_WORDS.has(lowerTail);
+        const isDanglingTail = isDanglingWord(w.word);
 
         const shouldBreak =
             endsSentence
-            || (endsClause && buf.length >= 3)
+            || (endsClause && (buf.length >= rhythm.clauseBreakMinWords || joinedLen >= rhythm.clauseBreakMinChars))
             || (buf.length >= rhythm.hardMaxWords)
             || (joinedLen >= rhythm.maxCharsPerCue && buf.length >= 2 && (!isDanglingTail || buf.length >= rhythm.targetMaxWords))
             || (buf.length >= rhythm.targetMaxWords && !isDanglingTail && Boolean(next));
@@ -302,19 +488,21 @@ export const rechunkWhisperTranscript = (
     }
     flush();
 
-    // Merge 1-word trailing orphans (e.g. "time.") back into preceding short cue when speech is continuous
+    // Drop decoder repetition loops and merge 1-word trailing orphans back into preceding cue when speech is continuous
     const merged: SubtitleSegment[] = [];
     for (const seg of chunks) {
-        const prev = merged[merged.length - 1];
         const segWords = seg.text.split(/\s+/).filter(Boolean);
+        if (isRepetitionHallucination(segWords)) continue;
+        const prev = merged[merged.length - 1];
         const prevWords = prev ? prev.text.split(/\s+/).filter(Boolean) : [];
         if (
             prev
             && segWords.length === 1
             && seg.text.length <= 12
-            && prevWords.length <= 4
+            && prevWords.length < rhythm.hardMaxWords
+            && prev.text.length + 1 + seg.text.length <= rhythm.maxCharsPerCue + 8
             && !SENTENCE_END_RE.test(prev.text)
-            && seg.start - prev.end <= 0.5
+            && seg.start - prev.end <= Math.max(0.5, rhythm.pauseBreakSec)
         ) {
             prev.text = `${prev.text} ${seg.text}`;
             prev.end = Math.max(prev.end, seg.end);
@@ -330,7 +518,13 @@ export const rechunkWhisperTranscript = (
         if (next) {
             const gap = next.start - cur.end;
             if (gap < 0) {
-                cur.end = next.start > cur.start + 0.05 ? round2(next.start) : round2(Math.max(cur.end, cur.start + 0.05));
+                if (next.start > cur.start + 0.05) {
+                    cur.end = round2(next.start);
+                } else {
+                    cur.end = round2(Math.max(cur.end, cur.start + 0.05));
+                    next.start = cur.end;
+                    next.end = round2(Math.max(next.end, next.start + 0.05));
+                }
             } else if (gap > 0 && gap <= rhythm.bridgeGapSec) {
                 cur.end = next.start;
             } else if (cur.end - cur.start < rhythm.minDwellSec) {
@@ -359,7 +553,7 @@ interface FillerRule {
 
 const FILLER_RULES: readonly FillerRule[] = [
     // Pure hesitation vocalizations (erm, um, uh, er, ah, hmm, mm-hmm)
-    { re: /(?:^|(?<=[\s—–-]))(?:erm+|uh+m*|um+|ah+|hmm+|mm-?hmm)(?=[,.\s!?—–-]|$)(?:,\s*)?/gi },
+    { re: /(?:^|(?<=[\s—–-]))(?:erm+|uh+m*|um+|ah+|hmm+|mm-?hmm)(?=[,.\s!?،؛۔؟—–-]|$)(?:[,،]\s*)?/gi },
     // Leading discourse fillers ("You know, ...", "I mean, ...", "Like, ...")
     { re: /^(?:you know|i mean|like|basically|sort of|kind of),\s+/gi },
     // Mid-sentence comma-bounded discourse adlibs (", you know," / ", I mean," / ", like,")
@@ -372,9 +566,9 @@ const FILLER_RULES: readonly FillerRule[] = [
 
 const repairPunctuation = (raw: string, hadLeadingCap: boolean): string => {
     let s = raw
-        .replace(/[ \t]+([,.;!?])/g, "$1")
-        .replace(/,[ \t]*([.!?])/g, "$1")
-        .replace(/^[,;: \t]+/, "")
+        .replace(/[ \t]+([,.;!?،؛۔؟])/g, "$1")
+        .replace(/[,،][ \t]*([.!?۔؟])/g, "$1")
+        .replace(/^[,;:،؛ \t]+/, "")
         .replace(/[ \t]{2,}/g, " ")
         .trim();
     if (hadLeadingCap && s.length > 0 && /^[a-z]/.test(s)) {
@@ -440,7 +634,7 @@ export const scanSubtitleFillers = (segments: readonly SubtitleSegment[]): Fille
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i]!;
-            const dashPrefix = isMultiLine ? (/^-\s+/.exec(line)?.[0] ?? "") : "";
+            const dashPrefix = isMultiLine ? (/^-\s*/.exec(line)?.[0] ?? "") : "";
             const body = line.slice(dashPrefix.length);
             const { after, deletedIndices: lineDeleted } = scanLineFillers(body, lineOffset + dashPrefix.length);
             deletedIndices.push(...lineDeleted);
@@ -485,34 +679,45 @@ export const getDualSpeakerLines = (text: string): string[] | null => {
 export const isDualSpeakerCue = (text: string): boolean => getDualSpeakerLines(text) !== null;
 
 /** Combines two consecutive same-speaker subtitle cues into one continuous cue, spanning both timings. */
-export const joinConsecutiveCues = (a: SubtitleSegment, b: SubtitleSegment): SubtitleSegment => ({
-    id: a.id,
-    start: Math.min(a.start, b.start),
-    end: Math.max(a.end, b.end),
-    text: `${a.text.trim()} ${b.text.trim()}`.trim(),
-    ...(a.speaker ? { speaker: a.speaker } : {}),
-});
+export const joinConsecutiveCues = (a: SubtitleSegment, b: SubtitleSegment): SubtitleSegment => {
+    const mergedTr = [a.translation?.trim(), b.translation?.trim()].filter(Boolean).join(" ");
+    return {
+        id: a.id,
+        start: Math.min(a.start, b.start),
+        end: Math.max(a.end, b.end),
+        text: `${a.text.trim()} ${b.text.trim()}`.trim(),
+        ...(mergedTr ? { translation: mergedTr } : {}),
+        ...(a.speaker ? { speaker: a.speaker } : {}),
+    };
+};
 
 /** Splits a single subtitle line containing two speakers into a BBC/Netflix leading-dash dual-speaker cue. */
 export const splitCueToDualSpeaker = (seg: SubtitleSegment): SubtitleSegment => {
     const clean = seg.text.trim().replace(/^-\s*/, "");
-    const split = clean.match(/^(.+?[.!?۔؟]["'”’)\]]*)\s+(.+)$/) ?? clean.match(/^(.+?[,;:—–،؛]["'”’)\]]*)\s+(.+)$/);
+    const newlineSplit = clean.split(/\r?\n/).map((l) => l.trim().replace(/^-\s*/, "")).filter(Boolean);
     let part1: string;
     let part2: string;
-    if (split?.[1] && split[2]) {
-        part1 = split[1].trim();
-        part2 = split[2].trim();
+    if (newlineSplit.length >= 2) {
+        part1 = newlineSplit[0]!;
+        part2 = newlineSplit.slice(1).join(" ");
     } else {
-        const words = clean.split(/\s+/).filter(Boolean);
-        const mid = Math.ceil(words.length / 2);
-        part1 = words.length >= 2 ? words.slice(0, mid).join(" ") : clean;
-        part2 = words.length >= 2 ? words.slice(mid).join(" ") : "";
+        const split = clean.match(/^([\s\S]+?[.!?۔؟]["'”’)\]]*)\s+([\s\S]+)$/) ?? clean.match(/^([\s\S]+?[,;:—–،؛]["'”’)\]]*)\s+([\s\S]+)$/);
+        if (split?.[1] && split[2]) {
+            part1 = split[1].trim();
+            part2 = split[2].trim();
+        } else {
+            const words = clean.split(/\s+/).filter(Boolean);
+            const mid = Math.ceil(words.length / 2);
+            part1 = words.length >= 2 ? words.slice(0, mid).join(" ") : clean;
+            part2 = words.length >= 2 ? words.slice(mid).join(" ") : "";
+        }
     }
+    if (!part2) return seg;
     return {
         id: seg.id,
         start: seg.start,
         end: seg.end,
-        text: part2 ? `- ${part1}\n- ${part2}` : `- ${part1}\n- `,
+        text: `- ${part1}\n- ${part2}`,
         speaker: 1,
     };
 };
@@ -555,12 +760,16 @@ export const createAdjacentSubtitle = (
 
 /** Combines two adjacent/overlapping subtitle segments into a single BBC/Netflix leading-dash dialogue cue. */
 export const mergeDualSpeakerCues = (a: SubtitleSegment, b: SubtitleSegment): SubtitleSegment => {
-    const stripDash = (s: string) => s.trim().replace(/^-\s*/, "");
+    const normalizeLines = (s: string) => {
+        const dual = getDualSpeakerLines(s);
+        if (dual) return dual.map((l) => `- ${l.replace(/^-\s*/, "")}`);
+        return [`- ${s.trim().replace(/^-\s*/, "").replace(/\s*\r?\n+\s*/g, " ")}`];
+    };
     return {
         id: a.id,
         start: Math.min(a.start, b.start),
         end: Math.max(a.end, b.end),
-        text: `- ${stripDash(a.text)}\n- ${stripDash(b.text)}`,
+        text: [...normalizeLines(a.text), ...normalizeLines(b.text)].join("\n"),
         speaker: 1,
     };
 };

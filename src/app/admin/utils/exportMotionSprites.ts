@@ -385,7 +385,7 @@ export const renderSlashSprite = async (
 /** Resolves which branding motion channels are active for an MP4 export. */
 export const resolveExportMotionFlags = (draft: VideoDraft) => {
     const masterOn = draft.enableMotion !== false;
-    const hasSheen = Boolean(draft.sheenCues?.length);
+    const hasSheen = masterOn && Boolean(draft.sheenCues?.length);
     const starCues = masterOn && draft.enableLogo !== false ? (draft.starCues ?? DEFAULT_STAR_CUES) : [];
     const animateEmblem = starCues.length > 0;
     const animateWipe = masterOn && draft.motionWordmark !== false;

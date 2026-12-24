@@ -35,7 +35,9 @@ export function normalizeEditorialPrefix(raw: string): string | null {
 
 /** Shared native HTML `popover="auto"` + CSS Anchor Positioning wiring with per-instance `useId()`. */
 export const hidePopover = (el: HTMLElement | null): void => {
-    if (el?.matches(":popover-open")) el.hidePopover();
+    try {
+        if (el?.matches(":popover-open")) el.hidePopover();
+    } catch { /* popover API unsupported or already closed */ }
 };
 
 /** Shared native HTML `popover="auto"` + CSS Anchor Positioning wiring with per-instance `useId()`. */
@@ -282,11 +284,13 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
     const tray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
     const hideTray = () => hidePopover(trayPopoverRef.current);
 
-    const submitLink = () => {
+    const submitLink = (): boolean => {
         if (onSubmitLink(urlInput, hideTray)) {
             setUrlInput("");
             setShowLinkInput(false);
+            return true;
         }
+        return false;
     };
 
     return (
@@ -328,6 +332,7 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
                 {showLinkInput && (
                     <input
                         type="url"
+                        dir="ltr"
                         inputMode="url"
                         enterKeyHint="done"
                         spellCheck={false}
@@ -343,11 +348,11 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
                         onKeyDown={(e) => {
                             if (e.nativeEvent.isComposing) return;
                             if (e.key === 'Enter') {
-                                submitLink();
-                                e.currentTarget.blur();
+                                e.preventDefault();
+                                if (submitLink()) e.currentTarget.blur();
                             } else if (e.key === 'Escape') {
                                 e.preventDefault();
-                                e.nativeEvent.stopImmediatePropagation();
+                                e.stopPropagation();
                                 setUrlInput("");
                                 setShowLinkInput(false);
                                 linkBtnRef.current?.focus();

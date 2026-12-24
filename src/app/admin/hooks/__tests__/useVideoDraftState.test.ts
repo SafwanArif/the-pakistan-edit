@@ -4,6 +4,7 @@ import {
     VIDEO_HISTORY_LIMIT,
     createInitialVideoHistory,
     describeVideoDraftDiff,
+    mergeTransientClipData,
     pushVideoHistoryEntry,
     revertSingleHistoryEdit,
     toVideoHistorySnapshot,
@@ -268,5 +269,69 @@ describe("video aspect ratio presets", () => {
         expect(revertedCc1Only.subtitleOffsetYByRatio?.["4:5"]).toBe(10);
         expect(revertedCc1Only.subtitleOffsetYByRatio?.["9:16"]).toBe(-20);
         expect(revertedCc1Only.secondarySubtitles?.color).toBe("gold");
+    });
+
+    it("diffs and selectively reverts hidden, heading timing, and hideOnMaster, and merges transient clip data only for matching URLs", () => {
+        const base = createDefaultVideoDraft();
+        const prev = {
+            ...base,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 6 },
+                { id: "scene-2", title: "Story", duration: 10 },
+            ],
+            secondarySubtitles: { enabled: true, subtitles: [{ id: "c2", start: 0, end: 2, text: "EN" }], hideOnMaster: false },
+        };
+        const hiddenNext = { ...prev, scenes: [prev.scenes[0]!, { ...prev.scenes[1]!, hidden: true }] };
+        expect(describeVideoDraftDiff(prev, hiddenNext)).toBeTruthy();
+
+        const timingNext = {
+            ...prev,
+            scenes: [{ ...prev.scenes[0]!, headingStart: 0.5, headingEnd: 4, headingTransition: "dissolve" as const }, prev.scenes[1]!],
+        };
+        expect(describeVideoDraftDiff(prev, timingNext)).toBeTruthy();
+
+        const hideMasterNext = { ...prev, secondarySubtitles: { ...prev.secondarySubtitles, hideOnMaster: true } };
+        expect(describeVideoDraftDiff(prev, hideMasterNext)).toBeTruthy();
+
+        const both = {
+            ...timingNext,
+            scenes: [timingNext.scenes[0]!, { ...timingNext.scenes[1]!, hidden: true }],
+            secondarySubtitles: { ...prev.secondarySubtitles, hideOnMaster: true },
+        };
+        const revertedTiming = revertSingleHistoryEdit(both, prev, timingNext);
+        expect(revertedTiming.scenes[0]?.headingStart).toBeUndefined();
+        expect(revertedTiming.scenes[0]?.headingEnd).toBeUndefined();
+        expect(revertedTiming.scenes[1]?.hidden).toBe(true);
+        expect(revertedTiming.secondarySubtitles?.hideOnMaster).toBe(true);
+
+        const revertedHideMaster = revertSingleHistoryEdit(both, prev, hideMasterNext);
+        expect(revertedHideMaster.secondarySubtitles?.hideOnMaster).toBe(false);
+        expect(revertedHideMaster.scenes[0]?.headingEnd).toBe(4);
+
+        const current = {
+            ...base,
+            videoUrl: "/api/video/ingest?id=match.mp4",
+            videoDuration: 42,
+            sourceFps: 29.97,
+            sourceMediaInfo: {
+                width: 1080, height: 1920, exactFps: 29.97, nominalFps: 30, isHdr: false,
+                hasPreviewProxy: true,
+                detectedCrop: { x: 0, y: 120, width: 1080, height: 1680 },
+                cropDetectVersion: 2,
+            },
+        };
+        const restoredSame = {
+            ...base,
+            videoUrl: "/api/video/ingest?id=match.mp4",
+            sourceMediaInfo: { width: 1080, height: 1920, exactFps: 29.97, nominalFps: 30, isHdr: false },
+        };
+        const merged = mergeTransientClipData(restoredSame, current);
+        expect(merged.videoDuration).toBe(42);
+        expect(merged.sourceFps).toBe(29.97);
+        expect(merged.sourceMediaInfo?.hasPreviewProxy).toBe(true);
+        expect(merged.sourceMediaInfo?.detectedCrop).toEqual({ x: 0, y: 120, width: 1080, height: 1680 });
+
+        const restoredDifferent = { ...restoredSame, videoUrl: "/api/video/ingest?id=other.mp4" };
+        expect(mergeTransientClipData(restoredDifferent, current)).toBe(restoredDifferent);
     });
 });

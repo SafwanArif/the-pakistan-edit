@@ -3,8 +3,8 @@
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
     type VideoDraft, type VideoKeyframe, type BodyMediaSlice,
-    formatTimecode, formatCentisecondTimecode, frameDurationSec, clamp, round1, round2,
-    mapSourceOffsetToBodyTimeline, mapBodyTimelineToSourceOffset, quantizeToFrame, resolveRationalFps,
+    formatTimecode, formatCentisecondTimecode, frameDurationSec, getSceneRoleLabel, clamp, round1, round2,
+    mapSourceOffsetToBodyTimeline, mapBodyTimelineToHookTarget, quantizeToFrame, resolveRationalFps,
 } from "@/types/news";
 import { HookGlyph } from "./ClipOffsetTrimmer";
 import { TimelineKeyframeTrack, TimelinePlayheadNeedle } from "./TimelineMarkers";
@@ -98,12 +98,18 @@ interface MainTimelineScrubberProps {
     bodyStartSec?: number;
     hookDuration?: number;
     hookOffset?: number;
+    hookSourceSceneId?: string;
+    hookStandaloneMedia?: boolean;
     rehookDuration?: number;
     rehookOffset?: number;
+    rehookSourceSceneId?: string;
+    rehookStandaloneMedia?: boolean;
     showHookHandles?: boolean;
     onChangeHookOffset?: (offset: number) => void;
+    onChangeHookTarget?: (offset: number, sourceSceneId?: string) => void;
     onPreviewHook?: () => void;
     onChangeRehookOffset?: (offset: number) => void;
+    onChangeRehookTarget?: (offset: number, sourceSceneId?: string) => void;
     onPreviewRehook?: () => void;
     onHookDragStart?: (target: "hook" | "rehook") => void;
     onHookDragEnd?: (target: "hook" | "rehook") => void;
@@ -131,12 +137,18 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     bodyStartSec = 0,
     hookDuration = 0,
     hookOffset = 0,
+    hookSourceSceneId,
+    hookStandaloneMedia = false,
     rehookDuration = 0,
     rehookOffset = 0,
+    rehookSourceSceneId,
+    rehookStandaloneMedia = false,
     showHookHandles = false,
     onChangeHookOffset,
+    onChangeHookTarget,
     onPreviewHook,
     onChangeRehookOffset,
+    onChangeRehookTarget,
     onPreviewRehook,
     onHookDragStart,
     onHookDragEnd,
@@ -162,6 +174,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         maxOff: number;
         spanDuration: number;
         lastSent: number;
+        lastSourceSceneId?: string;
         moved: boolean;
     } | null>(null);
     const [dragTarget, setDragTarget] = useState<"hook" | "rehook" | null>(null);
@@ -186,7 +199,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     });
     useEffect(() => () => onUnmountHandleEnd(), []);
 
-    const updateHoverDom = (nextPct: number, time: number, mode: "scrub" | "hook" | "rehook" = "scrub") => {
+    const updateHoverDom = (nextPct: number, time: number, mode: "scrub" | "hook" | "rehook" = "scrub", sourceSceneId?: string) => {
         const wrap = hoverWrapRef.current;
         const pill = hoverPillRef.current;
         if (!wrap || !pill) return;
@@ -196,10 +209,14 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         pill.style.borderColor = accent;
         pill.style.color = accent;
         let prefix = "";
-        if (mode === "hook") {
-            prefix = "HOOK ";
-        } else if (mode === "rehook") {
-            prefix = "RE-HOOK ";
+        if (mode === "hook" || mode === "rehook") {
+            const baseRole = mode === "hook" ? "HOOK " : "RE-HOOK ";
+            if (sourceSceneId && waveformDraft?.scenes?.length) {
+                const sIdx = waveformDraft.scenes.findIndex((s) => s.id === sourceSceneId);
+                prefix = sIdx >= 0 ? `${baseRole}[${getSceneRoleLabel(waveformDraft.scenes, sIdx)}] ` : baseRole;
+            } else {
+                prefix = baseRole;
+            }
         } else if (outroPct > 0 && nextPct >= 100 - outroPct) {
             prefix = `${String(sceneMarkers.length + 1).padStart(2, '0')}. OUTRO • `;
         } else {
@@ -236,9 +253,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     useLiveClockEffect(
         isPlaying && !isDragging,
         liveClock,
-        (frame) => {
+        (frame, force) => {
             const nextPct = clamp((frame.time / safeDuration) * 100, 0, 100);
-            if (!Number.isNaN(lastClockPctRef.current) && Math.abs(nextPct - lastClockPctRef.current) < 0.015) return;
+            if (!force && !Number.isNaN(lastClockPctRef.current) && Math.abs(nextPct - lastClockPctRef.current) < 0.015) return;
             lastClockPctRef.current = nextPct;
             paintPlayhead(nextPct);
         },
@@ -248,14 +265,15 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         }
     );
 
-    // Map Hook & Re-Hook handles 1:1 onto body scene media slices (03. Story, 04. Angle, ...), excluding 01/02 & Outro
+    // Map Hook & Re-Hook handles 1:1 onto body video slices (Master and custom angle clips), excluding 01/02 & Outro
     const bodyStartPct = bodyStartSec > 0 ? clamp((bodyStartSec / safeDuration) * 100, 0, sceneEndPct) : 0;
     const fallbackSpanPct = Math.max(0, sceneEndPct - bodyStartPct);
-    const mapOffsetToVisual = (sourceOffset: number, spanDuration: number) => {
+    const mapOffsetToVisual = (sourceOffset: number, spanDuration: number, sourceSceneId?: string) => {
         const mapped = bodyMediaSlices.length > 0
-            ? mapSourceOffsetToBodyTimeline(bodyMediaSlices, sourceOffset, spanDuration)
+            ? mapSourceOffsetToBodyTimeline(bodyMediaSlices, sourceOffset, spanDuration, sourceSceneId)
             : null;
-        if (mapped) {
+        if (bodyMediaSlices.length > 0) {
+            if (!mapped) return { leftPct: bodyStartPct, widthPct: 0, inRange: false };
             const leftPct = clamp((mapped.timelineStart / safeDuration) * 100, 0, sceneEndPct);
             const widthPct = mapped.visibleDuration > 0
                 ? Math.min(sceneEndPct - leftPct, (mapped.visibleDuration / safeDuration) * 100)
@@ -268,11 +286,20 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         return { leftPct, widthPct, inRange: true };
     };
 
-    const hookMax = Math.max(0, clipDuration - hookDuration);
-    const hookVis = mapOffsetToVisual(hookOffset, hookDuration);
+    const resolveTargetMaxOffset = (spanDuration: number, offsetNow: number, sourceSceneId?: string) => {
+        if (sourceSceneId && waveformDraft?.scenes?.length) {
+            const linkedDur = waveformDraft.scenes.find((s) => s.id === sourceSceneId)?.mediaDuration;
+            if (linkedDur && linkedDur > 0) return Math.max(0, linkedDur - spanDuration);
+            return Math.max(offsetNow, spanDuration);
+        }
+        return Math.max(0, clipDuration - spanDuration);
+    };
 
-    const rehookMax = Math.max(0, clipDuration - rehookDuration);
-    const rehookVis = mapOffsetToVisual(rehookOffset, rehookDuration);
+    const hookMax = resolveTargetMaxOffset(hookDuration, hookOffset, hookSourceSceneId);
+    const hookVis = mapOffsetToVisual(hookOffset, hookDuration, hookSourceSceneId);
+
+    const rehookMax = resolveTargetMaxOffset(rehookDuration, rehookOffset, rehookSourceSceneId);
+    const rehookVis = mapOffsetToVisual(rehookOffset, rehookDuration, rehookSourceSceneId);
 
     const isOutroActive = outroPct > 0 && pct >= 100 - outroPct;
     const activeSegIdx = isOutroActive
@@ -282,8 +309,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
             return pct >= m.percent && (pct < nextPct || (outroPct === 0 && idx === sceneMarkers.length - 1 && pct === 100));
         });
 
+    const canDragAnyBody = bodyMediaSlices.length > 0 || clipDuration > 0;
     const startHandleDrag = (e: React.PointerEvent<HTMLButtonElement>, target: "hook" | "rehook") => {
-        if (!isPrimaryPointer(e) || handleDragRef.current || isDragging || clipDuration <= 0) return;
+        if (!isPrimaryPointer(e) || handleDragRef.current || isDragging || !canDragAnyBody) return;
         e.stopPropagation();
         e.preventDefault();
         safeSetPointerCapture(e.currentTarget, e.pointerId);
@@ -291,8 +319,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         const trackLeft = trackRect?.left ?? 0;
         const trackWidth = Math.max(1, trackRect?.width ?? 1);
         const startOffset = target === "hook" ? hookOffset : rehookOffset;
+        const startSourceSceneId = target === "hook" ? hookSourceSceneId : rehookSourceSceneId;
         const spanDuration = target === "hook" ? hookDuration : rehookDuration;
-        const startVis = mapOffsetToVisual(startOffset, spanDuration);
+        const startVis = mapOffsetToVisual(startOffset, spanDuration, startSourceSceneId);
         const anchorX = trackLeft + (clamp(startVis.leftPct, 2, 98) / 100) * trackWidth;
         handleDragRef.current = {
             target,
@@ -302,37 +331,48 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
             trackWidth,
             grabOffsetPx: clamp(e.clientX - anchorX, -14, 14),
             startOffset,
-            maxOff: target === "hook" ? hookMax : rehookMax,
+            maxOff: Math.max(0, clipDuration - spanDuration),
             spanDuration,
             lastSent: startOffset,
+            lastSourceSceneId: startSourceSceneId,
             moved: false,
         };
         setDragTarget(target);
         onHookDragStart?.(target);
-        updateHoverDom(startVis.leftPct, startOffset, target);
+        updateHoverDom(startVis.leftPct, startOffset, target, startSourceSceneId);
     };
 
     const moveHandleDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
         const drag = handleDragRef.current;
-        if (!drag || e.pointerId !== drag.pointerId || clipDuration <= 0) return;
+        if (!drag || e.pointerId !== drag.pointerId || !canDragAnyBody) return;
         e.stopPropagation();
         if (Math.abs(e.clientX - drag.startX) > 2) drag.moved = true;
         if (!drag.moved) return;
         const targetPct = clamp(((e.clientX - drag.grabOffsetPx - drag.trackLeft) / drag.trackWidth) * 100, 0, sceneEndPct);
-        let next: number;
+        let nextOffset: number;
+        let nextSourceSceneId: string | undefined;
         if (bodyMediaSlices.length > 0) {
             const targetTimeline = (targetPct / 100) * safeDuration;
-            next = mapBodyTimelineToSourceOffset(bodyMediaSlices, targetTimeline, drag.maxOff, drag.spanDuration, rationalFps) ?? drag.lastSent;
+            const hit = mapBodyTimelineToHookTarget(bodyMediaSlices, targetTimeline, drag.maxOff, drag.spanDuration, rationalFps, waveformDraft?.scenes);
+            nextOffset = hit ? hit.offset : drag.lastSent;
+            nextSourceSceneId = hit ? hit.sourceSceneId : drag.lastSourceSceneId;
         } else {
             const fallbackRatio = fallbackSpanPct > 0 ? clamp((targetPct - bodyStartPct) / fallbackSpanPct, 0, 1) : 0;
             const rawFallback = fallbackRatio * clipDuration;
-            next = clamp(rationalFps ? quantizeToFrame(rawFallback, rationalFps) : round2(rawFallback), 0, drag.maxOff);
+            nextOffset = clamp(rationalFps ? quantizeToFrame(rawFallback, rationalFps) : round2(rawFallback), 0, drag.maxOff);
+            nextSourceSceneId = undefined;
         }
-        if (next !== drag.lastSent) {
-            drag.lastSent = next;
-            if (drag.target === "hook") onChangeHookOffset?.(next);
-            else onChangeRehookOffset?.(next);
-            updateHoverDom(mapOffsetToVisual(next, drag.spanDuration).leftPct, next, drag.target);
+        if (nextOffset !== drag.lastSent || nextSourceSceneId !== drag.lastSourceSceneId) {
+            drag.lastSent = nextOffset;
+            drag.lastSourceSceneId = nextSourceSceneId;
+            if (drag.target === "hook") {
+                if (onChangeHookTarget) onChangeHookTarget(nextOffset, nextSourceSceneId);
+                else onChangeHookOffset?.(nextOffset);
+            } else {
+                if (onChangeRehookTarget) onChangeRehookTarget(nextOffset, nextSourceSceneId);
+                else onChangeRehookOffset?.(nextOffset);
+            }
+            updateHoverDom(mapOffsetToVisual(nextOffset, drag.spanDuration, nextSourceSceneId).leftPct, nextOffset, drag.target, nextSourceSceneId);
         }
     };
 
@@ -352,9 +392,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
         }
     };
 
-    const handleItems = showHookHandles && clipDuration > 0
+    const handleItems = showHookHandles && canDragAnyBody
         ? [
-            {
+            ...(!hookStandaloneMedia && hookDuration > 0 && !waveformDraft?.scenes?.[0]?.hidden ? [{
                 role: "hook" as const,
                 label: "01. Hook",
                 offset: hookOffset,
@@ -362,10 +402,10 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                 leftPct: hookVis.leftPct,
                 widthPct: hookVis.widthPct,
                 inRange: hookVis.inRange,
-                onChange: onChangeHookOffset,
+                onChange: (next: number) => (onChangeHookTarget ? onChangeHookTarget(next, hookSourceSceneId) : onChangeHookOffset?.(next)),
                 onPreview: onPreviewHook,
-            },
-            ...(rehookDuration > 0 ? [{
+            }] : []),
+            ...(rehookDuration > 0 && !rehookStandaloneMedia ? [{
                 role: "rehook" as const,
                 label: "02. Re-Hook",
                 offset: rehookOffset,
@@ -373,7 +413,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                 leftPct: rehookVis.leftPct,
                 widthPct: rehookVis.widthPct,
                 inRange: rehookVis.inRange,
-                onChange: onChangeRehookOffset,
+                onChange: (next: number) => (onChangeRehookTarget ? onChangeRehookTarget(next, rehookSourceSceneId) : onChangeRehookOffset?.(next)),
                 onPreview: onPreviewRehook,
             }] : []),
         ]
@@ -381,7 +421,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
 
     const hasHandles = handleItems.length > 0;
     const waveformKey = waveformDraft
-        ? `${(waveformDraft.scenes || []).map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.mediaType ?? ''}:${s.mediaUrl ? 1 : 0}:${s.muteAudio ? 1 : 0}`).join('|')}|${waveformDraft.videoDuration ?? ''}|${waveformDraft.enableOutro ? `${waveformDraft.outroDuration}:${waveformDraft.outroAudioCarry ? (waveformDraft.outroAudioFade ?? 'fade-1.5') : 0}` : 0}`
+        ? `${(waveformDraft.scenes || []).map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.hookSourceSceneId ?? ''}:${s.mediaType ?? ''}:${s.mediaUrl ? 1 : 0}:${s.muteAudio ? 1 : 0}:${s.hidden ? 1 : 0}`).join('|')}|${waveformDraft.videoDuration ?? ''}|${clipDuration}|${waveformDraft.isMuted ? 1 : 0}|${waveformDraft.enableOutro ? `${waveformDraft.outroDuration}:${waveformDraft.outroAudioCarry ? `${waveformDraft.outroAudioFade ?? 'fade-1.5'}:${waveformDraft.outroAudioDuration ?? ''}` : 0}` : 0}`
         : "";
 
     return (

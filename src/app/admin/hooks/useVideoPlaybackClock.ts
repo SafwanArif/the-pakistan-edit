@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
     clamp,
     findSubtitleAtMediaTime,
@@ -9,14 +9,16 @@ import {
     getMasterClipDuration,
     getSceneBoundaries,
     getSceneLocalMediaTime,
-    getTimelineStructure,
     getTotalVideoDuration,
     isCustomVideoScene,
+    resolveEffectiveSceneMedia,
+    resolveHookLinkedScene,
     resolveRationalFps,
     shouldShowSceneSubtitles,
     wrapMediaTime,
     type VideoDraft,
 } from "@/types/news";
+import { isPlaybackOwnedByVideoSync } from "@/components/templates/VideoCard/avSyncHelpers";
 import { createLivePlaybackClock } from "../utils/livePlaybackClock";
 
 type VideoPlaybackMode = "play-all" | "loop-angle";
@@ -29,14 +31,16 @@ const resolveActiveSubtitleId = (
     if (sceneState.isOutro) return "";
     const sc = sceneState.scene;
     const customVid = isCustomVideoScene(sc);
-    const cc1Subs = customVid ? (sc?.subtitles || []) : (draft.subtitles || []);
-    const cc2Subs = customVid ? (sc?.secondarySubtitles || []) : (draft.secondarySubtitles?.subtitles || []);
-    const show1 = cc1Subs.length > 0 && shouldShowSceneSubtitles(sc, draft.showSubtitles !== false);
-    const show2 = Boolean(cc2Subs.length > 0 && draft.secondarySubtitles && shouldShowSceneSubtitles(sc, draft.secondarySubtitles.enabled !== false));
+    const linkedCustom = !customVid ? resolveHookLinkedScene(draft.scenes, sc) : undefined;
+    const customSubSource = customVid ? sc : linkedCustom;
+    const cc1Subs = customSubSource ? (customSubSource.subtitles || []) : (draft.subtitles || []);
+    const cc2Subs = customSubSource ? (customSubSource.secondarySubtitles || []) : (draft.secondarySubtitles?.subtitles || []);
+    const show1 = cc1Subs.length > 0 && shouldShowSceneSubtitles(sc, draft.showSubtitles !== false, draft.scenes);
+    const show2 = Boolean(cc2Subs.length > 0 && draft.secondarySubtitles && shouldShowSceneSubtitles(sc, draft.secondarySubtitles.enabled !== false, draft.scenes));
     if (!show1 && !show2) return "";
 
-    const mediaTime = customVid && sc
-        ? getSceneLocalMediaTime(sc, timelineTime, getSceneBoundaries(draft.scenes)[sceneState.sceneIndex]?.start ?? 0)
+    const mediaTime = customSubSource && sc
+        ? getSceneLocalMediaTime({ ...sc, mediaDuration: customSubSource.mediaDuration }, timelineTime, getSceneBoundaries(draft.scenes)[sceneState.sceneIndex]?.start ?? 0)
         : wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft));
     const id1 = show1 ? (findSubtitleAtMediaTime(cc1Subs, mediaTime)?.id ?? "") : "";
     const id2 = show2 ? (findSubtitleAtMediaTime(cc2Subs, mediaTime)?.id ?? "") : "";
@@ -69,6 +73,11 @@ export function useVideoPlaybackClock({
     const activeSceneState = getActiveSceneAtTime(videoDraft, currentTime);
     const isOutroActive = activeSceneState.isOutro;
     const activeSceneIsImage = !isOutroActive && activeSceneState.scene?.mediaType === "image";
+    const activeSceneHasVideo = Boolean(
+        !isOutroActive
+        && !activeSceneIsImage
+        && (resolveEffectiveSceneMedia(videoDraft.scenes, activeSceneState.scene).mediaUrl || videoDraft.videoUrl)
+    );
 
     const sceneBoundsRef = useRef(getSceneBoundaries(videoDraft.scenes));
     const rVfcAnchorRef = useRef<{ time: number; perfNow: number } | null>(null);
@@ -105,18 +114,22 @@ export function useVideoPlaybackClock({
         }
     });
 
-    const lockLoopSceneAt = (t: number) => {
+    const lockLoopSceneAt = useCallback((t: number) => {
         const freshBounds = getSceneBoundaries(videoDraftRef.current.scenes);
         sceneBoundsRef.current = freshBounds;
-        const active = freshBounds.find((b) => t >= b.start && t < b.end);
+        const active = freshBounds.find((b) => !b.hidden && t >= b.start && t < b.end);
         lockedLoopSceneIdRef.current = active?.id ?? null;
-    };
+    }, [videoDraftRef]);
 
     const resolveLockedLoopBound = (t: number) => {
+        const isValidBound = (b: { hidden?: boolean; start: number; end: number }) => !b.hidden && b.end > b.start;
         const lockedId = lockedLoopSceneIdRef.current;
-        const active = (lockedId ? sceneBoundsRef.current.find((b) => b.id === lockedId) : undefined)
-            ?? sceneBoundsRef.current.find((b) => t >= b.start && t < b.end);
-        if (active && lockedId === null) lockedLoopSceneIdRef.current = active.id;
+        let active = lockedId ? sceneBoundsRef.current.find((b) => b.id === lockedId && isValidBound(b)) : undefined;
+        if (!active) {
+            if (lockedId !== null) lockedLoopSceneIdRef.current = null;
+            active = sceneBoundsRef.current.find((b) => isValidBound(b) && t >= b.start && t < b.end);
+            if (active) lockedLoopSceneIdRef.current = active.id;
+        }
         return active;
     };
 
@@ -146,7 +159,7 @@ export function useVideoPlaybackClock({
             rVfcAnchorRef.current = null;
             return;
         }
-        if (videoDraft.videoUrl && !isOutroActive && !activeSceneIsImage) return;
+        if (activeSceneHasVideo) return;
 
         let animId = 0;
         let lastNow = performance.now();
@@ -201,22 +214,32 @@ export function useVideoPlaybackClock({
 
         animId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(animId);
-    }, [isPlaying, videoDraft.videoUrl, isOutroActive, activeSceneIsImage, liveClock, videoDraftRef]);
+    }, [isPlaying, activeSceneHasVideo, isOutroActive, activeSceneIsImage, liveClock, videoDraftRef]);
 
-    const togglePlay = () => {
-        const wasPlaying = isPlayingRef.current;
-        if (wasPlaying) {
-            const rawPaused = liveClock.getTime();
-            const exactPausedTime = Number.isFinite(rawPaused) ? Math.max(0, rawPaused) : currentTimeRef.current;
-            currentTimeRef.current = exactPausedTime;
-            setCurrentTime(exactPausedTime);
-            lockedLoopSceneIdRef.current = null;
-        } else if (playbackModeRef.current === "loop-angle") {
+    const pause = useCallback(() => {
+        if (!isPlayingRef.current) return;
+        const rawPaused = liveClock.getTime();
+        const exactPausedTime = Number.isFinite(rawPaused) ? Math.max(0, rawPaused) : currentTimeRef.current;
+        currentTimeRef.current = exactPausedTime;
+        setCurrentTime(exactPausedTime);
+        lockedLoopSceneIdRef.current = null;
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+    }, [liveClock]);
+
+    const play = useCallback(() => {
+        if (isPlayingRef.current) return;
+        if (playbackModeRef.current === "loop-angle") {
             lockLoopSceneAt(currentTimeRef.current);
         }
-        isPlayingRef.current = !wasPlaying;
-        setIsPlaying(!wasPlaying);
-    };
+        isPlayingRef.current = true;
+        setIsPlaying(true);
+    }, [lockLoopSceneAt]);
+
+    const togglePlay = useCallback(() => {
+        if (isPlayingRef.current) pause();
+        else play();
+    }, [pause, play]);
 
     const seekTo = (time: number) => {
         const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
@@ -236,9 +259,7 @@ export function useVideoPlaybackClock({
 
         if (playbackModeRef.current === "loop-angle") {
             const active = resolveLockedLoopBound(currentTimeRef.current);
-            const { hasReHook, preStoryDur, hookOffset, storyOffset } = getTimelineStructure(videoDraftRef.current.scenes || []);
-            // Hook/Re-Hook wraps with custom jumps are owned exclusively by `syncTimelineTick` (0.022s cut) to prevent double-seeks
-            const ownedByVideoSync = Boolean(active && active.start < preStoryDur && (hasReHook || hookOffset > 0 || storyOffset > 0));
+            const ownedByVideoSync = Boolean(active && isPlaybackOwnedByVideoSync(videoDraftRef.current, active.start, true));
             const lookahead = getBoundaryCutLookahead(resolveRationalFps(videoDraftRef.current));
             if (active && !ownedByVideoSync && safeTime >= active.end - lookahead) {
                 seekTo(active.start);
@@ -270,7 +291,8 @@ export function useVideoPlaybackClock({
             setCurrentTime(safeTime);
         }
 
-        if (mediaDuration !== undefined && Number.isFinite(mediaDuration) && mediaDuration > 0) {
+        const isCustomActive = Boolean(resolveEffectiveSceneMedia(curDraft.scenes, sceneState.scene).mediaUrl);
+        if (!isCustomActive && mediaDuration !== undefined && Number.isFinite(mediaDuration) && mediaDuration > 0) {
             if (!curDraft.videoDuration || Math.abs(curDraft.videoDuration - mediaDuration) > 1.5) {
                 onPersistDuration(mediaDuration);
             }
@@ -279,6 +301,8 @@ export function useVideoPlaybackClock({
 
     return {
         isPlaying,
+        play,
+        pause,
         togglePlay,
         playbackMode,
         setPlaybackMode,

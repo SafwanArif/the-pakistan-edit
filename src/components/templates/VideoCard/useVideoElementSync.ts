@@ -3,7 +3,7 @@
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
 import {
     type DetectedCropRect, findSceneSpanAtTime, getPausedFrameBias, getSceneMediaSpans, getStandbyReadyTolerance,
-    resolveOutroCarryPlayableDur, resolveRationalFps, type VideoDraft, wrapMediaTime, mediaTimeToTimelineTime, type PlaybackSyncProfile,
+    resolveOutroCarryPlayableDur, resolveRationalFps, type VideoDraft, wrapMediaTime, wrapMediaToLoopAnchor, mediaTimeToTimelineTime, type PlaybackSyncProfile,
 } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
@@ -27,6 +27,7 @@ interface UseVideoElementSyncOptions {
     draft: VideoDraft;
     videoSrc: string;
     hasVideoElement?: boolean;
+    isMasterMedia?: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
     exactScrub?: boolean;
@@ -61,6 +62,7 @@ export const useVideoElementSync = ({
     draft,
     videoSrc,
     hasVideoElement = Boolean(videoSrc),
+    isMasterMedia = true,
     isPlaying,
     isScrubbing,
     exactScrub = false,
@@ -95,12 +97,14 @@ export const useVideoElementSync = ({
     const lastSeekNonceRef = useRef(seekNonce);
     const wasPlayingRef = useRef(isPlaying);
     const wasScrubbingRef = useRef(isScrubbing);
+    const prevVideoSrcRef = useRef(videoSrc);
+    const awaitingSourceLoadRef = useRef(false);
     const isCameraGlidingRef = useRef(false);
     const isOutroTimelineRef = useRef(isOutro);
     const shouldPauseForOutro = isOutro && !outroAudioCarry;
 
     const ctxRef = useRef<VideoSyncRuntimeCtx>({
-        draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, playbackMode,
+        draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, outroAudioCarry, playbackMode,
         playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
     });
     const currentTimeRef = useRef(currentTime);
@@ -197,7 +201,7 @@ export const useVideoElementSync = ({
     useLayoutEffect(() => {
         isOutroTimelineRef.current = isOutro;
         Object.assign(ctxRef.current, {
-            draft, videoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, playbackMode,
+            draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, outroAudioCarry, playbackMode,
             playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
         });
         onTimeUpdateRef.current = onTimeUpdate;
@@ -244,11 +248,23 @@ export const useVideoElementSync = ({
     useEffect(() => () => onUnmountCleanup(), []);
 
     const onResetForSource = useEffectEvent(() => {
+        const srcChanged = prevVideoSrcRef.current !== videoSrc;
+        prevVideoSrcRef.current = videoSrc;
         clearPendingTimers();
+        pauseAllDecks(videoRef.current, standbyVideoRef.current);
         seekStartedAtRef.current = null;
         wasPlayingRef.current = false;
         resetForNewSource();
         resetDecksToPrimary();
+        if (srcChanged && Boolean(videoSrc)) {
+            awaitingSourceLoadRef.current = true;
+            try { videoRef.current?.load(); } catch { /* ignore detached load error */ }
+            if (standbyVideoRef.current) {
+                try { standbyVideoRef.current.load(); } catch { /* ignore detached standby load error */ }
+            }
+        } else {
+            awaitingSourceLoadRef.current = false;
+        }
     });
 
     // Reset active deck & abort in-flight ops whenever `videoSrc` changes (`A6`, `A12`, `P198`)
@@ -258,7 +274,7 @@ export const useVideoElementSync = ({
 
     // Pure timing signature (excludes non-timing `shareHookText`, fixing `A8`)
     const scenesTimingKey = (draft.scenes || [])
-        .map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.mediaUrl ?? ''}:${s.mediaType ?? ''}`)
+        .map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.hookSourceSceneId ?? ''}:${s.mediaUrl ?? ''}:${s.mediaType ?? ''}:${s.hidden ? 1 : 0}`)
         .join('|');
 
     const onPreParkNextCut = useEffectEvent(() => {
@@ -297,7 +313,7 @@ export const useVideoElementSync = ({
 
     useEffect(() => {
         onSyncAudioLevels();
-    }, [effectiveMuted, draft.volume, draft.outroAudioCarry, draft.outroAudioFade, scenesMuteKey, isPlaying, playbackProfile, isCompanionFallback, hasVideoElement, videoSrc, useStandbyDeck]);
+    }, [effectiveMuted, draft.volume, draft.outroAudioCarry, draft.outroAudioFade, draft.outroAudioDuration, scenesMuteKey, isPlaying, playbackProfile, isCompanionFallback, hasVideoElement, videoSrc, useStandbyDeck]);
 
     const scheduleTrailingScrubFlush = (waitMs: number) => {
         clearTimerRef(scrubThrottleTimerRef);
@@ -364,8 +380,10 @@ export const useVideoElementSync = ({
         if (signal.aborted) return;
         if (!launchedDecoupled && !(await playVideoDirect(video, signal))) return;
         scheduleDeferredAmbientPaint(video, false);
+        scheduleRvfc(video);
         if (!isOutroTimelineRef.current) {
-            onTimeUpdateRef.current?.(timelineTime ?? currentTimeRef.current, getFiniteDuration(video, ctxRef.current.draft) ?? 0);
+            const reportDur = ctxRef.current.isMasterMedia ? (getFiniteDuration(video, ctxRef.current.draft) ?? 0) : 0;
+            onTimeUpdateRef.current?.(timelineTime ?? currentTimeRef.current, reportDur);
         }
     };
 
@@ -510,7 +528,8 @@ export const useVideoElementSync = ({
                         }
                     });
                     scheduleDeferredAmbientPaint(standby, false);
-                    onTimeUpdateRef.current?.(nextTimelineTime, getFiniteDuration(standby, ctxRef.current.draft) ?? 0);
+                    const reportDur = ctxRef.current.isMasterMedia ? (getFiniteDuration(standby, ctxRef.current.draft) ?? 0) : 0;
+                    onTimeUpdateRef.current?.(nextTimelineTime, reportDur);
                 }
             }
 
@@ -540,7 +559,14 @@ export const useVideoElementSync = ({
         lastSeekNonceRef.current = nonce;
 
         if (!ctxRef.current.hasVideoElement || !video) {
+            if (isExplicitSeek || scrubbing || !playing) currentTimeRef.current = t;
             cancelActiveOp();
+            wasPlayingRef.current = false;
+            wasScrubbingRef.current = scrubbing;
+            return;
+        }
+        if (awaitingSourceLoadRef.current) {
+            currentTimeRef.current = t;
             wasPlayingRef.current = false;
             wasScrubbingRef.current = scrubbing;
             return;
@@ -561,7 +587,8 @@ export const useVideoElementSync = ({
             pauseAllDecks(video, standby);
             const vDur = getFiniteDuration(video, ctxRef.current.draft);
             if (video.readyState >= 1 && vDur !== null) {
-                const clampedHookOffset = clampMediaTarget(ctxRef.current.draft.scenes?.[0]?.clipStartOffset ?? 0, vDur);
+                const firstStart = findSceneSpanAtTime(getSceneMediaSpans(ctxRef.current.draft.scenes || []), 0)?.mediaStart ?? 0;
+                const clampedHookOffset = clampMediaTarget(firstStart, vDur);
                 if (Math.abs(video.currentTime - clampedHookOffset) > 0.08) safeSetMediaTime(video, clampedHookOffset);
                 if (isDecoupledActive()) syncCompanionAudioToTime(clampedHookOffset, true);
             }
@@ -576,7 +603,7 @@ export const useVideoElementSync = ({
         // During Outro audio carry, stop cleanly once the last clip reaches its natural EOF rather than looping back to 00:00
         if (isOutroTimelineRef.current && !outro) {
             const spans = getSceneMediaSpans(ctxRef.current.draft.scenes || []);
-            const scenesEnd = spans[spans.length - 1]?.end ?? 0;
+            const scenesEnd = findSceneSpanAtTime(spans, Number.POSITIVE_INFINITY)?.end ?? 0;
             const playableDur = resolveOutroCarryPlayableDur(ctxRef.current.draft, undefined, vDur ?? undefined);
             if (t >= scenesEnd + playableDur - 0.02) {
                 cancelActiveOp();
@@ -642,7 +669,7 @@ export const useVideoElementSync = ({
 
         const targetMediaTime = wrapMediaTime(ctxRef.current.draft, t, vDur);
         const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
-        if (Math.abs(video.currentTime - clampedTarget) > 0.045 || video.seeking) {
+        if (Math.abs(video.currentTime - clampedTarget) > 0.045 || video.seeking || video.paused) {
             transitionToMediaTime(video, targetMediaTime, t);
         }
     });
@@ -671,13 +698,20 @@ export const useVideoElementSync = ({
 
     const syncTimelineTick = (video: HTMLVideoElement, mediaTime: number) => {
         const ctx = ctxRef.current;
-        if (!Number.isFinite(mediaTime) || !onTimeUpdateRef.current || ctx.isOutro || isOutroTimelineRef.current || engineStateRef.current !== 'playing' || video.seeking || video.paused) return;
+        if (awaitingSourceLoadRef.current || !Number.isFinite(mediaTime) || !onTimeUpdateRef.current || ctx.isOutro || isOutroTimelineRef.current || engineStateRef.current !== 'playing' || video.seeking || video.paused) return;
         const activeDraft = ctx.draft;
         const activeTime = currentTimeRef.current;
         const cut = resolveBoundaryCut(activeDraft, activeTime, mediaTime, ctx.playbackMode === 'loop-angle');
         const vDur = getFiniteDuration(video, activeDraft);
 
         if (cut?.kind === 'transition') {
+            if (cut.sourceSwitch) {
+                cancelActiveOp();
+                pauseAllDecks(video, getStandbyVideo());
+                currentTimeRef.current = cut.nextTimelineTime;
+                onTimeUpdateRef.current(cut.nextTimelineTime, 0);
+                return;
+            }
             currentTimeRef.current = cut.nextTimelineTime;
             transitionToMediaTime(video, cut.targetMediaTime, cut.nextTimelineTime);
             return;
@@ -689,7 +723,7 @@ export const useVideoElementSync = ({
         const nextTimelineTime = mediaTimeToTimelineTime(activeDraft, mediaTime, activeTime, vDur ?? undefined);
         currentTimeRef.current = nextTimelineTime;
         paintAmbientCanvas(video);
-        onTimeUpdateRef.current(nextTimelineTime, vDur ?? 0);
+        onTimeUpdateRef.current(nextTimelineTime, ctx.isMasterMedia ? (vDur ?? 0) : 0);
     };
 
     const onRvfcFrame = useEffectEvent((mediaTime: number) => {
@@ -732,6 +766,7 @@ export const useVideoElementSync = ({
     const handleLoadedMetadata = (e?: SyntheticEvent<HTMLVideoElement>) => {
         const video = getActiveVideo();
         if (!video || (e && e.currentTarget !== video)) return;
+        awaitingSourceLoadRef.current = false;
         if (video.videoWidth && video.videoHeight) onAspectDetected(video.videoWidth / video.videoHeight);
         const ctx = ctxRef.current;
         const vDur = getFiniteDuration(video, ctx.draft);
@@ -742,10 +777,12 @@ export const useVideoElementSync = ({
             syncCompanionAudioToTime(clampedTarget, !ctx.isPlaying);
         }
         if (ctx.isPlaying && !ctx.isScrubbing && !ctx.isOutro) {
+            wasPlayingRef.current = true;
             seekAndSync(video, clampedTarget, true);
+            scheduleRvfc(video);
         } else {
-            if (Math.abs(video.currentTime - clampedTarget) > 0.08) safeSetMediaTime(video, clampedTarget);
-            if (!isOutroTimelineRef.current) onTimeUpdateRef.current?.(currentTimeRef.current, vDur);
+            if (Math.abs(video.currentTime - clampedTarget) > 0.005) safeSetMediaTime(video, clampedTarget);
+            if (!isOutroTimelineRef.current && ctx.isMasterMedia) onTimeUpdateRef.current?.(currentTimeRef.current, vDur);
         }
         preParkNextCut();
     };
@@ -777,8 +814,9 @@ export const useVideoElementSync = ({
         const curSpan = findSceneSpanAtTime(getSceneMediaSpans(ctxRef.current.draft.scenes || []), currentTimeRef.current);
         const rawTarget = curSpan ? curSpan.loopAnchorStart : 0;
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
-        const target = vDur !== null && rawTarget >= vDur - 0.05 ? (rawTarget % vDur >= vDur - 0.05 ? 0 : rawTarget % vDur) : rawTarget;
-        seekAndSync(video, target, ctxRef.current.isPlaying);
+        const target = vDur !== null ? wrapMediaToLoopAnchor(rawTarget, vDur, 0) : rawTarget;
+        const safeTarget = vDur !== null && target >= vDur - 0.05 ? 0 : target;
+        seekAndSync(video, safeTarget, ctxRef.current.isPlaying);
     };
 
     const handleOutroAwareCompanionAudioEnded = () => {
@@ -794,11 +832,18 @@ export const useVideoElementSync = ({
         if (v && !v.seeking) paintAmbientCanvas(v, false);
     };
 
+    const handleMediaError = (e?: SyntheticEvent<HTMLVideoElement>) => {
+        const video = getActiveVideo();
+        if (!video || (e && e.currentTarget !== video)) return;
+        awaitingSourceLoadRef.current = false;
+        cancelActiveOp();
+    };
+
     return {
         videoRef, standbyVideoRef, companionAudioRef, activeVideoRef, audioOutputRef,
         engineStateRef, currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
         ambientCanvases, isCompanionFallback, unlockCompanionAudio,
         handleCompanionAudioError, handleCompanionAudioEnded: handleOutroAwareCompanionAudioEnded, handleCompanionAudioLoadedMetadata,
-        refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata, handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
+        refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata, handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded, handleMediaError,
     };
 };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    isSaveProjectShortcut,
     resolveFrameStepDirection,
     resolveHistoryShortcutAction,
     resolvePhysicalShortcutKey,
@@ -49,5 +50,9 @@ describe("useStudioShortcuts pure resolvers", () => {
         expect(resolveFrameStepDirection("Period", false)).toBe(1);
         expect(resolveFrameStepDirection("Comma", true)).toBeNull();
         expect(resolveFrameStepDirection("Period", true)).toBeNull();
+
+        expect(isSaveProjectShortcut(true, false, false, "KeyS")).toBe(true);
+        expect(isSaveProjectShortcut(true, true, false, "KeyS")).toBe(false);
+        expect(isSaveProjectShortcut(false, false, false, "KeyS")).toBe(false);
     });
 });

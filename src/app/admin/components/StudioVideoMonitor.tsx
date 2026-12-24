@@ -55,9 +55,12 @@ interface StudioVideoMonitorProps {
     updateDraft: (draft: VideoDraft) => void;
     onUndo?: () => void;
     onRedo?: () => void;
+    onSaveProject?: () => void;
     canUndo?: boolean;
     canRedo?: boolean;
     isPlaying: boolean;
+    play?: () => void;
+    pause?: () => void;
     togglePlay: () => void;
     currentTime: number;
     liveClock?: LivePlaybackClock;
@@ -78,7 +81,7 @@ interface StudioVideoMonitorProps {
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
 export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
-    draft, companionAudioUrl, updateDraft, onUndo, onRedo, canUndo = false, canRedo = false, isPlaying, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
+    draft, companionAudioUrl, updateDraft, onUndo, onRedo, onSaveProject, canUndo = false, canRedo = false, isPlaying, play, pause, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
     const [isHookHandleDragging, setIsHookHandleDragging] = useState(false);
@@ -102,14 +105,12 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     };
     const transcribe = useWhisperTranscribe(draft, updateDraft);
     const wasPlayingBeforeScrubRef = useRef(false);
-    const optimisticPlayingRef = useRef(isPlaying);
     const lastNonZeroVolumeRef = useRef(draft.volume && draft.volume > 0 ? draft.volume : 1);
     const draftRef = useRef(draft);
     useLayoutEffect(() => {
-        optimisticPlayingRef.current = isPlaying;
         draftRef.current = draft;
         if ((draft.volume ?? 1) > 0) lastNonZeroVolumeRef.current = draft.volume ?? 1;
-    }, [isPlaying, draft]);
+    }, [draft]);
     const timeInputRef = useRef<HTMLInputElement>(null);
     const telemetryBtnRef = useRef<HTMLButtonElement>(null);
     const lastClockRef = useRef({ tenths: -1, z: -1, x: -1, y: -1, lb: -1 });
@@ -192,10 +193,15 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
             : []
     ), [draft.scenes, draft.subtitles, draft.secondarySubtitles, draft.videoDuration, draft.showSubtitles]);
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
-    const sceneStarts = sceneBounds.map((b) => b.start);
+    const sceneStarts = sceneBounds.filter((b) => !b.hidden && b.end > b.start).map((b) => b.start);
     const updateSceneOffset = (i: number, nextOffset: number) => {
         const cur = draftRef.current;
         const next = setSceneClipStartOffset(cur, i, nextOffset);
+        if (next !== cur) updateDraft(next);
+    };
+    const updateHookTarget = (i: number, nextOffset: number, sourceSceneId?: string) => {
+        const cur = draftRef.current;
+        const next = setSceneClipStartOffset(cur, i, nextOffset, { hookSourceSceneId: sourceSceneId ?? null });
         if (next !== cur) updateDraft(next);
     };
 
@@ -210,7 +216,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     });
 
     const handleTogglePlay = () => {
-        optimisticPlayingRef.current = !optimisticPlayingRef.current;
         togglePlay();
     };
     const handleToggleMute = () => {
@@ -320,7 +325,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     useLiveClockEffect(
         isPlaying && !effectiveIsScrubbing,
         liveClock,
-        (frame) => paintClockDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox, frame.panY),
+        (frame, force) => paintClockDom(frame.time, frame.zoom, frame.posX, frame.posY, frame.isLetterbox, frame.panY, force),
         () => {
             lastClockRef.current = { tenths: -1, z: -1, x: -1, y: -1, lb: -1 };
             paintClockDom(activeDisplayTime, activeFraming.zoom, activeFraming.posX, activeFraming.posY, isLetterboxActive, activeFraming.panY, true);
@@ -338,7 +343,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
             rationalFps
         );
         if (!target) return;
-        if (isPlaying) togglePlay();
+        if (isPlaying) { if (pause) pause(); else togglePlay(); }
         setKfEditSide(target.side);
         seekTo(target.time);
     };
@@ -414,12 +419,9 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
 
     const beginScrub = (initialTime?: number) => {
         setIsScrubbing(true);
-        const playing = optimisticPlayingRef.current;
-        wasPlayingBeforeScrubRef.current = playing;
-        if (playing) {
-            optimisticPlayingRef.current = false;
-            togglePlay();
-        }
+        wasPlayingBeforeScrubRef.current = isPlaying;
+        if (pause) pause();
+        else if (isPlaying) togglePlay();
         if (initialTime !== undefined) setScrubTime(initialTime);
     };
     const endScrub = (finalTime: number) => {
@@ -428,32 +430,30 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         seekTo(finalTime);
         if (wasPlayingBeforeScrubRef.current) {
             wasPlayingBeforeScrubRef.current = false;
-            if (!optimisticPlayingRef.current) {
-                optimisticPlayingRef.current = true;
-                togglePlay();
-            }
+            if (play) play();
+            else if (!isPlaying) togglePlay();
         }
     };
     const handleScrubberPointerDown = () => beginScrub();
-    const sceneMarkers = useMemo(() => getSceneBoundaries(draft.scenes).map((b, idx) => {
-        const isReHook = timelineStruct.hasReHook && idx === 1;
-        const isSetup = idx === timelineStruct.storyIdx;
-        return {
-            id: b.id,
-            percent: duration > 0 ? (b.start / duration) * 100 : 0,
-            label: getSceneRoleLabel(draft.scenes, idx),
-            shortLabel: String(idx + 1).padStart(2, '0'),
-            color: getSceneRoleColor(idx, isReHook, isSetup),
-        };
-    }), [draft.scenes, duration, timelineStruct.hasReHook, timelineStruct.storyIdx]);
+    const sceneMarkers = useMemo(() => getSceneBoundaries(draft.scenes)
+        .filter((b) => !b.hidden && b.end > b.start)
+        .map((b) => {
+            const isReHook = timelineStruct.hasReHook && b.idx === 1;
+            const isSetup = b.idx === timelineStruct.storyIdx;
+            return {
+                id: b.id,
+                percent: duration > 0 ? (b.start / duration) * 100 : 0,
+                label: getSceneRoleLabel(draft.scenes, b.idx),
+                shortLabel: String(b.idx + 1).padStart(2, '0'),
+                color: getSceneRoleColor(b.idx, isReHook, isSetup),
+            };
+        }), [draft.scenes, duration, timelineStruct.hasReHook, timelineStruct.storyIdx]);
 
     const getLiveShortcutTime = () => (!isScrubbing && liveClock ? liveClock.getTime() : activeDisplayTime);
 
     const handleFrameStep = (direction: -1 | 1) => {
-        if (isPlaying) {
-            optimisticPlayingRef.current = false;
-            togglePlay();
-        }
+        if (pause) pause();
+        else if (isPlaying) togglePlay();
         const curT = getLiveShortcutTime();
         const stepped = stepTimelineToNativeFrame(draft, curT, direction);
         if (Math.abs(stepped - curT) > 0.0001) seekTo(stepped);
@@ -465,6 +465,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         onFrameStep: handleFrameStep,
         onUndo,
         onRedo,
+        onSaveProject,
         onToggleToolTab: handleToggleToolTab,
         sceneStarts,
         outroStart,
@@ -475,8 +476,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     });
 
     const handleChangeHookOffset = (v: number) => updateSceneOffset(0, v);
+    const handleChangeHookTarget = (v: number, srcId?: string) => updateHookTarget(0, v, srcId);
     const handlePreviewHook = () => seekTo(0);
     const handleChangeRehookOffset = (v: number) => updateSceneOffset(1, v);
+    const handleChangeRehookTarget = (v: number, srcId?: string) => updateHookTarget(1, v, srcId);
     const handlePreviewRehook = () => seekTo(getTimelineStructure(draftRef.current.scenes).hookDur);
     const handleHookDragStart = (target: "hook" | "rehook") => {
         setIsHookHandleDragging(true);
@@ -660,10 +663,14 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         waveformDraft={draft} audioPeaks={draft.sourceFrameIndex?.audioPeaks}
                         clipDuration={masterClipDur} bodyMediaSlices={bodyMediaSlices} bodyStartSec={bodyStartSec}
                         hookDuration={timelineStruct.hookDur} hookOffset={timelineStruct.hookOffset}
+                        hookSourceSceneId={draft.scenes?.[0]?.hookSourceSceneId}
+                        hookStandaloneMedia={Boolean(draft.scenes?.[0]?.mediaUrl)}
                         rehookDuration={timelineStruct.rehookDur} rehookOffset={timelineStruct.rehookOffset}
-                        showHookHandles={Boolean(draft.videoUrl && draft.videoDuration && draft.scenes?.[0])}
-                        onChangeHookOffset={handleChangeHookOffset} onPreviewHook={handlePreviewHook}
-                        onChangeRehookOffset={handleChangeRehookOffset} onPreviewRehook={handlePreviewRehook}
+                        rehookSourceSceneId={timelineStruct.hasReHook ? draft.scenes?.[1]?.hookSourceSceneId : undefined}
+                        rehookStandaloneMedia={Boolean(timelineStruct.hasReHook && draft.scenes?.[1]?.mediaUrl)}
+                        showHookHandles={Boolean(draft.scenes?.[0] && (!draft.scenes[0].hidden || (timelineStruct.hasReHook && !draft.scenes[1]?.hidden)) && (bodyMediaSlices.length > 0 || (draft.videoUrl && draft.videoDuration)))}
+                        onChangeHookOffset={handleChangeHookOffset} onChangeHookTarget={handleChangeHookTarget} onPreviewHook={handlePreviewHook}
+                        onChangeRehookOffset={handleChangeRehookOffset} onChangeRehookTarget={handleChangeRehookTarget} onPreviewRehook={handlePreviewRehook}
                         onHookDragStart={handleHookDragStart} onHookDragEnd={handleHookDragEnd}
                         onScrubStart={handleScrubberPointerDown} onScrubMove={setScrubTime} onScrubEnd={endScrub} onJumpToTime={handleJumpToTime}
                     />

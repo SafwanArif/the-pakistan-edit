@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type VideoDraft, type TimelineScene, MAX_OUTRO_DURATION_SEC, MIN_OUTRO_DURATION_SEC, applyScenesWithRipple, timelineTimeToMediaTime, frameDurationSec, getMasterClipDuration, getMediaSubtitleTimelineTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, getTotalSubtitleCount, isCustomVideoScene, quantizeToFrame, resolveRationalFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
+import { type VideoDraft, type TimelineScene, MAX_OUTRO_DURATION_SEC, MIN_OUTRO_DURATION_SEC, applyScenesWithRipple, getActiveSceneAtTime, getTotalVideoDuration, getVisibleSceneCount, moveBodyScene, resolveHookLinkedScene, timelineTimeToMediaTime, frameDurationSec, getMasterClipDuration, getMediaSubtitleTimelineTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, getTotalSubtitleCount, isCustomVideoScene, quantizeToFrame, resolveRationalFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
+import { resolveOutroCarryMaxDur, hasOutroAudioSource, resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
+import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
 import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -71,13 +73,12 @@ export function resolveSceneSubtitleSeekTime(
     bounds: { start: number; end: number },
     sceneDuration: number,
     mediaStart: number,
-    preStoryDur: number,
     storyOffset: number,
 ): number {
     const maxTarget = Math.max(bounds.start, bounds.end - 0.05);
     const spans = getSceneMediaSpans(draft.scenes || []);
     const activeSpan = spans.find((sp, idx) => bounds.start < sp.end || idx === spans.length - 1);
-    const slices = resolveSceneMediaSlices(draft, bounds.start, sceneDuration, draft.videoDuration || 0, activeSpan?.loopAnchorStart ?? storyOffset, preStoryDur);
+    const slices = resolveSceneMediaSlices(draft, bounds.start, sceneDuration, draft.videoDuration || 0, activeSpan?.loopAnchorStart ?? storyOffset);
     for (const sl of slices) {
         if (mediaStart >= sl.mediaStart && mediaStart < sl.mediaEnd) {
             return clamp(sl.timelineStart + (mediaStart - sl.mediaStart), bounds.start, maxTarget);
@@ -119,12 +120,13 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const scenes = draft.scenes || EMPTY_SCENES;
     const carouselItemCount = scenes.length + (draft.enableOutro ? 1 : 0);
 
-    const sceneBoundaries = getSceneBoundaries(scenes);
-    const sceneSpans = getSceneMediaSpans(scenes);
+    const sceneBoundaries = useMemo(() => getSceneBoundaries(scenes), [scenes]);
+    const sceneSpans = useMemo(() => getSceneMediaSpans(scenes), [scenes]);
     const clipDuration = getMasterClipDuration(draft);
     const rationalFps = resolveRationalFps(draft);
     const frameStepSec = frameDurationSec(rationalFps);
     const { hasReHook, storyIdx, preStoryDur, storyOffset } = getTimelineStructure(scenes);
+    const visibleSceneCount = getVisibleSceneCount(scenes);
     const sceneSubtitlesList = useMemo(() => {
         if (getTotalSubtitleCount(draft) === 0) return sceneBoundaries.map(() => []);
         const subDraft = { scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles, videoDuration: draft.videoDuration } as VideoDraft;
@@ -137,7 +139,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const derivedSceneIndex = (() => {
         if (draft.enableOutro && currentTime >= outroStart) return scenes.length;
-        const activeIndex = sceneBoundaries.findIndex((bounds) => currentTime >= bounds.start && currentTime < bounds.end);
+        const activeIndex = sceneBoundaries.findIndex((bounds) => !bounds.hidden && currentTime >= bounds.start && currentTime < bounds.end);
         return activeIndex >= 0 ? activeIndex : 0;
     })();
 
@@ -187,6 +189,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const seekToCarouselIndex = (nextIndex: number) => {
         const curScenes = draftRef.current.scenes || [];
         if (nextIndex < curScenes.length) {
+            if (curScenes[nextIndex]?.hidden) return;
             const bounds = sceneBoundariesRef.current[nextIndex];
             if (bounds) seekTo(bounds.start);
         } else if (draftRef.current.enableOutro) {
@@ -253,24 +256,20 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         }, 140);
     };
 
-    const releaseSceneMedia = (mediaUrl?: string) => {
-        revokeBlobUrl(mediaUrl);
-        deleteServerCachedVideo(mediaUrl);
-    };
-
     const updateScene = useCallback((index: number, patch: Partial<TimelineScene>) => {
         const curDraft = draftRef.current;
         const updated = [...(curDraft.scenes || [])];
         const prev = updated[index];
         if (!prev) return;
         const mediaChanged = 'mediaUrl' in patch && patch.mediaUrl !== prev.mediaUrl;
-        if (mediaChanged) releaseSceneMedia(prev.mediaUrl);
         const nextScene: TimelineScene = { ...prev, ...patch };
         if (mediaChanged) {
+            if (!('clipStartOffset' in patch)) delete nextScene.clipStartOffset;
             if (!('mediaDuration' in patch)) delete nextScene.mediaDuration;
             if (!('subtitles' in patch)) delete nextScene.subtitles;
             if (!('secondarySubtitles' in patch)) delete nextScene.secondarySubtitles;
             if (!('showSubtitles' in patch)) delete nextScene.showSubtitles;
+            if (patch.mediaUrl && !('hookSourceSceneId' in patch)) delete nextScene.hookSourceSceneId;
         }
         updated[index] = nextScene;
         onChangeRef.current(applyScenesWithRipple(curDraft, updated));
@@ -311,19 +310,97 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         const curScenes = curDraft.scenes || [];
         const removed = curScenes[index];
         if (curScenes.length <= 1 || !removed) return;
-        releaseSceneMedia(removed.mediaUrl);
         ingestAbortsRef.current.get(removed.id)?.abort();
         ingestAbortsRef.current.delete(removed.id);
         sceneIngestStagesRef.current.delete(removed.id);
         syncSceneIngestStatus();
         setOpenSubSceneId((prev) => (prev === removed.id ? null : prev));
         setOpenChecklistSceneId((prev) => (prev === removed.id ? null : prev));
-        onChangeRef.current(applyScenesWithRipple(curDraft, curScenes.filter((_, i) => i !== index)));
+        const surviving = curScenes
+            .filter((_, i) => i !== index)
+            .map((sc) => (
+                sc.hookSourceSceneId === removed.id
+                    ? { ...sc, hookSourceSceneId: undefined, clipStartOffset: 0 }
+                    : sc
+            ));
+        if (surviving.length > 0 && surviving.every((s) => s.hidden)) {
+            const { hidden: _unhide, ...rest } = surviving[0]!;
+            void _unhide;
+            surviving[0] = rest;
+        }
+        onChangeRef.current(applyScenesWithRipple(curDraft, surviving));
     }, [syncSceneIngestStatus]);
 
+    const handleToggleHide = useCallback((index: number) => {
+        const curDraft = draftRef.current;
+        const curScenes = curDraft.scenes || [];
+        const target = curScenes[index];
+        if (!target) return;
+        const willHide = !target.hidden;
+        if (willHide && getVisibleSceneCount(curScenes) <= 1) return;
+        const prevBound = sceneBoundariesRef.current[index];
+        const nextScenes = curScenes.map((sc, i) => {
+            if (i !== index) return sc;
+            if (willHide) return { ...sc, hidden: true };
+            const { hidden: _unhide, ...rest } = sc;
+            void _unhide;
+            return rest;
+        });
+        const nextDraft = applyScenesWithRipple(curDraft, nextScenes);
+        if (willHide) {
+            setOpenSubSceneId((prev) => (prev === target.id ? null : prev));
+            setOpenChecklistSceneId((prev) => (prev === target.id ? null : prev));
+        }
+        onChangeRef.current(nextDraft);
+        if (willHide && prevBound) {
+            const curT = currentTimeRef.current;
+            if (curT >= prevBound.start && curT < prevBound.end) {
+                const maxNext = Math.max(0, getTotalVideoDuration(nextDraft) - 0.05);
+                seekToRef.current(clamp(prevBound.start, 0, maxNext));
+            }
+        }
+    }, []);
+
+    const handleMoveScene = useCallback((index: number, direction: -1 | 1) => {
+        const curDraft = draftRef.current;
+        const movingId = curDraft.scenes?.[index]?.id;
+        const targetIdx = index + direction;
+        const targetId = curDraft.scenes?.[targetIdx]?.id;
+        const prevMovingBounds = movingId ? sceneBoundariesRef.current[index] : undefined;
+        const prevTargetBounds = targetId ? sceneBoundariesRef.current[targetIdx] : undefined;
+        const nextDraft = moveBodyScene(curDraft, index, direction);
+        if (nextDraft === curDraft) return;
+        onChangeRef.current(nextDraft);
+        const curT = currentTimeRef.current;
+        const nextBounds = getSceneBoundaries(nextDraft.scenes);
+        if (movingId && prevMovingBounds && curT >= prevMovingBounds.start && curT < prevMovingBounds.end) {
+            const movedBounds = nextBounds.find((b) => b.id === movingId);
+            if (movedBounds) seekToRef.current(movedBounds.start);
+        } else if (targetId && prevTargetBounds && curT >= prevTargetBounds.start && curT < prevTargetBounds.end) {
+            const movedBounds = nextBounds.find((b) => b.id === targetId);
+            if (movedBounds) seekToRef.current(movedBounds.start);
+        }
+    }, []);
+
     const setSceneOffset = useCallback((sceneIdx: number, nextOffset?: number, snapToStart = false) => {
-        const nextDraft = setSceneClipStartOffset(draftRef.current, sceneIdx, nextOffset);
-        if (nextDraft !== draftRef.current) onChangeRef.current(nextDraft);
+        const curDraft = draftRef.current;
+        const curScenes = curDraft.scenes || [];
+        const target = curScenes[sceneIdx];
+        const { hasReHook: curHasReHook } = getTimelineStructure(curScenes);
+        const isHookOrReHook = sceneIdx === 0 || (curHasReHook && sceneIdx === 1);
+        let options: { hookSourceSceneId?: string | null } | undefined;
+        if (isHookOrReHook && target && !target.mediaUrl && target.clipStartOffset === undefined && nextOffset !== undefined) {
+            const liveTimelineT = liveClockRef.current ? liveClockRef.current.getTime() : currentTimeRef.current;
+            const activeScene = getActiveSceneAtTime(curDraft, liveTimelineT).scene;
+            if (activeScene && activeScene.id !== target.id) {
+                const eff = resolveEffectiveSceneMedia(curScenes, activeScene);
+                options = { hookSourceSceneId: eff.isCustomVideo ? (eff.linkedScene?.id ?? activeScene.id) : null };
+            }
+        }
+        const nextDraft = options
+            ? setSceneClipStartOffset(curDraft, sceneIdx, nextOffset, options)
+            : setSceneClipStartOffset(curDraft, sceneIdx, nextOffset);
+        if (nextDraft !== curDraft) onChangeRef.current(nextDraft);
         if (snapToStart) seekToRef.current(sceneBoundariesRef.current[sceneIdx]?.start ?? 0);
     }, []);
 
@@ -377,6 +454,17 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         onChange({ ...cur, outroAudioFade: next });
     };
 
+    const handleChangeOutroAudioDuration = (nextSec: number | undefined) => {
+        const cur = draftRef.current;
+        const maxDur = resolveOutroCarryMaxDur(cur);
+        if (nextSec === undefined || !Number.isFinite(nextSec) || nextSec >= maxDur - 0.05) {
+            onChange({ ...cur, outroAudioDuration: undefined });
+            return;
+        }
+        const minTail = Math.min(0.2, maxDur);
+        onChange({ ...cur, outroAudioDuration: Math.round(clamp(nextSec, minTail, maxDur) * 10) / 10 });
+    };
+
     const handleRemoveOutro = () => {
         onChange({ ...draftRef.current, enableOutro: false });
     };
@@ -404,7 +492,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const handleJumpToReHook = useCallback(() => {
         const b1 = sceneBoundariesRef.current[1];
-        if (b1) seekToRef.current(b1.start);
+        if (b1 && !b1.hidden) seekToRef.current(b1.start);
     }, []);
 
     const handleToggleSubs = useCallback((idx: number) => {
@@ -451,13 +539,14 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         const scene = curDraft.scenes?.[idx];
         const bounds = sceneBoundariesRef.current[idx];
         if (!scene) return;
-        if (isCustomVideoScene(scene)) {
-            seekToRef.current(getMediaSubtitleTimelineTime(curDraft, mediaStart, scene.id));
+        const owner = resolveSceneSubtitleOwner(curDraft.scenes, scene);
+        if (owner) {
+            seekToRef.current(getMediaSubtitleTimelineTime(curDraft, mediaStart, owner.id));
             return;
         }
-        const { preStoryDur: preDur, storyOffset: sOff } = structRef.current;
+        const { storyOffset: sOff } = structRef.current;
         seekToRef.current(bounds
-            ? resolveSceneSubtitleSeekTime(curDraft, bounds, scene.duration, mediaStart, preDur, sOff)
+            ? resolveSceneSubtitleSeekTime(curDraft, bounds, scene.duration, mediaStart, sOff)
             : Math.max(0, mediaStart - (scene.clipStartOffset ?? 0)));
     }, []);
 
@@ -465,7 +554,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         const curScenes = draftRef.current.scenes || [];
         const targetSceneId = curScenes[idx]?.id;
         if (!targetSceneId) return;
-        const sceneLabel = `${String(idx + 1).padStart(2, '0')}. ${getSceneRoleLabel(curScenes, idx)}`;
+        const sceneLabel = getSceneRoleLabel(curScenes, idx);
         ingestAbortsRef.current.get(targetSceneId)?.abort();
         ingestAbortsRef.current.delete(targetSceneId);
         sceneIngestStagesRef.current.delete(targetSceneId);
@@ -618,13 +707,24 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                 >
                     {scenes.map((scene, idx) => {
                         const bounds = sceneBoundaries[idx];
-                        const isSceneActive = Boolean(bounds && currentTime >= bounds.start && currentTime < bounds.end);
+                        const isSceneActive = !scene.hidden && Boolean(bounds && currentTime >= bounds.start && currentTime < bounds.end);
                         const isReHook = idx === 1 && hasReHook;
                         const isSetup = idx === storyIdx;
                         const sceneLabel = getSceneRoleLabel(scenes, idx);
                         const roleColor = getSceneRoleColor(idx, isReHook, isSetup);
                         const rf = sceneFadesList[idx] ?? resolveSceneFade(scenes, idx);
                         const cardSubs = sceneSubtitlesList[idx] ?? [];
+                        const linkedHookScene = resolveHookLinkedScene(scenes, scene);
+                        const linkedHookIdx = linkedHookScene ? scenes.findIndex((s) => s.id === linkedHookScene.id) : -1;
+                        const hookSourceLabel = linkedHookIdx >= 0 ? getSceneRoleLabel(scenes, linkedHookIdx) : undefined;
+                        const effectiveClipDur = linkedHookScene
+                            ? (linkedHookScene.mediaDuration ?? 0)
+                            : (isCustomVideoScene(scene) ? (scene.mediaDuration ?? 0) : clipDuration);
+                        const effectiveHasVideo = hasVideo || Boolean(linkedHookScene?.mediaUrl || scene.mediaUrl);
+                        const canMoveUp = storyIdx >= 0 && idx > storyIdx;
+                        const canMoveDown = storyIdx >= 0 && idx >= storyIdx && idx < scenes.length - 1;
+                        const canHide = Boolean(scene.hidden || visibleSceneCount > 1);
+                        const isUsedByHook = Boolean(scene.mediaUrl && scenes.some((s, i) => !s.hidden && (i === 0 || (hasReHook && i === 1)) && s.hookSourceSceneId === scene.id));
                         const localTime = bounds
                             ? (isSceneActive ? clamp(currentTime - bounds.start, 0, scene.duration) : (currentTime >= bounds.end ? scene.duration : 0))
                             : 0;
@@ -637,17 +737,22 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 roleColor={roleColor}
                                 carouselItemCount={carouselItemCount}
                                 canDelete={scenes.length > 1}
+                                canMoveUp={canMoveUp}
+                                canMoveDown={canMoveDown}
+                                canHide={canHide}
+                                isUsedByHook={isUsedByHook}
+                                hookSourceLabel={hookSourceLabel}
                                 bounds={bounds}
                                 isSceneActive={isSceneActive}
                                 isReHook={isReHook}
                                 isSetup={isSetup}
                                 hasReHook={hasReHook}
                                 reHookAnchored={reHookAnchored}
-                                hasVideo={hasVideo}
-                                videoDuration={draft.videoDuration}
-                                clipDuration={clipDuration}
+                                hasVideo={effectiveHasVideo}
+                                videoDuration={linkedHookScene ? linkedHookScene.mediaDuration : (isCustomVideoScene(scene) ? scene.mediaDuration : draft.videoDuration)}
+                                clipDuration={effectiveClipDur}
                                 frameStepSec={frameStepSec}
-                                sourceFrameIndex={!scene.mediaUrl ? draft.sourceFrameIndex : undefined}
+                                sourceFrameIndex={!scene.mediaUrl && !linkedHookScene ? draft.sourceFrameIndex : undefined}
                                 mediaStart={sceneSpans[idx]?.mediaStart ?? 0}
                                 loopAnchorStart={sceneSpans[idx]?.loopAnchorStart ?? 0}
                                 audioPeaks={draft.sourceFrameIndex?.audioPeaks}
@@ -655,7 +760,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 globalShowSubtitles={globalShowSubtitles}
                                 keyframes={draft.keyframes}
                                 localTime={localTime}
-                                currentMediaTime={currentMediaTime}
+                                currentMediaTime={isSceneActive || scene.clipStartOffset === undefined ? currentMediaTime : 0}
                                 getLiveMediaTime={getLiveMediaTime}
                                 liveClock={liveClock}
                                 isPlaying={isPlaying}
@@ -670,6 +775,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                                 onScrubEnd={onScrubEnd}
                                 onUpdateScene={updateScene}
                                 onDeleteScene={handleDeleteScene}
+                                onToggleHide={handleToggleHide}
+                                onMoveScene={handleMoveScene}
                                 onSetOffset={setSceneOffset}
                                 onSetSceneDuration={setSceneDuration}
                                 onToggleSubs={handleToggleSubs}
@@ -686,29 +793,35 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                         <div
                             role="group"
                             aria-roledescription="slide"
-                            aria-label={`${String(scenes.length + 1).padStart(2, '0')}. OUTRO, scene ${scenes.length + 1} of ${carouselItemCount}`}
+                            aria-label={`${String(visibleSceneCount + 1).padStart(2, '0')}. OUTRO, slide ${scenes.length + 1} of ${carouselItemCount}`}
                             aria-current={isOutroActive ? "step" : undefined}
                             className="tpe-storyboard-slide"
                         >
                             <TimelineOutroCard
-                                sceneCount={scenes.length}
+                                draft={draft}
+                                sceneCount={visibleSceneCount}
                                 outroDuration={draft.outroDuration}
                                 outroKicker={draft.outroKicker}
                                 outroFiledUnder={draft.outroFiledUnder}
                                 outroSheen={draft.outroSheen !== false}
                                 outroSheenDirection={draft.outroSheenDirection ?? draft.sheenDirection ?? "ltr"}
                                 outroAudioCarry={Boolean(draft.outroAudioCarry)}
+                                outroAudioAvailable={hasOutroAudioSource(draft)}
                                 outroAudioFade={draft.outroAudioFade ?? "fade-1.5"}
+                                outroAudioDuration={draft.outroAudioDuration}
+                                outroAudioMaxDuration={resolveOutroCarryMaxDur(draft)}
                                 outroStart={outroStart}
                                 isOutroActive={isOutroActive}
                                 onSeekOutro={seekTo}
                                 onChangeOutroDuration={handleChangeOutroDuration}
                                 onChangeOutroKicker={handleChangeOutroKicker}
                                 onChangeOutroFiledUnder={handleChangeOutroFiledUnder}
+                                onUpdateOutro={(patch) => onChange({ ...draftRef.current, ...patch })}
                                 onToggleOutroSheen={handleToggleOutroSheen}
                                 onToggleOutroSheenDirection={handleToggleOutroSheenDirection}
                                 onToggleOutroAudioCarry={handleToggleOutroAudioCarry}
                                 onCycleOutroAudioFade={handleCycleOutroAudioFade}
+                                onChangeOutroAudioDuration={handleChangeOutroAudioDuration}
                                 onRemoveOutro={handleRemoveOutro}
                             />
                         </div>

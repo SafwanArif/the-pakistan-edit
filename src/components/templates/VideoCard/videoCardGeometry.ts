@@ -48,7 +48,13 @@ export const computeActiveCropMediaBox = (
     srcHeight: number,
     crop?: DetectedCropRect
 ): ActiveCropMediaBox => {
-    if (!crop || srcWidth <= 0 || srcHeight <= 0 || crop.width <= 0 || crop.height <= 0) {
+    if (
+        !crop
+        || !Number.isFinite(srcWidth) || !Number.isFinite(srcHeight)
+        || !Number.isFinite(crop.x) || !Number.isFinite(crop.y)
+        || !Number.isFinite(crop.width) || !Number.isFinite(crop.height)
+        || srcWidth <= 0 || srcHeight <= 0 || crop.width <= 0 || crop.height <= 0
+    ) {
         return {
             left: targetLeft,
             top: targetTop,
@@ -102,14 +108,16 @@ export const compute45FrameLayout = (
 ): Frame45Layout => {
     const r = sanitizeAspect(aspect);
     const H_cont = Math.min(dimensions.height, dimensions.width / r);
+    const coverH = Math.max(H_cont, dimensions.width / r);
     const scaleFill = Math.max(1.0, dimensions.height / H_cont);
     const kb = Number.isFinite(kenBurnsMul) && kenBurnsMul > 0 ? kenBurnsMul : 1;
     const effScale = compute45EffScale(framing.zoom, scaleFill) * kb;
     const containerH = compute45BoxHeight(framing.zoom, dimensions.height, H_cont);
-    const panX = (0.5 - (framing.posX ?? 50) / 100) * (effScale - 1) * dimensions.width;
+    const posX = clamp(Number.isFinite(framing.posX) ? framing.posX! : 50, 0, 100);
+    const panX = (0.5 - posX / 100) * (effScale - 1) * dimensions.width;
     const topY = getTopBoxOffsetY(framing.posY, dimensions.height, containerH);
-    const panYNorm = clamp((framing.panY ?? 50) / 100, 0, 1);
-    const mediaY = topY - Math.max(0, H_cont * effScale - containerH) * panYNorm;
+    const panYNorm = clamp(Number.isFinite(framing.panY) ? framing.panY! / 100 : 0.5, 0, 1);
+    const mediaY = topY - Math.max(0, coverH * effScale - containerH) * panYNorm;
     const botInset = Math.max(0, dimensions.height - topY - containerH);
     const target = out ?? { H_cont: 0, effScale: 1, containerH: 0, panX: 0, topY: 0, mediaY: 0, botInset: 0 };
     target.H_cont = H_cont;
@@ -153,11 +161,13 @@ export const computeFullBleedLayout = (
 ): FullBleedLayout => {
     const r = sanitizeAspect(aspect);
     const kb = Number.isFinite(kenBurnsMul) && kenBurnsMul > 0 ? kenBurnsMul : 1;
-    const finalScale = Math.max(1.0, (framing.zoom ?? 100) / 100) * kb;
+    const zoom = clamp(Number.isFinite(framing.zoom) ? framing.zoom! : 100, 0, 200);
+    const finalScale = Math.max(1.0, zoom / 100) * kb;
     const coverH = Math.max(dimensions.height, dimensions.width / r);
     const coverW = coverH * r;
-    const panX = (0.5 - (framing.posX ?? 50) / 100) * Math.max(0, coverW * finalScale - dimensions.width);
-    const panY = (0.5 - clamp((framing.panY ?? 50) / 100, 0, 1)) * Math.max(0, coverH * finalScale - dimensions.height);
+    const posX = clamp(Number.isFinite(framing.posX) ? framing.posX! : 50, 0, 100);
+    const panX = (0.5 - posX / 100) * Math.max(0, coverW * finalScale - dimensions.width);
+    const panY = (0.5 - clamp(Number.isFinite(framing.panY) ? framing.panY! / 100 : 0.5, 0, 1)) * Math.max(0, coverH * finalScale - dimensions.height);
     const target = out ?? { coverW: 0, coverH: 0, finalScale: 1, panX: 0, panY: 0 };
     target.coverW = coverW;
     target.coverH = coverH;
@@ -182,7 +192,8 @@ export const hasVerticalPanSlack = (aspectRatio: VideoAspectRatio, mediaAspect: 
     const dims = VIDEO_FORMAT_CONFIGS[aspectRatio] ?? VIDEO_FORMAT_CONFIGS["9:16"];
     if (aspectRatio === "4:5") {
         const layout = compute45FrameLayout(dims, mediaAspect, { zoom });
-        return layout.H_cont * layout.effScale - layout.containerH > 1;
+        const coverH = Math.max(layout.H_cont, dims.width / sanitizeAspect(mediaAspect));
+        return coverH * layout.effScale - layout.containerH > 1;
     }
     const fb = computeFullBleedLayout(dims, mediaAspect, { zoom });
     return fb.coverH * fb.finalScale - dims.height > 1;

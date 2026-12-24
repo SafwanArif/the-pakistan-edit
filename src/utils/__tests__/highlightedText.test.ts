@@ -71,4 +71,22 @@ describe("HighlightedText tokenize — editorial syntax, multiline, flags & soci
             { type: "text", value: " c" },
         ]);
     });
+
+    it("handles italic wrapping bold (*foo **bar** baz*) and caps subdivision flag tags at 6 chars", () => {
+        const outer = tokenize("*foo **bar** baz*");
+        expect(outer).toEqual([{ type: "italic", value: "foo **bar** baz" }]);
+        expect(tokenize(outer[0]!.value)).toEqual([
+            { type: "text", value: "foo " },
+            { type: "bold", value: "bar" },
+            { type: "text", value: " baz" },
+        ]);
+
+        // Scotland (gb-sct) & Wales (gb-wls) = 5 tag chars (valid)
+        expect(resolveFlagSrc("🏴󠁧󠁢󠁳󠁣󠁴󠁿")).toBe("/api/assets/flag/1f3f4-e0067-e0062-e0073-e0063-e0074-e007f?v=3");
+        expect(resolveFlagSrc("🏴󠁧󠁢󠁷󠁬󠁳󠁿")).toBe("/api/assets/flag/1f3f4-e0067-e0062-e0077-e006c-e0073-e007f?v=3");
+        // Overlong 7-char tag run must not resolve or tokenize as a flag
+        const overlong = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E0061}\u{E0062}\u{E007F}";
+        expect(resolveFlagSrc(overlong)).toBeUndefined();
+        expect(tokenize(overlong)).toEqual([{ type: "text", value: overlong }]);
+    });
 });

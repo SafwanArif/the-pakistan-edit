@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { set } from "idb-keyval";
+import { generateShortId } from "@/utils/idUtils";
 
 interface DebouncedIdbSaveOptions {
     delayMs?: number;
@@ -20,7 +21,11 @@ export const useDebouncedIdbSave = <T,>(
     delayOrOptions: number | DebouncedIdbSaveOptions = 400
 ) => {
     const opts: DebouncedIdbSaveOptions = typeof delayOrOptions === "number" ? { delayMs: delayOrOptions } : delayOrOptions;
-    const senderId = useId();
+    const [senderId] = useState(() => (
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : generateShortId()
+    ));
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingRef = useRef<T | null>(null);
     const hasPendingRef = useRef(false);

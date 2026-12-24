@@ -90,12 +90,16 @@ export const postFormDataNdjson = <T extends { error?: string }>(
         handlers.signal?.addEventListener("abort", onAbort, { once: true });
 
         const parseLine = (line: string) => {
-            if (!line.trim() || settled) return;
+            const trimmed = line.trim();
+            if (!trimmed || settled) return;
             let evt: T;
             try {
-                evt = JSON.parse(line) as T;
+                evt = JSON.parse(trimmed) as T;
             } catch {
-                return; /* wait for complete NDJSON line */
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    finishReject(new Error(`Malformed telemetry event from server: ${trimmed.slice(0, 120)}`));
+                }
+                return;
             }
             if (evt.error) { finishReject(new Error(evt.error)); return; }
             if (xhr.status >= 400) return;

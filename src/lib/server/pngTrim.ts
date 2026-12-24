@@ -27,6 +27,7 @@ interface ParsedPngChunks {
     plte: Buffer | null;
     trns: Buffer | null;
     idat: Buffer[];
+    ancillaryColorChunks: Array<{ type: string; data: Buffer }>;
 }
 
 const paethPredictor = (a: number, b: number, c: number): number => {
@@ -48,27 +49,47 @@ const parsePngChunks = (buf: Buffer): ParsedPngChunks | null => {
     let plte: Buffer | null = null;
     let trns: Buffer | null = null;
     const idat: Buffer[] = [];
+    const ancillaryColorChunks: Array<{ type: string; data: Buffer }> = [];
+    let sawIend = false;
     let offset = PNG_SIG.byteLength;
 
     while (offset + 12 <= buf.byteLength) {
         const length = buf.readUInt32BE(offset);
+        if (length > 0x7fffffff) return null;
         const dataStart = offset + 8;
         const dataEnd = dataStart + length;
         if (dataEnd + 4 > buf.byteLength) return null;
 
+        const expectedCrc = buf.readUInt32BE(dataEnd);
+        const actualCrc = zlib.crc32(buf.subarray(offset + 4, dataEnd)) >>> 0;
+        if (actualCrc !== expectedCrc) return null;
+
         const type = buf.toString("ascii", offset + 4, dataStart);
         const data = buf.subarray(dataStart, dataEnd);
 
-        if (type === "IHDR") ihdr = data;
-        else if (type === "PLTE") plte = data;
-        else if (type === "tRNS") trns = data;
-        else if (type === "IDAT") idat.push(data);
-        else if (type === "IEND") break;
+        if (type === "IHDR") {
+            if (offset !== PNG_SIG.byteLength || ihdr !== null || length !== 13) return null;
+            ihdr = data;
+        } else if (!ihdr) {
+            return null;
+        } else if (type === "PLTE") {
+            if (length === 0 || length % 3 !== 0 || length > 768) return null;
+            plte = data;
+        } else if (type === "tRNS") {
+            trns = data;
+        } else if (type === "IDAT") {
+            idat.push(data);
+        } else if (type === "iCCP" || type === "sRGB" || type === "gAMA" || type === "cHRM") {
+            ancillaryColorChunks.push({ type, data });
+        } else if (type === "IEND") {
+            sawIend = true;
+            break;
+        }
 
         offset = dataEnd + 4;
     }
 
-    if (!ihdr || ihdr.byteLength !== 13 || idat.length === 0) return null;
+    if (!ihdr || ihdr.byteLength !== 13 || idat.length === 0 || !sawIend) return null;
 
     return {
         width: ihdr.readUInt32BE(0),
@@ -81,6 +102,7 @@ const parsePngChunks = (buf: Buffer): ParsedPngChunks | null => {
         plte,
         trns,
         idat,
+        ancillaryColorChunks,
     };
 };
 
@@ -160,7 +182,15 @@ const makePngChunk = (type: string, data: Uint8Array): Buffer => {
     return chunk;
 };
 
-const encodeRgbaPng = (rgba: Uint8Array, srcWidth: number, minX: number, minY: number, cropW: number, cropH: number): Buffer => {
+const encodeRgbaPng = (
+    rgba: Uint8Array,
+    srcWidth: number,
+    minX: number,
+    minY: number,
+    cropW: number,
+    cropH: number,
+    ancillaryColorChunks: ReadonlyArray<{ type: string; data: Buffer }>
+): Buffer => {
     const ihdr = Buffer.allocUnsafe(13);
     ihdr.writeUInt32BE(cropW, 0);
     ihdr.writeUInt32BE(cropH, 4);
@@ -185,6 +215,7 @@ const encodeRgbaPng = (rgba: Uint8Array, srcWidth: number, minX: number, minY: n
     return Buffer.concat([
         PNG_SIG,
         makePngChunk("IHDR", ihdr),
+        ...ancillaryColorChunks.map((c) => makePngChunk(c.type, c.data)),
         makePngChunk("IDAT", compressed),
         makePngChunk("IEND", Buffer.alloc(0)),
     ]);
@@ -208,6 +239,8 @@ export const trimPngTransparentBorder = (buf: Buffer): Buffer => {
         const bpp = colorType === 6 ? 4 : colorType === 4 ? 2 : colorType === 3 ? 1 : 0;
         if (bpp === 0) return buf;
         if (colorType === 3 && (!parsed.plte || parsed.plte.byteLength < 3)) return buf;
+        // Opaque indexed palette PNGs have alpha === 255 everywhere; skip inflate/unfilter
+        if (colorType === 3 && !parsed.trns) return buf;
 
         const expectedRawLength = (width * bpp + 1) * height;
         const inflated = zlib.inflateSync(Buffer.concat(parsed.idat), { maxOutputLength: expectedRawLength });
@@ -240,7 +273,7 @@ export const trimPngTransparentBorder = (buf: Buffer): Buffer => {
             return buf;
         }
 
-        return encodeRgbaPng(rgba, width, minX, minY, maxX - minX + 1, maxY - minY + 1);
+        return encodeRgbaPng(rgba, width, minX, minY, maxX - minX + 1, maxY - minY + 1, parsed.ancillaryColorChunks);
     } catch {
         return buf;
     }

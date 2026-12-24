@@ -38,6 +38,22 @@ const decodeImageThen = (img: HTMLImageElement, done: () => void) => {
     }
 };
 
+const getNodeFontSignature = (root: HTMLElement): string => {
+    const fonts = new Set<string>();
+    const collect = (el: HTMLElement) => {
+        const raw = el.style.fontFamily || window.getComputedStyle(el).fontFamily;
+        if (raw) {
+            for (const part of raw.split(",")) {
+                const clean = part.replace(/["']/g, "").trim();
+                if (clean) fonts.add(clean);
+            }
+        }
+    };
+    collect(root);
+    for (const child of root.querySelectorAll<HTMLElement>("*")) collect(child);
+    return Array.from(fonts).sort().join("|");
+};
+
 /** Waits deterministically for React 19 commit, decoded `<img>` bitmaps, and paint frames (`P130`, `P144`, `P152`, `P159`). */
 const waitForCaptureReady = async (node: HTMLElement, expectedSeq: number, signal?: AbortSignal): Promise<void> => {
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -117,7 +133,7 @@ export const createDomCaptureSession = async (
     temp.style.cssText = `position:fixed;top:0;left:0;z-index:-9999;pointer-events:none;${options.transparent ? "background:transparent;" : ""}`;
     container.appendChild(temp);
     const root = createRoot(temp);
-    let cachedFontEmbedCSS: string | null = null;
+    const fontEmbedCache = new Map<string, string>();
     let captureSeq = 0;
 
     return {
@@ -134,8 +150,10 @@ export const createDomCaptureSession = async (
             );
             await waitForCaptureReady(temp, seq, signal);
             config.onAfterReady?.(temp);
-            if (cachedFontEmbedCSS === null) {
-                cachedFontEmbedCSS = await raceWithAbortAndTimeout(
+            const fontSig = getNodeFontSignature(temp);
+            let fontEmbedCSS = fontEmbedCache.get(fontSig);
+            if (fontEmbedCSS === undefined) {
+                fontEmbedCSS = await raceWithAbortAndTimeout(
                     getFontEmbedCSS(temp, { cacheBust: false }),
                     8000,
                     "FONT_EMBED_TIMEOUT",
@@ -145,6 +163,7 @@ export const createDomCaptureSession = async (
                     return "";
                 });
                 assertNotAborted(signal);
+                if (fontEmbedCSS) fontEmbedCache.set(fontSig, fontEmbedCSS);
             }
             return raceWithAbortAndTimeout(
                 toBlob(temp, {
@@ -153,7 +172,7 @@ export const createDomCaptureSession = async (
                     pixelRatio: config.pixelRatio,
                     quality: config.quality,
                     cacheBust: false,
-                    fontEmbedCSS: cachedFontEmbedCSS,
+                    fontEmbedCSS,
                     backgroundColor: config.backgroundColor,
                     skipAutoScale: config.skipAutoScale,
                     style: config.style,

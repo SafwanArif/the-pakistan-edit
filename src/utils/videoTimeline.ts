@@ -6,7 +6,7 @@ import {
     resolveRationalFps,
     stepFrame,
 } from "./mediaClock";
-import { clamp, findSceneSpanAtTime, finiteOr, getActiveSceneAtTime, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration } from "./sceneTimeline";
+import { clamp, findAdjacentVisibleSpan, findSceneSpanAtTime, finiteOr, getActiveSceneAtTime, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration, resolveEffectiveSceneMedia, wrapMediaToLoopAnchor } from "./sceneTimeline";
 
 /** Parses `HH:MM:SS(.frac)`, `MM:SS(.frac)`, or raw seconds into a non-negative number of seconds. */
 export const parseTimeInput = (raw: string): number | null => {
@@ -299,9 +299,10 @@ const stepMasterSceneFrame = (
 ): number => {
     if (deltaFrames < 0 && safeTime <= sp.start + 1e-5) {
         if (allowCrossPrev && sp.idx > 0) {
-            const prev = spans[sp.idx - 1]!;
+            const prev = findAdjacentVisibleSpan(spans, sp.idx, -1);
+            if (!prev) return sp.start;
             const prevSc = draft.scenes?.[prev.idx];
-            if (!prevSc?.mediaUrl && prevSc?.mediaType !== "image") {
+            if (!resolveEffectiveSceneMedia(draft.scenes, prevSc).isCustomVideo && prevSc?.mediaType !== "image") {
                 return stepMasterSceneFrame(draft, spans, prev, Math.max(prev.start, prev.end - 1e-5), deltaFrames, fps, clipDur, maxT, false);
             }
             return clamp(nudgeTimeToFrame(sp.start, deltaFrames, fps), prev.start, prev.end);
@@ -326,7 +327,8 @@ export const stepTimelineToNativeFrame = (draft: VideoDraft, timelineTime: numbe
     const fps = resolveNativeFrameFps(draft);
 
     const { scene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, safeTime);
-    if (!isOutro && scene && !scene.mediaUrl && scene.mediaType !== "image") {
+    const hasCustomMedia = resolveEffectiveSceneMedia(draft.scenes, scene).isCustomVideo;
+    if (!isOutro && scene && !hasCustomMedia && scene.mediaType !== "image") {
         const spans = getSceneMediaSpans(draft.scenes || []);
         const sp = spans[sceneIndex];
         if (sp) {
@@ -347,7 +349,8 @@ export const getNativeFrameInfo = (draft: VideoDraft, timelineTime: number): Nat
     const maxT = Math.max(0, getTotalVideoDuration(draft));
     const safeTime = clamp(finiteOr(timelineTime, 0), 0, maxT);
     const { scene, isOutro } = getActiveSceneAtTime(draft, safeTime);
-    if (isOutro || !scene || scene.mediaType === "image" || scene.mediaUrl) return null;
+    const hasCustomMedia = resolveEffectiveSceneMedia(draft.scenes, scene).isCustomVideo;
+    if (isOutro || !scene || scene.mediaType === "image" || hasCustomMedia) return null;
     const fps = resolveNativeFrameFps(draft);
     const clipDur = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
     const curMedia = wrapMediaTime(draft, safeTime, clipDur);
@@ -367,11 +370,7 @@ export const wrapMediaTime = (draft: VideoDraft, timelineTime: number, clipDurat
     const sp = findSceneSpanAtTime(getSceneMediaSpans(draft.scenes || []), safeT);
     const raw = sp ? sp.mediaStart + (safeT - sp.start) : safeT;
     if (!Number.isFinite(clipDuration) || clipDuration <= 0) return raw;
-    const anchor = sp ? sp.loopAnchorStart : 0;
-    if (anchor > 0 && anchor < clipDuration - 0.05) {
-        return anchor + (Math.max(0, raw - anchor) % Math.max(0.05, clipDuration - anchor));
-    }
-    return Math.max(0, raw) % clipDuration;
+    return wrapMediaToLoopAnchor(Math.max(0, raw), clipDuration, sp ? sp.loopAnchorStart : 0);
 };
 
 /** Maps a native video media timestamp back to timeline currentTime, tracking boundary jump cuts and loop iterations. */
@@ -388,8 +387,8 @@ export const mediaTimeToTimelineTime = (
     if (!cur) return safeMedia;
 
     const { hasPreStoryCut } = getTimelineStructure(scenes);
-    const prev = cur.idx > 0 ? spans[cur.idx - 1] : undefined;
-    const next = cur.idx + 1 < spans.length ? spans[cur.idx + 1] : undefined;
+    const prev = findAdjacentVisibleSpan(spans, cur.idx, -1);
+    const next = findAdjacentVisibleSpan(spans, cur.idx, 1);
 
     // Boundary handoff right at the end of a discontinuous scene cut (e.g. Hook->Re-Hook, Re-Hook->Story, Story->Angle)
     if (next) {
@@ -413,7 +412,17 @@ export const mediaTimeToTimelineTime = (
     }
 
     if (hasPreStoryCut && cur.isPreStory) {
-        return clamp(cur.start + Math.max(0, safeMedia - cur.mediaStart), cur.start, cur.end);
+        const liveDur = actualClipDuration && Number.isFinite(actualClipDuration) && actualClipDuration > 1 ? actualClipDuration : 0;
+        const draftDur = draft.videoDuration && Number.isFinite(draft.videoDuration) && draft.videoDuration > 1 ? draft.videoDuration : 0;
+        const preClipDur = liveDur || draftDur;
+        const wrappedPastEof = preClipDur > cur.mediaStart
+            && cur.mediaStart + cur.duration > preClipDur + 0.05
+            && safeMedia < cur.mediaStart
+            && (safeCurrent - cur.start) >= Math.max(0.5, preClipDur - cur.mediaStart - 0.8);
+        const elapsed = wrappedPastEof
+            ? (preClipDur - cur.mediaStart) + safeMedia
+            : Math.max(0, safeMedia - cur.mediaStart);
+        return clamp(cur.start + elapsed, cur.start, cur.end);
     }
 
     const baseOffset = cur.loopAnchorTimelineStart;

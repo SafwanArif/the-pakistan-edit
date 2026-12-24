@@ -22,28 +22,41 @@ export const TimelineWaveformCanvas: React.FC<TimelineWaveformCanvasProps> = Rea
     className = "tpe-waveform-canvas",
 }) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
-    const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+    const hasPeaks = Boolean(peaks && peaks.length > 0);
+    const [size, setSize] = useState<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 1 });
     const runSample = useEffectEvent(sampleBars);
 
     useEffect(() => {
+        if (!hasPeaks) return;
         const canvas = canvasRef.current;
         if (!canvas) return;
+        let rafId: number | null = null;
         const measure = () => {
+            rafId = null;
             const w = Math.round(canvas.clientWidth);
             const h = Math.round(canvas.clientHeight);
-            setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            setSize((prev) => (prev.w === w && prev.h === h && prev.dpr === dpr ? prev : { w, h, dpr }));
+        };
+        const scheduleMeasure = () => {
+            if (rafId !== null) return;
+            rafId = requestAnimationFrame(measure);
         };
         measure();
-        if (typeof ResizeObserver === "undefined") return;
-        const observer = new ResizeObserver(measure);
-        observer.observe(canvas);
-        return () => observer.disconnect();
-    }, []);
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleMeasure) : null;
+        observer?.observe(canvas);
+        return () => {
+            if (rafId !== null) cancelAnimationFrame(rafId);
+            observer?.disconnect();
+            canvas.width = 0;
+            canvas.height = 0;
+        };
+    }, [hasPeaks]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas || size.w <= 0 || size.h <= 0) return;
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const dpr = size.dpr;
         const pxW = Math.round(size.w * dpr);
         const pxH = Math.round(size.h * dpr);
         if (canvas.width !== pxW || canvas.height !== pxH) {
@@ -72,9 +85,9 @@ export const TimelineWaveformCanvas: React.FC<TimelineWaveformCanvasProps> = Rea
             ctx.fillRect(x, midY - h * 0.5, BAR_WIDTH_PX, h);
         }
         ctx.restore();
-    }, [peaks, waveformKey, color, size.w, size.h]);
+    }, [peaks, waveformKey, color, size.w, size.h, size.dpr]);
 
-    if (!peaks?.length) return null;
+    if (!hasPeaks) return null;
     return <canvas ref={canvasRef} aria-hidden="true" className={className} />;
 }, (prev, next) =>
     prev.peaks === next.peaks

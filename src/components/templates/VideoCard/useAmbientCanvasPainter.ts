@@ -102,7 +102,7 @@ export const useAmbientCanvasPainter = ({
         configRef.current.isHeavyVideo = isHeavyVideo;
         configRef.current.activeCrop = activeCrop;
         const mounted = mountedCanvasesRef.current;
-        for (const ref of Object.values(ambientCanvases)) {
+        for (const ref of [far, mid, near, topFar, topMid, topNear]) {
             if (ref.current) mounted.add(ref.current);
         }
         for (const c of mounted) {
@@ -112,7 +112,7 @@ export const useAmbientCanvasPainter = ({
                 mounted.delete(c);
             }
         }
-    });
+    }, [ambientBlurActive, isHeavyVideo, activeCrop]);
 
     // Release Canvas2D GPU backing textures immediately on real unmount (React 19 detaches refs before passive cleanup)
     useEffect(() => {

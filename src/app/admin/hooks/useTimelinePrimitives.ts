@@ -38,7 +38,7 @@ export function useLatestRef<T>(value: T): RefObject<T> {
 export function useLiveClockEffect(
     active: boolean,
     liveClock: LivePlaybackClock | undefined,
-    onFrame: (frame: LivePlaybackFrame) => void,
+    onFrame: (frame: LivePlaybackFrame, force?: boolean) => void,
     onStop?: () => void
 ) {
     const handleFrame = useEffectEvent(onFrame);
@@ -46,13 +46,13 @@ export function useLiveClockEffect(
 
     useLayoutEffect(() => {
         if (!active || !liveClock) return;
-        handleFrame(liveClock.getFrame());
+        handleFrame(liveClock.getFrame(), true);
     });
 
     useEffect(() => {
         if (!active || !liveClock) return;
-        handleFrame(liveClock.getFrame());
-        const unsub = liveClock.subscribe((frame) => handleFrame(frame));
+        handleFrame(liveClock.getFrame(), true);
+        const unsub = liveClock.subscribe((frame) => handleFrame(frame, false));
         return () => {
             unsub();
             handleStop();

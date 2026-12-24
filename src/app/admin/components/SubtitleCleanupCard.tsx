@@ -46,7 +46,7 @@ export const SubtitleCleanupCard: React.FC<SubtitleCleanupCardProps> = ({
                     CLEANUP {Math.min(reviewIdx + 1, pendingCount)} / {pendingCount} · {formatTimecode(suggestion.start)}
                 </span>
                 <div className="tpe-flex-row tpe-sub-review-nav">
-                    <button type="button" onClick={() => onSeek(suggestion.start)} className="tpe-mode-btn tpe-sub-util-btn" title="Jump playhead to this cue">▶</button>
+                    <button type="button" aria-label="Jump playhead to this cue" onClick={() => onSeek(suggestion.start)} className="tpe-mode-btn tpe-sub-util-btn" title="Jump playhead to this cue">▶</button>
                     {pendingCount > 1 && (
                         <>
                             <button type="button" aria-label="Previous suggestion" onClick={onPrev} className="tpe-mode-btn tpe-sub-util-btn">←</button>

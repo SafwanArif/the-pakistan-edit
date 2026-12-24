@@ -12,6 +12,7 @@ import { consumeNdjsonStream } from "@/app/admin/utils/ndjsonStream";
 import { isSafeMediaUrl, setTextFast } from "@/app/admin/utils/domUtils";
 import { sanitize } from "@/app/admin/utils/textUtils";
 import { parseMoovBuffer } from "@/app/admin/utils/clientMediaInspector";
+import { resolveExportMotionFlags } from "@/app/admin/utils/exportMotionSprites";
 import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeSceneFilterCtx, makeStss, makeStts, makeVideoTrak } from "@/test/fixtures";
 
 describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
@@ -23,8 +24,9 @@ describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
         ];
         const bounds = getSceneBoundaries(draft.scenes);
         const ass = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1920, false, true, 20) ?? "";
-        expect(ass).toContain("{\\fnNoto Nastaliq Urdu\\fs120\\fsp0}\u2068\u200F2026 میں پاکستان\u2069");
-        expect(ass).toContain("{\\fnNoto Nastaliq Urdu\\fs120\\fsp0}\u2068\u200F- پہلی آواز\u2069\\N{\\fnNoto Nastaliq Urdu\\fs120\\fsp0\\c&H0075C2E2&}\u2068\u200F- دوسری آواز\u2069");
+        expect(ass).toContain("Style: Default,Noto Nastaliq Urdu,120,&H0068B04E,&H0068B04E,&HD1000000,&H70000000,-1,");
+        expect(ass).toContain("{\\fsp0\\xshad0\\yshad1.5\\blur1.8}\u2068\u200F2026 میں پاکستان\u2069");
+        expect(ass).toContain("{\\fsp0\\xshad0\\yshad1.5\\blur1.8}\u2068\u200F- پہلی آواز\u2069\\N{\\fsp0\\xshad0\\yshad1.5\\blur1.8\\c&H0075C2E2&}\u2068\u200F- دوسری آواز\u2069");
         expect(escapeFfmpegFilterPath("D:\\O'Brien\\subs.ass")).toBe("D\\:/O'\\\\\\''Brien/subs.ass");
     });
 
@@ -182,5 +184,57 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         const vfrMoov = makeBox("moov", makeMvhd(1000, 5000), makeVideoTrak(1080, 1920, 30000, 4200, "avc1", variableStts, makeStss([1])));
         const parsed = parseMoovBuffer(vfrMoov.buffer as ArrayBuffer);
         expect(parsed?.mediaInfo.isVfr).toBe(true);
+    });
+
+    it("gates wordmark sheen on enableMotion in resolveExportMotionFlags", () => {
+        const draft = createDefaultVideoDraft();
+        draft.sheenCues = [{ id: "sh-1", time: 1.0 }];
+        draft.motionWordmark = false;
+        draft.enableMotion = true;
+        expect(resolveExportMotionFlags(draft).animateWordmark).toBe(true);
+        draft.enableMotion = false;
+        expect(resolveExportMotionFlags(draft).animateWordmark).toBe(false);
+    });
+
+    it("rejects truncated trailing NDJSON and accepts Opus/fLaC fourccs while rejecting empty blobs in m4aAudioRemuxer", async () => {
+        const truncated = new Response('{"stage":"ENCODING"}\n{"stage":"CUT_OFF');
+        await expect(consumeNdjsonStream(truncated, () => {})).rejects.toThrow(/Malformed telemetry event/);
+
+        expect(await extractAudioM4aBlob(new Blob([]))).toBeNull();
+
+        const ftyp = makeBox("ftyp", new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]));
+        const mdatPayload = new Uint8Array(64);
+        const mdat = makeBox("mdat", mdatPayload);
+        const makeStsc = () => {
+            const b = new Uint8Array(20);
+            const v = new DataView(b.buffer);
+            v.setUint32(4, 1, false); v.setUint32(8, 1, false); v.setUint32(12, 1, false); v.setUint32(16, 1, false);
+            return makeBox("stsc", b);
+        };
+        const makeStsz = (size: number) => {
+            const b = new Uint8Array(12);
+            const v = new DataView(b.buffer);
+            v.setUint32(4, size, false); v.setUint32(8, 1, false);
+            return makeBox("stsz", b);
+        };
+        const makeStco = (offset: number) => {
+            const b = new Uint8Array(12);
+            const v = new DataView(b.buffer);
+            v.setUint32(4, 1, false); v.setUint32(8, offset, false);
+            return makeBox("stco", b);
+        };
+        for (const codec of ["Opus", "fLaC"]) {
+            const moovProbe = makeBox("moov", makeMvhd(1000, 1000), makeAudioTrak(48000, 48000, codec, 2, 48000, {
+                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco(0)],
+            }));
+            const mdatDataOffset = ftyp.length + moovProbe.length + 8;
+            const moov = makeBox("moov", makeMvhd(1000, 1000), makeAudioTrak(48000, 48000, codec, 2, 48000, {
+                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco(mdatDataOffset)],
+            }));
+            const mp4 = concatBytes(ftyp, moov, mdat);
+            const m4a = await extractAudioM4aBlob(new Blob([new Uint8Array(mp4)]));
+            expect(m4a, `expected ${codec} track to remux`).not.toBeNull();
+            expect(m4a?.type).toBe("audio/mp4");
+        }
     });
 });

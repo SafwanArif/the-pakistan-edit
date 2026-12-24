@@ -2,15 +2,21 @@
 
 import { useLayoutEffect, useRef } from "react";
 import {
+    type MutableHeadingPresence,
     type VideoDraft,
     canCarryOutroAudio,
     clamp,
+    evaluateHeadingPresenceInto,
     evaluateOutroAudioGain,
     evaluateSceneTransitionInto,
+    findSceneSpanAtTime,
+    getSceneMediaSpans,
     getTotalVideoDuration,
     getDefaultVideoFraming,
     is45LetterboxZoom,
+    isSharedReHookScene,
     mediaTimeToTimelineTime,
+    resolveSceneHeadingTiming,
     type VideoFraming,
 } from "@/types/news";
 import { interpolateKeyframeInto } from "@/utils/videoTimeline";
@@ -30,6 +36,7 @@ import {
 
 interface SmoothFramingLoopOptions {
     draft: VideoDraft;
+    activeSceneId?: string;
     is45: boolean;
     is916: boolean;
     isImage: boolean;
@@ -58,6 +65,7 @@ interface SmoothFramingLoopOptions {
     topAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     botAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     topScrimRef?: React.RefObject<HTMLDivElement | null>;
+    headingLayerRef?: React.RefObject<HTMLDivElement | null>;
     logoWordmarkDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
     liveClock?: LivePlaybackClock;
     onAmbientGlideFrame?: () => void;
@@ -71,7 +79,7 @@ const safeFiniteTime = (val: number | undefined, fallback = 0): number =>
 const syncAmbientWrap = (cache: AmbientWrapCache, el: HTMLDivElement | null, wrapY: number, visible: boolean): void => {
     if (!el) return;
     const vis = visible ? "visible" : "hidden";
-    const isNew = el !== cache.el || !el.style.transform;
+    const isNew = el !== cache.el || (visible && !el.style.transform);
     if (visible && (isNew || Number.isNaN(cache.y) || Math.abs(wrapY - cache.y) > 0.001)) {
         cache.y = wrapY;
         el.style.transform = `translate3d(0, ${wrapY}px, 0)`;
@@ -109,6 +117,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         let smoothedDrift = 0;
         let lastLiveT = latestMappedTime;
         let lastVideoEl: HTMLVideoElement | null = optsRef.current.videoRef.current;
+        let lastVideoSrc = optsRef.current.videoRef.current?.currentSrc ?? "";
         let lastClockEl: HTMLMediaElement | null = optsRef.current.audioOutputRef?.current ?? optsRef.current.videoRef.current;
         let deckSwapPerfNow = -1000;
         let awaitingFirstTickAfterSwap = false;
@@ -122,6 +131,11 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         const botWrapCache: AmbientWrapCache = { el: null, y: NaN, vis: "" };
         let lastTopScrimEl: HTMLDivElement | null = null;
         let lastTopScrimVis = "";
+        let lastHeadingEl: HTMLDivElement | null = null;
+        let lastHeadingOp = NaN;
+        let lastHeadingY = NaN;
+        let lastHeadingVis = "";
+        const headingOut: MutableHeadingPresence = { opacity: 1, translateY: 0, visible: true };
         let lastFade = NaN;
         let lastBarScaleX = NaN;
         let lastBarWrapEl: HTMLDivElement | null = null;
@@ -223,8 +237,10 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 latestMappedTime = safeFiniteTime(o.liveTimelineTimeRef.current, lastLiveT);
                 liveT = latestMappedTime;
             } else {
-                if (video !== lastVideoEl) {
+                const curSrc = video.currentSrc || "";
+                if (video !== lastVideoEl || curSrc !== lastVideoSrc) {
                     lastVideoEl = video;
+                    lastVideoSrc = curSrc;
                     lastMediaTime = clockEl?.currentTime ?? video.currentTime;
                     deckSwapPerfNow = now;
                     smoothedDrift = 0;
@@ -300,6 +316,10 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     }
                 }
                 lastFade = NaN;
+                lastHeadingEl = null;
+                lastHeadingOp = NaN;
+                lastHeadingY = NaN;
+                lastHeadingVis = "";
                 lastMediaEl = null;
                 lastClipPath = null;
                 if (o.clipWrapperRef.current?.style.clipPath) o.clipWrapperRef.current.style.clipPath = "";
@@ -325,6 +345,46 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     lastWrittenVol = nextVol;
                     audioEl.volume = nextVol;
                 }
+            }
+
+            // 2.5 Native-VSync Per-Scene Heading & Subheading Editorial Lift / Dissolve / Cut
+            const hEl = o.headingLayerRef?.current;
+            if (hEl) {
+                const spans = getSceneMediaSpans(o.draft.scenes || []);
+                const sp = findSceneSpanAtTime(spans, liveT);
+                const liveScene = sp ? o.draft.scenes?.[sp.idx] : undefined;
+                const isSharedTransition = Boolean(
+                    sp && (
+                        (o.activeSceneId === o.draft.scenes?.[0]?.id && isSharedReHookScene(o.draft.scenes, sp.idx))
+                        || (o.activeSceneId === o.draft.scenes?.[1]?.id && sp.idx === 0 && isSharedReHookScene(o.draft.scenes, 1))
+                    )
+                );
+                if (liveScene && o.activeSceneId && liveScene.id !== o.activeSceneId && !isSharedTransition) {
+                    headingOut.opacity = 0;
+                    headingOut.translateY = 0;
+                    headingOut.visible = false;
+                } else {
+                    const hTiming = resolveSceneHeadingTiming(liveScene);
+                    evaluateHeadingPresenceInto(hTiming, sp ? liveT - sp.start : 0, headingOut);
+                }
+                const visStr = headingOut.visible ? "visible" : "hidden";
+                const isNewH = hEl !== lastHeadingEl;
+                if (
+                    isNewH || !hEl.style.opacity || Number.isNaN(lastHeadingOp) || Math.abs(headingOut.opacity - lastHeadingOp) > 0.001
+                    || (headingOut.opacity === 0 && lastHeadingOp > 0) || (headingOut.opacity === 1 && lastHeadingOp < 1)
+                ) {
+                    lastHeadingOp = headingOut.opacity;
+                    hEl.style.opacity = String(headingOut.opacity);
+                }
+                if (isNewH || !hEl.style.transform || Number.isNaN(lastHeadingY) || Math.abs(headingOut.translateY - lastHeadingY) > 0.02) {
+                    lastHeadingY = headingOut.translateY;
+                    hEl.style.transform = `translate3d(0, ${headingOut.translateY}px, 0)`;
+                }
+                if (isNewH || !hEl.style.visibility || visStr !== lastHeadingVis) {
+                    lastHeadingVis = visStr;
+                    hEl.style.visibility = visStr;
+                }
+                lastHeadingEl = hEl;
             }
 
             const hasKeyframes = Boolean(o.draft.keyframes?.length);

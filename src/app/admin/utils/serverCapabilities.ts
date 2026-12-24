@@ -1,3 +1,5 @@
+import { extractIngestMediaId } from "@/utils/idUtils";
+
 let serverIngestPromise: Promise<boolean> | null = null;
 
 /**
@@ -20,9 +22,7 @@ export const canUseServerIngest = (): Promise<boolean> => {
 /** Best-effort local disk cache cleanup when a user removes or resets a studio video. */
 export const deleteServerCachedVideo = (videoUrl?: string): void => {
     if (!videoUrl?.startsWith("/api/video/ingest")) return;
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    if (!URL.canParse(videoUrl, origin)) return;
-    const id = new URL(videoUrl, origin).searchParams.get("id");
+    const id = extractIngestMediaId(videoUrl);
     if (!id) return;
     void fetch(`/api/video/ingest?id=${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }).catch(() => {});
 };

@@ -1,4 +1,4 @@
-import { type VideoDraft, findSceneSpanAtTime, getSceneMediaSpans, getTimelineStructure, hasCustomAngleOffsets } from "@/types/news";
+import { type VideoDraft, findSceneSpanAtTime, getSceneMediaSpans, getTimelineStructure, hasCustomAngleOffsets, resolveEffectiveSceneMedia } from "@/types/news";
 import { safeSetMediaTime } from "./mediaAsyncHelpers";
 
 /**
@@ -25,19 +25,29 @@ export const getNextCutMediaTarget = (
     isLoopAngle: boolean
 ): number => {
     const safeActiveTime = Number.isFinite(activeTime) ? Math.max(0, activeTime) : 0;
-    const spans = getSceneMediaSpans(draft.scenes || []);
+    const scenes = draft.scenes || [];
+    const spans = getSceneMediaSpans(scenes);
+    const visibleSpans = spans.filter((sp) => !sp.hidden && sp.duration > 0);
     const curSpan = findSceneSpanAtTime(spans, safeActiveTime);
-    if (!curSpan) return 0;
+    if (!curSpan || !visibleSpans.length) return 0;
     if (isLoopAngle) return curSpan.mediaStart;
 
-    for (let i = curSpan.idx; i < spans.length - 1; i++) {
-        const cur = spans[i]!;
-        const next = spans[i + 1]!;
+    const curPos = visibleSpans.findIndex((sp) => sp.idx === curSpan.idx);
+    const curSrc = resolveEffectiveSceneMedia(scenes, scenes[curSpan.idx]).mediaUrl || draft.videoUrl || "";
+    for (let i = Math.max(0, curPos); i < visibleSpans.length - 1; i++) {
+        const cur = visibleSpans[i]!;
+        const next = visibleSpans[i + 1]!;
+        const iterSrc = resolveEffectiveSceneMedia(scenes, scenes[cur.idx]).mediaUrl || draft.videoUrl || "";
+        const nextSrc = resolveEffectiveSceneMedia(scenes, scenes[next.idx]).mediaUrl || draft.videoUrl || "";
+        if (iterSrc !== curSrc) break;
+        if (nextSrc !== curSrc) continue;
         if (Math.abs(next.mediaStart - (cur.mediaStart + cur.duration)) > 0.05) {
             return next.mediaStart;
         }
     }
-    return spans[0]!.mediaStart;
+    const first = visibleSpans[0]!;
+    const firstSrc = resolveEffectiveSceneMedia(scenes, scenes[first.idx]).mediaUrl || draft.videoUrl || "";
+    return firstSrc === curSrc ? first.mediaStart : curSpan.mediaStart;
 };
 
 /** Pre-parks a paused, muted standby `<video>` at `targetMediaTime` so the upcoming cut swaps with 0ms seek latency. */

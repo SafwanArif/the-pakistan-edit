@@ -12,11 +12,12 @@ interface FocalSliderProps {
     defaultValue?: number;
     field: string;
     unit?: string;
+    resetKey?: string | number;
     onChange: (field: string, val: number, min: number, max: number) => void;
 }
 
 /** Controlled slider and numeric input pair for focal zoom and pan coordinates. */
-export const FocalSlider: React.FC<FocalSliderProps> = ({ label, min, max, value, defaultValue, field, unit = "", onChange }) => {
+export const FocalSlider: React.FC<FocalSliderProps> = ({ label, min, max, value, defaultValue, field, unit = "", resetKey, onChange }) => {
     const safeValue = Number.isFinite(value) ? clamp(Math.round(value), min, max) : min;
     const resetValue = defaultValue !== undefined ? clamp(Math.round(defaultValue), min, max) : undefined;
     const committedText = `${safeValue}${unit}`;
@@ -32,6 +33,7 @@ export const FocalSlider: React.FC<FocalSliderProps> = ({ label, min, max, value
         onChange(field, resetValue, min, max);
     };
     const buffered = useBufferedInput({
+        resetKey,
         onCommit: commitNumeric,
         sanitize: (raw) => raw.replace(/[^0-9]/g, ""),
         deferSelect: true,

@@ -106,7 +106,7 @@ describe("waveformPeaks scrubber samplers", () => {
             outroAudioFade: "fade-1.5",
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 0 },
-                { id: "scene-2", title: "Story", duration: 8, clipStartOffset: 0 },
+                { id: "scene-2", title: "Story", duration: 8 },
             ],
         });
         const bars = sampleMasterTimelineWaveform(carryDraft, flatPeaks, 16);
@@ -125,7 +125,7 @@ describe("waveformPeaks scrubber samplers", () => {
             outroAudioFade: "fade-1.5",
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 0 },
-                { id: "scene-2", title: "Story", duration: 8, clipStartOffset: 0 },
+                { id: "scene-2", title: "Story", duration: 8 },
             ],
         });
         const partialBars = sampleMasterTimelineWaveform(partialTailDraft, flatPeaks, 16);
@@ -134,5 +134,25 @@ describe("waveformPeaks scrubber samplers", () => {
         expect(partialBars[13]!).toBeLessThan(0.8);
         expect(partialBars[14]).toBe(0);
         expect(partialBars[15]).toBe(0);
+    });
+
+    it("clamps Outro EOF waveform bars without wrapping back to loud clip start", () => {
+        const loudStartPeaks = Array.from({ length: 16 }, (_, i) => (i < 4 ? 0.99 : 0.2));
+        const eofDraft = makeWaveformDraft({
+            videoDuration: 15,
+            enableOutro: true,
+            outroDuration: 4,
+            outroAudioCarry: true,
+            outroAudioFade: "hard",
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 0 },
+                { id: "scene-2", title: "Story", duration: 9, clipStartOffset: 4 },
+            ],
+        });
+        // Story spans 4..13 (media 4..13); Outro spans 13..17, clip ends at 15 -> bar 14 samples [14..15] (0.2), NOT wrapped [0..1] (0.99)
+        const bars = sampleMasterTimelineWaveform(eofDraft, loudStartPeaks, 17);
+        expect(bars[14]).toBeCloseTo(0.2, 3);
+        expect(bars[15]).toBe(0);
+        expect(bars[16]).toBe(0);
     });
 });

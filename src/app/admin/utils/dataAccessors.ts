@@ -158,11 +158,13 @@ export const VideoDraftResolver = {
         if (cleanPath === "headline") {
             if (isOutro) return { ...draft, outroCta: value };
             const targetIdx = isSharedReHookScene(draft.scenes, sceneIndex) ? 0 : sceneIndex;
+            if (targetIdx < 0) return { ...draft, headline: value };
             return patchSceneAt(draft, targetIdx, { title: value }, targetIdx === 0 ? { headline: value } : undefined);
         }
         if (cleanPath === "subtitle") {
             if (isOutro) return { ...draft, outroPrompt: value };
             const targetIdx = isSharedReHookScene(draft.scenes, sceneIndex) ? 0 : sceneIndex;
+            if (targetIdx < 0) return { ...draft, subtitle: value };
             return patchSceneAt(draft, targetIdx, { subtitle: value }, targetIdx === 0 ? { subtitle: value } : undefined);
         }
         if (cleanPath === "sourceName" || cleanPath === "creditName") {

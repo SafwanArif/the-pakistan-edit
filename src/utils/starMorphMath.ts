@@ -53,8 +53,9 @@ export const getWordmarkSheenState = (
     fallbackDir: SheenDirection = "ltr"
 ): { progress: number; direction: SheenDirection } => {
     if (!Number.isFinite(elapsed) || !sheenCues?.length) return { progress: -1, direction: fallbackDir };
-    for (let i = 0; i < sheenCues.length; i++) {
-        const cue = sheenCues[i]!;
+    const ordered = sheenCues.slice().sort((a, b) => a.time - b.time);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+        const cue = ordered[i]!;
         const local = elapsed - cue.time;
         if (local >= 0 && local < WORDMARK_SHEEN_DURATION) {
             return { progress: easeInOutCubic(local / WORDMARK_SHEEN_DURATION), direction: cue.direction ?? fallbackDir };
@@ -302,8 +303,9 @@ export const getLogoEmblemState = (elapsed: number, cfg?: LogoMotionConfig): Emb
     const { morphDur, holdDur, spinMode, sequence, holdFeel } = resolveLogoMotionParams(cfg);
     const total = getCueTotalDuration(morphDur, holdDur, sequence);
 
-    for (let i = 0; i < cues.length; i++) {
-        const local = elapsed - cues[i]!.time;
+    const ordered = cues.slice().sort((a, b) => a.time - b.time);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+        const local = elapsed - ordered[i]!.time;
         if (local >= 0.005 && local < total) return evaluateEmblemCue(local, morphDur, holdDur, spinMode, sequence, holdFeel);
     }
     return REST_CUE_STATE;

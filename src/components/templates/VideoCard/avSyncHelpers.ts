@@ -3,7 +3,7 @@
  * Keeps the single-coordinator state machine, boundary cuts, keyframe scrubbing,
  * and audio-master video-follower lock math directly unit-testable.
  */
-import { clamp, getBoundaryCutLookahead, getSceneMediaSpans, getTimelineStructure, resolveRationalFps, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
+import { clamp, findAdjacentVisibleSpan, findSceneSpanAtTime, getBoundaryCutLookahead, getSceneMediaSpans, getTimelineStructure, resolveEffectiveSceneMedia, resolveRationalFps, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
 import { findNearestKeyframe } from "@/app/admin/utils/clientMediaInspector";
 
 /** Explicit single-source playback engine state shared across `useVideoElementSync`, `useCompanionAudioLock`, and `useSmoothFramingLoop`. */
@@ -31,42 +31,63 @@ export const resolvePlaybackSyncAction = (input: PlaybackSyncTransitionInput): P
 };
 
 type BoundaryCutDecision =
-    | { kind: 'transition'; nextTimelineTime: number; targetMediaTime: number }
+    | { kind: 'transition'; nextTimelineTime: number; targetMediaTime: number; sourceSwitch?: boolean }
     | { kind: 'realign'; targetMediaTime: number }
     | null;
 
-/** Evaluates non-contiguous boundary transitions (Hook, Re-Hook, Story, and custom-offset Angles) & underflow guards. */
+const evaluateBoundaryContext = (draft: VideoDraft, activeTime: number, isLoop: boolean) => {
+    const scenes = draft.scenes || [];
+    const spans = getSceneMediaSpans(scenes);
+    if (!spans.length) return null;
+    const { hasReHook, storyIdx } = getTimelineStructure(scenes);
+    const cur = findSceneSpanAtTime(spans, activeTime);
+    if (!cur) return null;
+    const next = findAdjacentVisibleSpan(spans, cur.idx, 1);
+    const curMediaEnd = cur.mediaStart + cur.duration;
+    const isPreStory = storyIdx >= 0 ? cur.idx < storyIdx : (cur.idx === 0 || (hasReHook && cur.idx === 1));
+    const effCur = resolveEffectiveSceneMedia(scenes, scenes[cur.idx]);
+    const curSrc = effCur.mediaUrl || draft.videoUrl || "";
+    const nextSrc = next ? (resolveEffectiveSceneMedia(scenes, scenes[next.idx]).mediaUrl || draft.videoUrl || "") : "";
+    const isSourceSwitch = Boolean(next && nextSrc !== curSrc);
+    const isDiscontinuousNext = Boolean(next && (isSourceSwitch || Math.abs(next.mediaStart - curMediaEnd) > 0.05));
+    const ownedByVideoSync = isDiscontinuousNext || (isPreStory && isLoop);
+    return { scenes, cur, next, curMediaEnd, isPreStory, effCur, isSourceSwitch, isDiscontinuousNext, ownedByVideoSync };
+};
+
+/** Single source of truth for whether `useVideoElementSync.resolveBoundaryCut` exclusively owns loop/cut transitions at `activeTime`. */
+export const isPlaybackOwnedByVideoSync = (draft: VideoDraft, activeTime: number, isLoop: boolean): boolean =>
+    Boolean(evaluateBoundaryContext(draft, activeTime, isLoop)?.ownedByVideoSync);
+
+/** Evaluates non-contiguous boundary transitions (Hook, Re-Hook, Story, and custom-offset/source-switched Angles) & underflow guards. */
 export const resolveBoundaryCut = (
     draft: VideoDraft,
     activeTime: number,
     mediaTime: number,
     isLoop: boolean
 ): BoundaryCutDecision => {
-    const scenes = draft.scenes || [];
-    const spans = getSceneMediaSpans(scenes);
-    if (!spans.length) return null;
-    const { hasReHook, storyIdx } = getTimelineStructure(scenes);
-
-    let cur = spans[spans.length - 1]!;
-    for (let i = 0; i < spans.length; i++) {
-        if (activeTime < spans[i]!.end) { cur = spans[i]!; break; }
-    }
-
-    const next = spans[cur.idx + 1];
-    const curMediaEnd = cur.mediaStart + cur.duration;
-    const isPreStory = storyIdx >= 0 ? cur.idx < storyIdx : (cur.idx === 0 || (hasReHook && cur.idx === 1));
-    const isDiscontinuousNext = Boolean(next && Math.abs(next.mediaStart - curMediaEnd) > 0.05);
+    const ctx = evaluateBoundaryContext(draft, activeTime, isLoop);
+    if (!ctx) return null;
+    const { scenes, cur, next, curMediaEnd, isPreStory, effCur, isSourceSwitch, isDiscontinuousNext, ownedByVideoSync } = ctx;
 
     const lookahead = getBoundaryCutLookahead(resolveRationalFps(draft));
-    if ((isDiscontinuousNext || (isPreStory && isLoop)) && mediaTime >= curMediaEnd - lookahead) {
+    const curClipDur = effCur.mediaUrl ? (effCur.mediaDuration || 0) : (draft.sourceFrameIndex?.duration || draft.videoDuration || 0);
+    const isWrappedInScene = curClipDur > 0 && curMediaEnd > curClipDur + 0.05;
+    const reachedEnd = isWrappedInScene ? activeTime >= cur.end - lookahead : mediaTime >= curMediaEnd - lookahead;
+    if (ownedByVideoSync && reachedEnd) {
         if (isLoop) {
             return { kind: 'transition', nextTimelineTime: cur.start, targetMediaTime: cur.mediaStart };
         }
         if (next && isDiscontinuousNext) {
-            return { kind: 'transition', nextTimelineTime: next.start, targetMediaTime: next.mediaStart };
+            return {
+                kind: 'transition',
+                nextTimelineTime: next.start,
+                targetMediaTime: next.mediaStart,
+                ...(isSourceSwitch ? { sourceSwitch: true } : {}),
+            };
         }
     }
 
+    void scenes;
     if (!isPreStory && cur.loopAnchorStart > 0 && mediaTime < cur.loopAnchorStart - 0.15) {
         return { kind: 'realign', targetMediaTime: cur.loopAnchorStart };
     }

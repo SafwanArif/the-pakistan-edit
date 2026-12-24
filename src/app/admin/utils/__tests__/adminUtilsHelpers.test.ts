@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { createDefaultDraft, createDefaultVideoDraft } from "@/types/news";
 import { concatBytes, makeBox, makeHdlr } from "@/test/fixtures";
 import { DraftResolver, getEffectiveSlideAsset, VideoDraftResolver } from "../dataAccessors";
-import { isSafeMediaUrl } from "../domUtils";
+import { isSafeMediaUrl, wrapSelectionWithSyntax } from "../domUtils";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../keyframeTelemetry";
 import { getAnchorKeyword, sanitize } from "../textUtils";
+import { extractIngestMediaId } from "@/utils/idUtils";
 import { parseMoovBuffer } from "../clientMediaInspector";
 import { resolveSlashBaselineY } from "../exportMotionSprites";
 
@@ -109,5 +110,65 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         expect(Number.isFinite(fallbackBaseline)).toBe(true);
         expect(fallbackBaseline).toBeGreaterThan(0);
         expect(fallbackBaseline).toBeLessThan(evenH);
+    });
+
+    it("wrapSelectionWithSyntax ignores empty selection, distinguishes * vs **, and guards multi-span unwrapping", () => {
+        const stubEl = { value: "", selectionStart: 0, selectionEnd: 0, focus: () => {}, setSelectionRange: () => {} };
+        const prevDoc = globalThis.document;
+        const prevRaf = globalThis.requestAnimationFrame;
+        const prevCaf = globalThis.cancelAnimationFrame;
+        Object.defineProperty(globalThis, "document", {
+            configurable: true,
+            value: { getElementById: () => stubEl, contains: () => false },
+        });
+        Object.defineProperty(globalThis, "requestAnimationFrame", {
+            configurable: true,
+            value: () => 1,
+        });
+        Object.defineProperty(globalThis, "cancelAnimationFrame", {
+            configurable: true,
+            value: () => {},
+        });
+        try {
+            const run = (value: string, start: number, end: number, delim: string): string | null => {
+                stubEl.value = value;
+                stubEl.selectionStart = start;
+                stubEl.selectionEnd = end;
+                let updated: string | null = null;
+                wrapSelectionWithSyntax("headline", value, delim, delim, (next) => { updated = next; });
+                return updated;
+            };
+
+            // Empty selection is a no-op
+            expect(run("hello world", 5, 5, "**")).toBeNull();
+            expect(run("hello world", 5, 5, "==")).toBeNull();
+
+            // Clicking ITALIC (*) on **bold** adds italic instead of stripping bold
+            expect(run("**bold**", 2, 6, "*")).toBe("***bold***");
+            expect(run("**bold**", 0, 8, "*")).toBe("***bold***");
+
+            // Single italic still toggles cleanly off (both surrounding and self-wrapped)
+            expect(run("*ital*", 1, 5, "*")).toBe("ital");
+            expect(run("*ital*", 0, 6, "*")).toBe("ital");
+
+            // Multi-span selection across ==foo== and ==bar== must not corrupt inner delimiters
+            expect(run("==foo== and ==bar==", 0, 19, "==")).toBe("====foo== and ==bar====");
+            expect(run("==foo==", 0, 7, "==")).toBe("foo");
+        } finally {
+            Object.defineProperty(globalThis, "document", { configurable: true, value: prevDoc });
+            Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: prevRaf });
+            Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: prevCaf });
+        }
+    });
+
+    it("extracts safe ingest media IDs and falls back to root headline/subtitle when VideoDraftResolver.set has empty scenes", () => {
+        expect(extractIngestMediaId("/api/video/ingest?id=media-abc123.mp4")).toBe("media-abc123.mp4");
+        expect(extractIngestMediaId("http://localhost:3000/api/video/ingest?id=clip-1.mp4&proxy=1")).toBe("clip-1.mp4");
+        expect(extractIngestMediaId("/api/other?id=foo")).toBeNull();
+        expect(extractIngestMediaId("")).toBeNull();
+
+        const emptyScenesDraft = { ...createDefaultVideoDraft(), enableOutro: false, scenes: [], headline: "Old H", subtitle: "Old S" };
+        expect(VideoDraftResolver.set("video-headline", "New H", emptyScenesDraft, 0).headline).toBe("New H");
+        expect(VideoDraftResolver.set("video-subtitle", "New S", emptyScenesDraft, 0).subtitle).toBe("New S");
     });
 });

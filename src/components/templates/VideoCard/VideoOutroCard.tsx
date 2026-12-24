@@ -6,7 +6,7 @@ import { TPEVectorLogo, type LogoExportMask, type LogoMotionConfig } from "../TP
 import { HighlightedText } from "../NewsCard/HighlightedText";
 
 const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
-const ZERO_LS_STYLE: React.CSSProperties = { letterSpacing: 0 };
+const ZERO_LS_STYLE = { "--ls": "0px", letterSpacing: 0 } as React.CSSProperties;
 
 interface VideoOutroCardProps {
     outroCta?: string;

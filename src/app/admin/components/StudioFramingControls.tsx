@@ -130,7 +130,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
         else nextMap[aspectRatio] = clamped;
         onUpdateDraft({ ...draft, headingOffsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined });
     };
-    const hasUploadedVideo = Boolean(draft.videoUrl.trim());
+    const hasUploadedVideo = Boolean(draft.videoUrl.trim()) || (draft.scenes || []).some((s) => Boolean(s.mediaUrl) && (s.mediaType ?? 'video') === 'video');
     const grade = resolveVideoGrade(draft);
     const activeGradePreset = getVideoGradePresetId(draft);
     const isHdrSource = Boolean(draft.sourceMediaInfo?.isHdr);
@@ -346,8 +346,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                     className="tpe-crop-trim-step"
                                     disabled={headingOffsetY <= headingOffsetBounds.min}
                                     aria-label="Move heading down"
-                                    title="Move heading down 10px (Shift+Click: 2px)"
-                                    onClick={(e) => setHeadingOffsetY(headingOffsetY - (e.shiftKey ? 2 : 10))}
+                                    title="Move heading down 1px (Shift+Click: 10px)"
+                                    onClick={(e) => setHeadingOffsetY(headingOffsetY - (e.shiftKey ? 10 : 1))}
                                 >
                                     ↓
                                 </button>
@@ -356,7 +356,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                     value={headingOffsetY}
                                     min={headingOffsetBounds.min}
                                     max={headingOffsetBounds.max}
-                                    step={2}
+                                    step={1}
                                     unit="px"
                                     defaultValue={0}
                                     width="132px"
@@ -368,8 +368,8 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                     className="tpe-crop-trim-step"
                                     disabled={headingOffsetY >= headingOffsetBounds.max}
                                     aria-label="Move heading up"
-                                    title="Move heading up 10px (Shift+Click: 2px)"
-                                    onClick={(e) => setHeadingOffsetY(headingOffsetY + (e.shiftKey ? 2 : 10))}
+                                    title="Move heading up 1px (Shift+Click: 10px)"
+                                    onClick={(e) => setHeadingOffsetY(headingOffsetY + (e.shiftKey ? 10 : 1))}
                                 >
                                     ↑
                                 </button>
@@ -432,11 +432,14 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                     const leftTrim = Math.max(0, Math.round(trim?.left ?? 0));
                                     const rightTrim = Math.max(0, Math.round(trim?.right ?? 0));
                                     const hasAnyTrim = topTrim > 0 || botTrim > 0 || leftTrim > 0 || rightTrim > 0;
-                                    const stepEdgeTrim = (edge: keyof CropEdgeTrim, delta: number) => {
+                                    const getEdgeMaxAllowed = (edge: keyof CropEdgeTrim): number => {
                                         const oppEdge: keyof CropEdgeTrim = edge === 'top' ? 'bottom' : edge === 'bottom' ? 'top' : edge === 'left' ? 'right' : 'left';
                                         const axisSize = edge === 'top' || edge === 'bottom' ? detectedCrop.height : detectedCrop.width;
                                         const oppVal = Math.max(0, Math.round(trim?.[oppEdge] ?? 0));
-                                        const maxAllowed = Math.min(MAX_CROP_EDGE_TRIM_PX, Math.max(0, axisSize - 64 - oppVal));
+                                        return Math.min(MAX_CROP_EDGE_TRIM_PX, Math.max(0, axisSize - 64 - oppVal));
+                                    };
+                                    const stepEdgeTrim = (edge: keyof CropEdgeTrim, delta: number) => {
+                                        const maxAllowed = getEdgeMaxAllowed(edge);
                                         const curVal = Math.max(0, Math.round(trim?.[edge] ?? 0));
                                         const nextVal = Math.max(0, Math.min(maxAllowed, curVal + delta));
                                         if (nextVal === curVal) return;
@@ -452,9 +455,9 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                             cropBarTrim: Object.keys(cleanTrim).length > 0 ? cleanTrim : undefined,
                                         });
                                     };
-                                    const edges: Array<{ key: keyof CropEdgeTrim; label: string; val: number }> = [
-                                        ...(hasVerticalBars ? [{ key: 'top' as const, label: 'TOP', val: topTrim }, { key: 'bottom' as const, label: 'BOT', val: botTrim }] : []),
-                                        ...(hasHorizontalBars ? [{ key: 'left' as const, label: 'LEFT', val: leftTrim }, { key: 'right' as const, label: 'RIGHT', val: rightTrim }] : []),
+                                    const edges: Array<{ key: keyof CropEdgeTrim; label: string; val: number; maxAllowed: number }> = [
+                                        ...(hasVerticalBars ? [{ key: 'top' as const, label: 'TOP', val: topTrim, maxAllowed: getEdgeMaxAllowed('top') }, { key: 'bottom' as const, label: 'BOT', val: botTrim, maxAllowed: getEdgeMaxAllowed('bottom') }] : []),
+                                        ...(hasHorizontalBars ? [{ key: 'left' as const, label: 'LEFT', val: leftTrim, maxAllowed: getEdgeMaxAllowed('left') }, { key: 'right' as const, label: 'RIGHT', val: rightTrim, maxAllowed: getEdgeMaxAllowed('right') }] : []),
                                     ];
                                     return (
                                         <div className="tpe-flex-col tpe-framing-ambient-row">
@@ -495,7 +498,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                                             <button
                                                                 type="button"
                                                                 className="tpe-crop-trim-step"
-                                                                disabled={e.val >= MAX_CROP_EDGE_TRIM_PX}
+                                                                disabled={e.val >= e.maxAllowed}
                                                                 aria-label={`Trim ${e.key} edge +1px`}
                                                                 title={`Trim ${e.key} edge inward by 1px (removes matte ringing/edge seams)`}
                                                                 onClick={() => stepEdgeTrim(e.key, 1)}
@@ -583,6 +586,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     draft={draft}
                     duration={duration}
                     isParked={isParked}
+                    activeKeyframeId={draft.keyframes?.[existingKeyframeIndex]?.id}
                     kfCount={kfCount}
                     isTopBox45={isTopBox45}
                     isLetterboxActive={isLetterboxActive}

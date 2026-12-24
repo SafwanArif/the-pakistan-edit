@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { type FadePresetMode, type TimelineScene, type VideoDraft, resolveSceneFade, isSharedReHookScene, getVideoHeadingPreset, getDefaultVideoFraming, timelineTimeToMediaTime } from "@/types/news";
+import { DEFAULT_OUTRO_CTA, type FadePresetMode, type TimelineScene, type VideoDraft, resolveSceneFade, isSharedReHookScene, getVideoHeadingPreset, getDefaultVideoFraming, timelineTimeToMediaTime } from "@/types/news";
+import { resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
+import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
 import { PowerIcon } from "@/components/icons/TPEIcons";
 import { detectFaceInHookWindow, getCachedFaceScan } from "../utils/autoTrackSubject";
-import { stopEventPropagation } from "../utils/domUtils";
+import { evaluateOcrCopyRules, evaluateOutroCopyRules, formatOutroTagBar, OCR_SUBTITLE_MAX_CHARS, OCR_TITLE_MAX_CHARS, OUTRO_MAX_PARAGRAPHS, OUTRO_P1_RANGE, OUTRO_P2_RANGE, OUTRO_P3_RANGE, OUTRO_TAG_COUNT, replacePakistanWithFlag } from "../utils/textUtils";
 import { ChecklistRow } from "./ChecklistRow";
 
 interface FadePresetControlProps {
@@ -47,7 +49,6 @@ export const FadePresetControl: React.FC<FadePresetControlProps> = ({
 
     return (
         <div
-            onClick={stopEventPropagation}
             title="2026–2027 Fade Presets (or OFF for 0.00s hard cut)"
             className="tpe-dashed-card"
             data-elevated={enabled}
@@ -142,19 +143,21 @@ export function getSceneCheckItems(
         onUpdateScene?: (patch: Partial<TimelineScene>) => void;
     }
 ): SceneCheckItem[] {
+    if (scene.hidden) return [];
     const titleStr = (scene.title || '').trim();
     const subStr = (scene.subtitle || '').trim();
     const titleWords = titleStr.split(/\s+/).filter(Boolean).length;
     const subWords = subStr.split(/\s+/).filter(Boolean).length;
-    const hookSrc = scene.mediaUrl || draft.videoUrl || '';
+    const effMedia = resolveEffectiveSceneMedia(draft.scenes, scene);
+    const subOwner = resolveSceneSubtitleOwner(draft.scenes, scene);
+    const hookSrc = effMedia.mediaUrl || draft.videoUrl || '';
     const hookStart = scene.clipStartOffset ?? 0;
-    const hasSubs = Boolean(draft.subtitles?.length);
     const update = options?.onUpdateScene;
 
     if (sceneMode === 'hook') {
         const hasAnchorReHook = isSharedReHookScene(draft.scenes, 1);
         const hasMotionOrCut = hasAnchorReHook || (draft.keyframes || []).some(k => k.time <= 5) || getDefaultVideoFraming(draft, draft.aspectRatio).zoom !== (draft.aspectRatio === '4:5' ? 0 : 100);
-        const isImageHook = scene.mediaType === 'image' || IMAGE_URL_RE.test(hookSrc);
+        const isImageHook = (!effMedia.linkedScene && scene.mediaType === 'image') || IMAGE_URL_RE.test(hookSrc);
         const faceDone = typeof options?.faceDetected === 'boolean';
         const faceLabel = !hookSrc
             ? '0.5s face / eye-contact trigger (no video)'
@@ -163,22 +166,28 @@ export function getSceneCheckItems(
                 : faceDone
                     ? (options?.faceDetected ? '0.5s face / eye-contact trigger detected' : 'No face in first 0.5s (higher scroll-past risk)')
                     : 'Scanning first 0.5s for face...';
-        const hasOpenLoop = /[\?؟: —"'%£$]|\d|[۰-۹]|\b(why|how|never|only|first|secret|truth|actually|would|could|unless|before|kyun|kaise|kabhi|sirf|pehli|pehla|sach|raaz|haqeeqat|lekin|magar)\b|(?:کیوں|کیسے|کبھی|صرف|پہلی|پہلا|سچ|راز|حقیقت|مگر|لیکن)/iu.test(titleStr);
-        const titleLead = titleStr.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
-        const subLead = subStr.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
+        const ocr = evaluateOcrCopyRules(titleStr, subStr);
+        const titleLead = ocr.titleVisible.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
+        const subLead = ocr.subVisible.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
         const nonRedundant = Boolean(titleLead && subLead && titleLead !== subLead);
         const resolvedHookFade = resolveSceneFade(draft.scenes || [], 0);
-        const instantSpeech = hasSubs && draft.subtitles!.some(s => s.end > hookStart && s.start <= hookStart + 0.65);
         const highlightTokens = (titleStr.match(/(==|~~|\^\^|&&|\*\*)[\s\S]+?\1/g) || []).length;
         const cleanEmphasis = highlightTokens >= 1 && highlightTokens <= 3;
 
         return [
             { id: "hook-dur", ok: scene.duration >= 3 && scene.duration <= 5, label: `3–5s scroll-stop gate (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
             { id: "hook-face", ok: faceDone ? Boolean(options?.faceDetected) : false, label: faceLabel },
-            { id: "hook-speech", ok: hasSubs ? instantSpeech : Boolean(scene.clipStartOffset && scene.clipStartOffset > 0), label: hasSubs ? (instantSpeech ? 'Zero dead air: speech starts < 0.6s' : 'Dead air at Hook start (> 0.6s silence)') : 'Juicy clip in-point trimmed (no dead air)' },
-            { id: "hook-title-words", ok: titleWords > 0 && titleWords <= 8, label: `2-second visual read (${titleWords}/8 words)` },
-            { id: "hook-open-loop", ok: hasOpenLoop, label: 'Open curiosity loop / stakes trigger (? " : — or #)' },
-            { id: "hook-sub-words", ok: subWords > 0 && subWords <= 14, label: `Deck adds context without clutter (${subWords}/14 words)` },
+            { id: "hook-title-chars", ok: ocr.titleLengthOk, label: `Title OCR length (${ocr.titleChars}/${OCR_TITLE_MAX_CHARS} chars · ${ocr.titleLineCount}/2 lines)` },
+            { id: "hook-title-structure", ok: ocr.titleStructureOk, label: ocr.titleStructureHint },
+            { id: "hook-title-anchor", ok: ocr.titleHasAnchor, label: ocr.titleHasAnchor ? 'Concrete number/anchor in Title' : 'Add concrete number/anchor ($500, $13B, 72)' },
+            { id: "hook-sub-chars", ok: ocr.subLengthOk, label: `Subheading OCR length (${ocr.subChars}/${OCR_SUBTITLE_MAX_CHARS} chars · ${ocr.subLineCount}/2 lines)` },
+            ...(ocr.hasLongPakistanWord ? [{
+                id: "hook-sub-flag",
+                ok: false,
+                label: 'Replace "Pakistan(i)" with 🇵🇰 in subheading',
+                fix: update ? () => update({ subtitle: replacePakistanWithFlag(scene.subtitle || '') }) : undefined,
+                fixLabel: 'Use 🇵🇰',
+            }] : []),
             { id: "hook-non-redundant", ok: nonRedundant, label: 'Headline (hook) & deck (context) are non-redundant' },
             { id: "hook-emphasis", ok: cleanEmphasis, label: highlightTokens > 3 ? `Over-highlighted (${highlightTokens} spans — keep ≤ 3)` : 'Selective focal emphasis (1–3 highlighted spans)' },
             { id: "hook-pattern-interrupt", ok: hasMotionOrCut, label: 'Pattern interrupt in 5s (Re-Hook cut or camera beat)' },
@@ -192,15 +201,13 @@ export function getSceneCheckItems(
         const isAnchored = scene.shareHookText !== false;
         const hook0 = draft.scenes?.[0];
         const hook1Offset = hook0?.clipStartOffset ?? 0;
-        const rehookMediaStart = timelineTimeToMediaTime(draft, hook0?.duration ?? 0);
-        const hasVisualShift = Boolean(scene.mediaUrl) || rehookMediaStart !== hook1Offset;
+        const rehookMediaStart = subOwner ? hookStart : timelineTimeToMediaTime(draft, hook0?.hidden ? 0 : (hook0?.duration ?? 0));
+        const hasVisualShift = Boolean(effMedia.mediaUrl) || rehookMediaStart !== hook1Offset;
         const resolved = resolveSceneFade(draft.scenes || [], 1);
-        const instantSpeech = hasSubs && draft.subtitles!.some(s => s.end > rehookMediaStart && s.start <= rehookMediaStart + 0.65);
 
         return [
             { id: "rehook-dur", ok: scene.duration >= 2 && scene.duration <= 5, label: `2–5s pattern-interrupt beat (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
             { id: "rehook-shift", ok: hasVisualShift, label: hasVisualShift ? 'Visual cut / angle shift from Hook 01' : 'Set Re-Hook in-point or custom clip (mirrors Hook 01)' },
-            { id: "rehook-speech", ok: hasSubs ? instantSpeech : Boolean(scene.clipStartOffset && scene.clipStartOffset > 0), label: hasSubs ? (instantSpeech ? 'Zero dead air: speech starts < 0.6s' : 'Dead air at Re-Hook start (> 0.6s silence)') : 'Juicy Re-Hook in-point trimmed' },
             { id: "rehook-anchor", ok: isAnchored || (titleWords > 0 && titleWords <= 8), label: isAnchored ? 'Anchor Hook locked (zero headline flash)' : `Un-anchored headline concise (${titleWords}/8 words)`, fix: isAnchored || !update ? undefined : () => update({ shareHookText: true }), fixLabel: 'Lock' },
             { id: "rehook-fade-in", ok: resolved.inEnabled && (isAnchored ? resolved.inMode === 'micro' : resolved.inMode === 'editorial'), label: isAnchored ? `Micro-dip entry (${resolved.rawInDur.toFixed(2)}s — Anchored)` : `Editorial entry dip (${resolved.rawInDur.toFixed(2)}s)`, fix: update ? () => update({ fadeIn: true, fadeInPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
             { id: "rehook-fade-out", ok: resolved.outEnabled && resolved.outMode === 'editorial', label: `Editorial exit to Story (${resolved.rawOutDur.toFixed(2)}s)`, fix: update ? () => update({ fadeOut: true, fadeOutPreset: 'auto' }) : undefined, fixLabel: 'Set Auto' },
@@ -219,14 +226,120 @@ export function getSceneCheckItems(
     ];
 }
 
+/** Pure selector computing editorial payoff & OCR S-SEO Tag Bar checks for the Outro card. */
+export function getOutroCheckItems(
+    draft: VideoDraft,
+    options?: {
+        onUpdateOutro?: (patch: Partial<Pick<VideoDraft, "outroFiledUnder" | "outroCta">>) => void;
+    }
+): SceneCheckItem[] {
+    const ev = evaluateOutroCopyRules(draft.outroCta, draft.outroFiledUnder, DEFAULT_OUTRO_CTA);
+    const hasCreditedSource = Boolean(draft.sourceName?.trim() || draft.creditName?.trim() || draft.outroKicker?.trim());
+    const update = options?.onUpdateOutro;
+    const formattedTagBar = ev.tagCount > 0 ? formatOutroTagBar(draft.outroFiledUnder || "") : "";
+
+    return [
+        {
+            id: "outro-para-count",
+            ok: ev.paragraphCountOk,
+            label: ev.isDefaultPlaceholder
+                ? "Write custom 3-paragraph Outro statement"
+                : ev.paragraphCount > OUTRO_MAX_PARAGRAPHS
+                    ? `Too many paragraphs (${ev.paragraphCount}/${OUTRO_MAX_PARAGRAPHS} max)`
+                    : `Editorial statement (${ev.paragraphCount}/${OUTRO_MAX_PARAGRAPHS} centred paragraphs)`,
+        },
+        {
+            id: "outro-p1",
+            ok: ev.p1Ok,
+            label: ev.p1Chars > 0
+                ? `P1 Anchor: ${ev.p1Chars}c (target ${OUTRO_P1_RANGE.min}–${OUTRO_P1_RANGE.max}c)`
+                : `P1 Anchor: missing (${OUTRO_P1_RANGE.min}–${OUTRO_P1_RANGE.max}c · subject & milestone)`,
+        },
+        {
+            id: "outro-p2",
+            ok: ev.p2Ok,
+            label: ev.p2Chars > 0
+                ? `P2 Breakthrough: ${ev.p2Chars}c (target ${OUTRO_P2_RANGE.min}–${OUTRO_P2_RANGE.max}c)`
+                : `P2 Breakthrough: missing (${OUTRO_P2_RANGE.min}–${OUTRO_P2_RANGE.max}c · turning point)`,
+        },
+        {
+            id: "outro-p3",
+            ok: ev.p3Ok,
+            label: ev.p3Chars > 0
+                ? `P3 Scale / Legacy: ${ev.p3Chars}c (target ${OUTRO_P3_RANGE.min}–${OUTRO_P3_RANGE.max}c)`
+                : `P3 Scale / Legacy: missing (${OUTRO_P3_RANGE.min}–${OUTRO_P3_RANGE.max}c · global impact)`,
+        },
+        {
+            id: "outro-source-grounded",
+            ok: hasCreditedSource,
+            label: hasCreditedSource
+                ? "Credited source set (keep 100% source-grounded · angle-only)"
+                : "Add credited SOURCE / KICKER (100% source-grounded · no outside trivia)",
+        },
+        {
+            id: "outro-tag-count",
+            ok: ev.tagCountOk && !ev.tagNeedsBulletSpacingFix,
+            label: `Tag Bar: 4 entities via " • " (${ev.tagCount}/${OUTRO_TAG_COUNT})`,
+            fix: ev.tagCount === OUTRO_TAG_COUNT && ev.tagNeedsBulletSpacingFix && update
+                ? () => update({ outroFiledUnder: formattedTagBar })
+                : undefined,
+            fixLabel: "Format",
+        },
+        {
+            id: "outro-tag-caps",
+            ok: ev.tagAllCapsOk,
+            label: ev.tagAllCapsOk ? "Tag Bar: ALL CAPS format" : "Tag Bar must be ALL CAPS",
+            fix: ev.tagCount > 0 && !ev.tagAllCapsOk && update
+                ? () => update({ outroFiledUnder: formattedTagBar })
+                : undefined,
+            fixLabel: "ALL CAPS",
+        },
+        {
+            id: "outro-tag-no-pk",
+            ok: ev.tagNoPakistanOk,
+            label: ev.tagHasPakistanWord
+                ? 'Remove "PAKISTAN(I)" from Tag Bar (logo + handle index it)'
+                : ev.tagCount > 0
+                    ? 'Tag Bar: No wasted "PAKISTAN(I)" slot'
+                    : 'Tag Bar: 4 Western/Tier-1 entities (no PAKISTAN)',
+        },
+    ];
+}
+
+/** Editorial payoff & Tag Bar OCR S-SEO checklist popover for the Outro card. */
+export const OutroChecklistPopover: React.FC<{
+    draft: VideoDraft;
+    onUpdateOutro?: (patch: Partial<Pick<VideoDraft, "outroFiledUnder" | "outroCta">>) => void;
+}> = ({ draft, onUpdateOutro }) => {
+    const checks = getOutroCheckItems(draft, { onUpdateOutro });
+    return (
+        <>
+            <div className="tpe-scene-checklist-title tpe-tabular-nums">
+                OUTRO EDITORIAL &amp; OCR CHECKLIST ({checks.filter((c) => c.ok).length}/{checks.length})
+            </div>
+            {checks.map((c) => (
+                <ChecklistRow
+                    key={c.id}
+                    compact
+                    label={c.label}
+                    passed={c.ok}
+                    fixLabel={c.fixLabel}
+                    onFix={c.fix}
+                />
+            ))}
+        </>
+    );
+};
+
 /** Card-specific social retention checklist popover for 01. The Hook, 02. Re-Hook, and 03. The Story. */
 export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = ({
     sceneMode, scene, draft, sceneBounds, onUpdateScene,
 }) => {
     const [faceScan, setFaceScan] = useState<{ key: string; detected: boolean } | null>(null);
-    const hookSrc = scene.mediaUrl || draft.videoUrl || '';
+    const effMedia = resolveEffectiveSceneMedia(draft.scenes, scene);
+    const hookSrc = effMedia.mediaUrl || draft.videoUrl || '';
     const hookStart = scene.clipStartOffset ?? 0;
-    const isVideoHook = sceneMode === 'hook' && Boolean(hookSrc) && scene.mediaType !== 'image' && !IMAGE_URL_RE.test(hookSrc);
+    const isVideoHook = !scene.hidden && sceneMode === 'hook' && Boolean(hookSrc) && (effMedia.linkedScene ? true : scene.mediaType !== 'image') && !IMAGE_URL_RE.test(hookSrc);
     const scanKey = `${hookSrc}@${hookStart}`;
     const cachedScan = isVideoHook ? getCachedFaceScan(hookSrc, hookStart) : undefined;
 

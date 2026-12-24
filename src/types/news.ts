@@ -42,12 +42,21 @@ export type SubtitlePosition = "bottom" | "middle" | "high";
 export type SubtitleColorId = "white" | "gold" | "green";
 export type SubtitleGrowDirection = "up" | "down";
 export type FadePresetMode = "auto" | "micro" | "editorial";
+export type HeadingTransitionStyle = "lift" | "dissolve" | "cut";
 export type StarSpinMode = "ccw" | "flag-tilt" | "cw-1x" | "cw-2x";
 export type StarSequenceMode = "star-crescent" | "star-only" | "crescent-only";
 export type StarHoldFeel = "drift" | "still";
 
 export interface VideoFraming { zoom: number; posX: number; posY: number; panY?: number; }
-export interface SubtitleSegment { id: string; start: number; end: number; text: string; speaker?: 1 | 2; }
+export interface SubtitleSegment { id: string; start: number; end: number; text: string; translation?: string; speaker?: 1 | 2; }
+export interface SubtitleTranslationStyle {
+    gapPx?: number;
+    fontSize?: number;
+    font?: SubtitleFontId;
+    backdrop?: SubtitleBackdropId;
+    color?: SubtitleColorId;
+    bold?: boolean;
+}
 export interface SecondarySubtitleTrack {
     enabled: boolean;
     subtitles: SubtitleSegment[];
@@ -62,6 +71,7 @@ export interface SecondarySubtitleTrack {
     grow?: SubtitleGrowDirection;
     speakerColor?: boolean;
     ignoreSafeZone?: boolean;
+    translation?: SubtitleTranslationStyle;
 }
 export interface StarSpinCue { id: string; time: number; direction?: "ltr" | "rtl"; }
 export interface VideoKeyframeState { time?: number; zoom: number; posX: number; posY?: number; panY?: number; }
@@ -103,7 +113,6 @@ export interface SourceMediaInfo {
     hasPreviewProxy?: boolean;
     container?: "mp4" | "mov" | "webm" | "mkv" | "unknown"; fileSize?: number;
     detectedCrop?: DetectedCropRect;
-    cropChecked?: boolean;
     cropDetectVersion?: number;
 }
 
@@ -145,9 +154,10 @@ export const getActiveSourceCrop = (
 export interface TimelineScene {
     id: string; title: string; subtitle?: string; duration: number;
     mediaType?: "video" | "image"; mediaUrl?: string; mediaName?: string; mediaDuration?: number;
-    sourceName?: string; creditName?: string; clipStartOffset?: number;
+    sourceName?: string; creditName?: string; clipStartOffset?: number; exportLoopAnchorOffset?: number; hookSourceSceneId?: string;
     fadeOut?: boolean; fadeOutPreset?: FadePresetMode; fadeIn?: boolean; fadeInPreset?: FadePresetMode;
-    showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean;
+    headingStart?: number; headingEnd?: number; headingTransition?: HeadingTransitionStyle;
+    showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean; hidden?: boolean;
     subtitles?: SubtitleSegment[]; secondarySubtitles?: SubtitleSegment[];
 }
 
@@ -171,11 +181,12 @@ export interface VideoDraft {
     defaultFramingByRatio?: Partial<Record<VideoAspectRatio, VideoFraming>>;
     zoom?: number; posX?: number; posY?: number; volume?: number; isMuted?: boolean; normalizeAudio?: boolean;
     gradeGamma?: number; gradeContrast?: number; gradeSaturation?: number;
-    enableOutro: boolean; outroDuration: number; outroCta?: string; outroPrompt?: string; outroKicker?: string; outroFiledUnder?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl"; outroAudioCarry?: boolean; outroAudioFade?: OutroAudioFadePreset;
+    enableOutro: boolean; outroDuration: number; outroCta?: string; outroPrompt?: string; outroKicker?: string; outroFiledUnder?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl"; outroAudioCarry?: boolean; outroAudioFade?: OutroAudioFadePreset; outroAudioDuration?: number;
     scenes: TimelineScene[]; keyframes?: VideoKeyframe[]; subtitles?: SubtitleSegment[];
     showSubtitles?: boolean; subtitlePosition?: SubtitlePosition;
     subtitleOffsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
     subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleColor?: SubtitleColorId; subtitleBold?: boolean; subtitleGrow?: SubtitleGrowDirection; subtitleSpeakerColor?: boolean; subtitleIgnoreSafeZone?: boolean;
+    subtitleTranslation?: SubtitleTranslationStyle;
     secondarySubtitles?: SecondarySubtitleTrack;
     enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean; showProgressBar?: boolean; progressBarAnchor?: "footage" | "canvas";
     starCues?: StarSpinCue[]; sheenCues?: StarSpinCue[]; sheenDirection?: "ltr" | "rtl"; starMorphDuration?: number; starHoldDuration?: number; starScale?: number;
@@ -312,7 +323,7 @@ export const getTopBoxOffsetY = (posY: number | undefined, canvasHeight: number,
 export const SUBTITLE_COLOR_OPTIONS = {
     white: { label: "White", cssColor: "#FFFFFF", assBgr: "&H00FFFFFF" },
     gold: { label: "Gold", cssColor: "#D1A84B", assBgr: "&H004BA8D1" },
-    green: { label: "Green", cssColor: "#33854A", assBgr: "&H004A8533" },
+    green: { label: "Green", cssColor: "#4EB068", assBgr: "&H0068B04E" },
 } as const satisfies Record<SubtitleColorId, { label: string; cssColor: string; assBgr: string }>;
 
 export const SUBTITLE_BACKDROP_OPTIONS = {

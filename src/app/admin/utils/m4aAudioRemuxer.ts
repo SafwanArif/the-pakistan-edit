@@ -10,6 +10,7 @@ import {
 } from "./clientMediaInspector";
 
 const SUPPORTED_AUDIO_FOURCCS = new Set(["mp4a", "opus", ".mp3", "mp3 ", "flac", "alac"]);
+const MAX_M4A_SLICES = 16_384;
 
 const writeFourCC = (bytes: Uint8Array, offset: number, fourcc: string) => {
     for (let i = 0; i < 4; i++) bytes[offset + i] = fourcc.charCodeAt(i);
@@ -62,7 +63,12 @@ export const extractAudioM4aBlob = async (blob: Blob, preLocatedMoov?: LocatedIs
             const stbl = minf ? findBox(view, minf.dataStart, minf.end, "stbl") : null;
             if (!stbl) continue;
             const stsd = findBox(view, stbl.dataStart, stbl.end, "stsd");
-            if (!stsd || stsd.dataStart + 16 > stsd.end || !SUPPORTED_AUDIO_FOURCCS.has(readFourCC(view, stsd.dataStart + 12))) continue;
+            if (
+                !stsd
+                || stsd.dataStart + 16 > stsd.end
+                || view.getUint32(stsd.dataStart + 4, false) === 0
+                || !SUPPORTED_AUDIO_FOURCCS.has(readFourCC(view, stsd.dataStart + 12).toLowerCase())
+            ) continue;
 
             const foundStsc = findBox(view, stbl.dataStart, stbl.end, "stsc");
             const foundStsz = findBox(view, stbl.dataStart, stbl.end, "stsz");
@@ -93,6 +99,9 @@ export const extractAudioM4aBlob = async (blob: Blob, preLocatedMoov?: LocatedIs
             stsc.push({ firstChunk: view.getUint32(off, false), spc: view.getUint32(off + 4, false) });
         }
         if (stsc[0]!.firstChunk !== 1) return null;
+        for (let i = 1; i < stsc.length; i++) {
+            if (stsc[i]!.firstChunk <= stsc[i - 1]!.firstChunk) return null;
+        }
 
         const uniformSampleSize = view.getUint32(stszBox.dataStart + 4, false);
         const sampleCount = view.getUint32(stszBox.dataStart + 8, false);
@@ -133,13 +142,19 @@ export const extractAudioM4aBlob = async (blob: Blob, preLocatedMoov?: LocatedIs
                 if (runStart >= 0 && srcOffset === runEnd) {
                     runEnd = srcOffset + chunkBytes;
                 } else {
-                    if (runStart >= 0) slices.push(blob.slice(runStart, runEnd));
+                    if (runStart >= 0) {
+                        if (slices.length >= MAX_M4A_SLICES) return null;
+                        slices.push(blob.slice(runStart, runEnd));
+                    }
                     runStart = srcOffset;
                     runEnd = srcOffset + chunkBytes;
                 }
             }
         }
-        if (runStart >= 0) slices.push(blob.slice(runStart, runEnd));
+        if (runStart >= 0) {
+            if (slices.length >= MAX_M4A_SLICES) return null;
+            slices.push(blob.slice(runStart, runEnd));
+        }
         if (totalAudioBytes <= 0 || slices.length === 0) return null;
 
         // Build `+faststart` `.m4a`: [ftyp][moov(mvhd + cloned soun trak with rewritten stco/co64)][mdat]
@@ -151,8 +166,10 @@ export const extractAudioM4aBlob = async (blob: Blob, preLocatedMoov?: LocatedIs
         newMoovView.setUint32(0, newMoovSize, false);
         writeFourCC(newMoov, 4, "moov");
         newMoov.set(mvhdSlice, 8);
+        if (view.getUint32(mvhdBox.start, false) === 0) newMoovView.setUint32(8, mvhdSlice.length, false);
         const trakDestStart = 8 + mvhdSlice.length;
         newMoov.set(trakSlice, trakDestStart);
+        if (view.getUint32(audioTrakBox.start, false) === 0) newMoovView.setUint32(trakDestStart, trakSlice.length, false);
 
         const use64Mdat = totalAudioBytes + 8 > 0xffffffff;
         const mdatHeaderSize = use64Mdat ? 16 : 8;

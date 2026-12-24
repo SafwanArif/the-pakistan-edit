@@ -4,6 +4,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import type { PostMode } from "@/types/news";
 import { CarouselIcon, VideoIcon } from "@/components/icons/TPEIcons";
 import { TPEVectorLogo, type LogoMotionConfig } from "@/components/templates/TPEVectorLogo";
+import { hidePopover } from "./EditorialTools";
 
 export interface CommandHistoryItem {
     id: string;
@@ -26,12 +27,18 @@ export interface CommandHistoryController {
     onOpenHistory?: () => void;
 }
 
+export interface CommandProjectController {
+    onSave: () => void;
+    onLoadFile: (file: File) => Promise<{ ok: boolean; error?: string }>;
+}
+
 interface CommandRibbonMenuProps {
     mode: PostMode;
     onModeChange: (mode: PostMode) => void;
     onReset?: () => void | Promise<void>;
     disabled?: boolean;
     history?: CommandHistoryController;
+    project?: CommandProjectController;
 }
 
 const STUDIO_MODES: readonly { id: PostMode; label: string; title: string }[] = [
@@ -54,17 +61,20 @@ const formatHistoryTime = (timestamp: number): string => {
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
 };
 
-/** Brand logo trigger and native top-layer popover menu for studio mode switching, formatting glossary, draft reset, and edit History. */
-export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({ mode, onModeChange, onReset, disabled = false, history }) => {
+/** Brand logo trigger and native top-layer popover menu for studio mode switching, project file save/load, formatting glossary, draft reset, and edit History. */
+export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({ mode, onModeChange, onReset, disabled = false, history, project }) => {
     const menuId = useId();
     const menuRef = useRef<HTMLDivElement>(null);
+    const projectFileInputRef = useRef<HTMLInputElement>(null);
+    const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const [isOpen, setIsOpen] = useState(false);
     const [confirmReset, setConfirmReset] = useState(false);
     const [activeTab, setActiveTab] = useState<"menu" | "history">("menu");
     const [animationNonce, setAnimationNonce] = useState(0);
+    const [isLoadingProject, setIsLoadingProject] = useState(false);
 
     useEffect(() => {
-        if (disabled && menuRef.current?.matches(":popover-open")) menuRef.current.hidePopover();
+        if (disabled) hidePopover(menuRef.current);
     }, [disabled]);
 
     const logoMotionConfig: LogoMotionConfig = { previewNonce: animationNonce };
@@ -73,8 +83,24 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
         if (!onReset) return;
         if (!confirmReset) { setConfirmReset(true); return; }
         setConfirmReset(false);
-        menuRef.current?.hidePopover();
+        hidePopover(menuRef.current);
         void Promise.resolve(onReset()).catch((err) => console.error("RESET_DRAFT_ERROR:", err));
+    };
+
+    const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+        const tabs: readonly ("menu" | "history")[] = ["menu", "history"];
+        let nextIdx = idx;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabs.length - 1;
+        else return;
+        e.preventDefault();
+        const nextTab = tabs[nextIdx];
+        if (!nextTab) return;
+        if (nextTab === "history") history?.onOpenHistory?.();
+        setActiveTab(nextTab);
+        tabRefs.current[nextIdx]?.focus();
     };
 
     const effectiveOpen = isOpen && !disabled;
@@ -85,6 +111,22 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
 
     return (
         <div className="tpe-rel tpe-ribbon-menu">
+            {project && (
+                <input
+                    ref={projectFileInputRef}
+                    type="file"
+                    accept=".json,.tpe.json,application/json"
+                    aria-label="Load saved Video Studio project file"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file || isLoadingProject) return;
+                        setIsLoadingProject(true);
+                        void project.onLoadFile(file).finally(() => setIsLoadingProject(false));
+                    }}
+                />
+            )}
             <button
                 type="button"
                 disabled={disabled}
@@ -120,25 +162,31 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                         {history && (
                             <div role="tablist" aria-label="Studio menu sections" className="tpe-mode-cluster tpe-ribbon-tabs">
                                 <button
+                                    ref={(el) => { tabRefs.current[0] = el; }}
                                     type="button"
                                     role="tab"
                                     aria-selected={resolvedTab === "menu"}
+                                    tabIndex={resolvedTab === "menu" ? 0 : -1}
                                     data-active={resolvedTab === "menu"}
                                     className="tpe-mode-btn tpe-ribbon-tab-btn"
                                     onClick={() => setActiveTab("menu")}
+                                    onKeyDown={(e) => handleTabKeyDown(e, 0)}
                                 >
                                     MENU
                                 </button>
                                 <button
+                                    ref={(el) => { tabRefs.current[1] = el; }}
                                     type="button"
                                     role="tab"
                                     aria-selected={resolvedTab === "history"}
+                                    tabIndex={resolvedTab === "history" ? 0 : -1}
                                     data-active={resolvedTab === "history"}
                                     className="tpe-mode-btn tpe-ribbon-tab-btn tpe-tabular-nums"
                                     onClick={() => {
                                         history.onOpenHistory?.();
                                         setActiveTab("history");
                                     }}
+                                    onKeyDown={(e) => handleTabKeyDown(e, 1)}
                                 >
                                     HISTORY ({editCount})
                                 </button>
@@ -227,7 +275,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title={opt.title}
                                             onClick={() => {
-                                                menuRef.current?.hidePopover();
+                                                hidePopover(menuRef.current);
                                                 if (opt.id !== mode) onModeChange(opt.id);
                                             }}
                                         >
@@ -238,6 +286,37 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                 })}
 
                                 <div role="separator" className="tpe-ribbon-sep" />
+                                {project && (
+                                    <>
+                                        <div className="tpe-kicker tpe-glossary-header" data-tone="accent">PROJECT FILE</div>
+                                        <button
+                                            type="button"
+                                            role={history ? "button" : "menuitem"}
+                                            className="tpe-mode-btn tpe-ribbon-menu-option"
+                                            title="Save lightweight .tpe.json Video project (scenes, keyframes, subtitles, Outro) — Ctrl+S"
+                                            onClick={() => {
+                                                hidePopover(menuRef.current);
+                                                project.onSave();
+                                            }}
+                                        >
+                                            <span>💾 SAVE PROJECT (.TPE.JSON)</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            role={history ? "button" : "menuitem"}
+                                            disabled={isLoadingProject}
+                                            className="tpe-mode-btn tpe-ribbon-menu-option"
+                                            title="Load a saved lightweight .tpe.json Video project"
+                                            onClick={() => {
+                                                hidePopover(menuRef.current);
+                                                projectFileInputRef.current?.click();
+                                            }}
+                                        >
+                                            <span>{isLoadingProject ? "LOADING PROJECT..." : "📂 LOAD PROJECT (.TPE.JSON)"}</span>
+                                        </button>
+                                        <div role="separator" className="tpe-ribbon-sep" />
+                                    </>
+                                )}
                                 <div className="tpe-kicker tpe-glossary-header" data-tone="accent">TEXT FORMATTING</div>
                                 {FX_GLOSSARY_ITEMS.map(([token, label, fx]) => (
                                     <div key={token} className="tpe-flex-row tpe-glossary-row">

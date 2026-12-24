@@ -4,18 +4,21 @@ import React, { useId, useMemo, useRef, useState } from "react";
 import { ChecklistRow } from "./ChecklistRow";
 import {
     type VideoDraft,
+    DEFAULT_OUTRO_CTA,
     applyScenesWithRipple,
     SUBTITLE_FONT_OPTIONS,
     SUBTITLE_BACKDROP_OPTIONS,
     getDefaultSubtitleFontSize,
     resolveSubtitleFontSize,
-    getTotalSubtitleCount,
     getTotalVideoDuration,
     autoPadToMonetisationThreshold,
     resolveSceneFade,
     getTimelineStructure,
     switchVideoAspectRatio,
 } from "@/types/news";
+import { resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
+import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
+import { evaluateOcrCopyRules, evaluateOutroCopyRules, OCR_SUBTITLE_MAX_CHARS, OCR_TITLE_MAX_CHARS, replacePakistanWithFlag } from "../utils/textUtils";
 
 type MasterChecklistTab = "seo" | "rewards" | "psychology";
 
@@ -38,56 +41,116 @@ const TAB_META: { id: MasterChecklistTab; label: string }[] = [
 
 export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
     const scenes = draft.scenes || [];
+    const visibleScenes = scenes.filter((s) => !s.hidden);
     const totalSec = getTotalVideoDuration(draft);
     const { hasReHook } = getTimelineStructure(scenes);
-    const hook = scenes[0];
-    const rehook = hasReHook ? scenes[1] : undefined;
-    const hookFades = scenes.length > 0 ? resolveSceneFade(scenes, 0) : { inDur: 0, outDur: 0 };
-    const rehookFades = hasReHook ? resolveSceneFade(scenes, 1) : { inDur: 0, outDur: 0 };
+    const rawHook = scenes[0];
+    const hook = visibleScenes[0];
+    const hookIdx = hook ? scenes.indexOf(hook) : -1;
+    const rawRehook = hasReHook ? scenes[1] : undefined;
+    const rehook = rawRehook && !rawRehook.hidden ? rawRehook : undefined;
+    const hookFades = hookIdx >= 0 ? resolveSceneFade(scenes, hookIdx) : { inDur: 0, outDur: 0 };
 
     const targetCcSize = getDefaultSubtitleFontSize(draft.aspectRatio);
     const activeCcSize = resolveSubtitleFontSize(draft);
-    const totalSubCues = getTotalSubtitleCount(draft);
-    const hasCc1 = Boolean((draft.subtitles?.length || scenes.some((s) => Boolean(s.mediaUrl && s.mediaType !== "image" && s.subtitles?.length))) && draft.showSubtitles !== false);
-    const hasCc2 = Boolean((draft.secondarySubtitles?.subtitles?.length || scenes.some((s) => Boolean(s.mediaUrl && s.mediaType !== "image" && s.secondarySubtitles?.length))) && draft.secondarySubtitles?.enabled !== false);
+    const seenOwnerIds = new Set<string>();
+    const usesMaster = visibleScenes.some((sc) => !resolveEffectiveSceneMedia(scenes, sc).mediaUrl);
+    let totalSubCues = usesMaster
+        ? (draft.subtitles?.length ?? 0) + (draft.secondarySubtitles?.hideOnMaster !== true ? (draft.secondarySubtitles?.subtitles?.length ?? 0) : 0)
+        : 0;
+    let hasActiveCustomCc1 = false;
+    let hasActiveCustomCc2 = false;
+    for (const sc of visibleScenes) {
+        const owner = resolveSceneSubtitleOwner(scenes, sc);
+        if (!owner) continue;
+        if (!seenOwnerIds.has(owner.id)) {
+            seenOwnerIds.add(owner.id);
+            totalSubCues += (owner.subtitles?.length ?? 0) + (owner.secondarySubtitles?.length ?? 0);
+        }
+        const localCcAllowed = sc.showSubtitles !== undefined ? sc.showSubtitles : draft.showSubtitles !== false;
+        if (localCcAllowed && owner.subtitles?.length) hasActiveCustomCc1 = true;
+        if (draft.secondarySubtitles?.enabled !== false && owner.secondarySubtitles?.length) hasActiveCustomCc2 = true;
+    }
+    const hasCc1 = hasActiveCustomCc1 || Boolean(usesMaster && draft.subtitles?.length && draft.showSubtitles !== false);
+    const hasCc2 = hasActiveCustomCc2 || Boolean(usesMaster && draft.secondarySubtitles?.subtitles?.length && draft.secondarySubtitles?.enabled !== false && draft.secondarySubtitles?.hideOnMaster !== true);
     const hasSubs = hasCc1 || hasCc2;
     const activeFont = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"]?.label || "Plus Jakarta Sans";
-    const activeBackdrop = draft.subtitleBackdrop || "pill";
-    const hasCustomMedia = scenes.some((s) => Boolean(s.mediaUrl));
+    const activeBackdrop = draft.subtitleBackdrop || "none";
+    const hasCustomMedia = visibleScenes.some((s) => Boolean(resolveEffectiveSceneMedia(scenes, s).mediaUrl));
     const hasKeyframes = (draft.keyframes?.length ?? 0) > 1;
-    const isTransformed = scenes.length >= 3 || hasCustomMedia || hasKeyframes;
+    const isTransformed = visibleScenes.length >= 3 || hasCustomMedia || hasKeyframes;
 
     const subSizeOk = activeCcSize === targetCcSize;
-    const subBackdropOk = activeBackdrop !== "none";
-    const subScore = (hasSubs ? 1 : 0) + (subSizeOk ? 1 : 0) + (subBackdropOk ? 1 : 0);
-    const subTone: MasterCheckItem["tone"] = subScore === 0 ? "red" : subScore === 1 ? "yellow" : subScore === 2 ? "orange" : "green";
+    const subScore = (hasSubs ? 1 : 0) + (subSizeOk ? 1 : 0);
+    const subTone: MasterCheckItem["tone"] = subScore === 0 ? "red" : subScore === 1 ? "yellow" : "green";
+
+    const ocr = evaluateOcrCopyRules(hook?.title, hook?.subtitle);
+    const ocrTone: MasterCheckItem["tone"] = ocr.score === 0 ? "red" : ocr.score === 1 ? "yellow" : ocr.score < 4 ? "orange" : "green";
+    const ocrIssues: string[] = [];
+    if (!ocr.titleStructureOk) ocrIssues.push(ocr.titleStructureHint);
+    if (ocr.titleChars > OCR_TITLE_MAX_CHARS) ocrIssues.push(`Title > ${OCR_TITLE_MAX_CHARS}c`);
+    if (ocr.titleLineCount > 2) ocrIssues.push(`Title ${ocr.titleLineCount}L`);
+    if (ocr.subChars === 0) ocrIssues.push("Add subheading");
+    else if (ocr.subChars > OCR_SUBTITLE_MAX_CHARS) ocrIssues.push(`Sub > ${OCR_SUBTITLE_MAX_CHARS}c`);
+    if (ocr.hasLongPakistanWord) ocrIssues.push("Use 🇵🇰 for Pakistan(i)");
+    const ocrDetail = ocr.score === 4
+        ? `Title ${ocr.titleChars}/${OCR_TITLE_MAX_CHARS}c (${ocr.titleLineCount}L) • Sub ${ocr.subChars}/${OCR_SUBTITLE_MAX_CHARS}c${ocr.titleHasAnchor ? " • Anchor ✓" : ""}`
+        : `Title ${ocr.titleChars}/${OCR_TITLE_MAX_CHARS}c • Sub ${ocr.subChars}/${OCR_SUBTITLE_MAX_CHARS}c • ${ocrIssues.join(" • ")}`;
+
+    const outroEval = evaluateOutroCopyRules(draft.outroCta, draft.outroFiledUnder, DEFAULT_OUTRO_CTA);
+    const hasAnyHiddenCustomCc = visibleScenes.some((sc) => {
+        const owner = resolveSceneSubtitleOwner(scenes, sc);
+        const localCcAllowed = sc.showSubtitles !== undefined ? sc.showSubtitles : draft.showSubtitles !== false;
+        return Boolean(owner?.subtitles?.length && !localCcAllowed);
+    });
+    const needsShowCcFix = Boolean((draft.subtitles?.length && draft.showSubtitles === false) || hasAnyHiddenCustomCc);
 
     return [
         // 1. SMO / Social Search Optimisation
         {
             id: "whisper-cc",
             category: "seo",
-            label: `Whisper Subtitles, Size & Contrast (${subScore}/3)`,
+            label: `Whisper Subtitles & Size (${subScore}/2)`,
             detail: `${hasSubs ? `${totalSubCues} CC` : "No CC"} • ${activeCcSize}px (${targetCcSize}px std) • ${activeFont} / ${SUBTITLE_BACKDROP_OPTIONS[activeBackdrop]?.label || activeBackdrop}`,
-            passed: subScore === 3,
+            passed: subScore === 2,
             tone: subTone,
-            fixLabel: draft.subtitles?.length && draft.showSubtitles === false
+            fixLabel: needsShowCcFix
                 ? "Show CC"
-                : (!subSizeOk || !subBackdropOk)
+                : !subSizeOk
                     ? "Optimise CC"
                     : undefined,
-            onFix: draft.subtitles?.length && draft.showSubtitles === false
-                ? (d) => ({ ...d, showSubtitles: true })
-                : (!subSizeOk || !subBackdropOk)
-                    ? (d) => ({ ...d, subtitleFontSize: undefined, subtitleBackdrop: activeBackdrop === "none" ? "pill" : activeBackdrop })
+            onFix: needsShowCcFix
+                ? (d) => ({
+                    ...d,
+                    showSubtitles: true,
+                    scenes: (d.scenes || []).map((sc) => (sc.showSubtitles === false ? { ...sc, showSubtitles: true } : sc)),
+                })
+                : !subSizeOk
+                    ? (d) => ({ ...d, subtitleFontSize: undefined })
                     : undefined,
         },
         {
             id: "ocr-keywords",
             category: "seo",
-            label: "OCR Headline & Subheading Copy",
-            detail: hook?.title?.trim() && hook?.subtitle?.trim() ? "Both headline & subheading indexed on frame" : "Add headline + subheading for visual search OCR",
-            passed: Boolean(hook?.title?.trim() && hook?.subtitle?.trim()),
+            label: `OCR Title & Subheading S-SEO (${ocr.score}/4)`,
+            detail: ocrDetail,
+            passed: ocr.score === 4,
+            tone: ocrTone,
+            fixLabel: ocr.hasLongPakistanWord && hook && hookIdx >= 0 ? "Use 🇵🇰" : undefined,
+            onFix: ocr.hasLongPakistanWord && hook && hookIdx >= 0
+                ? (d) => {
+                    const nextScenes = [...(d.scenes || [])];
+                    const curHook = nextScenes[hookIdx];
+                    if (!curHook) return d;
+                    const updatedSub = replacePakistanWithFlag(curHook.subtitle || "");
+                    nextScenes[hookIdx] = { ...curHook, subtitle: updatedSub };
+                    return {
+                        ...d,
+                        ...(hookIdx === 0 ? { subtitle: updatedSub } : {}),
+                        scenes: nextScenes,
+                    };
+                }
+                : undefined,
         },
         {
             id: "seo-watchtime",
@@ -123,7 +186,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             category: "rewards",
             label: "Original / Transformative Structure",
             detail: isTransformed
-                ? `${scenes.length} acts${hasCustomMedia ? " + custom B-roll" : ""}${hasKeyframes ? " + camera motion" : ""} (add VO for max RPM safety)`
+                ? `${visibleScenes.length} acts${hasCustomMedia ? " + custom B-roll" : ""}${hasKeyframes ? " + camera motion" : ""} (add VO for max RPM safety)`
                 : "Add Re-Hook, custom B-roll, or voiceover to avoid unoriginality flags",
             passed: isTransformed,
         },
@@ -154,9 +217,9 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             category: "psychology",
             label: "3–5s Scroll-Stop Hook (01.)",
             detail: hook ? `${hook.duration}s • ${hook.title?.trim() ? "Headline set" : "Missing headline"}` : "No Hook scene",
-            passed: Boolean(hook && hook.duration >= 3 && hook.duration <= 5 && hook.title?.trim()),
+            passed: Boolean(rawHook && !rawHook.hidden && rawHook.duration >= 3 && rawHook.duration <= 5 && rawHook.title?.trim()) || Boolean(hook && hook.duration >= 3 && hook.duration <= 5 && hook.title?.trim()),
             fixLabel: hook && (hook.duration < 3 || hook.duration > 5) ? "Set 4s" : undefined,
-            onFix: hook ? (d) => applyScenesWithRipple(d, d.scenes.map((s, idx) => (idx === 0 ? { ...s, duration: 4 } : s))) : undefined,
+            onFix: hook ? (d) => applyScenesWithRipple(d, d.scenes.map((s, idx) => (idx === hookIdx ? { ...s, duration: 4 } : s))) : undefined,
         },
         {
             id: "rehook-anchor",
@@ -172,16 +235,16 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             category: "psychology",
             label: "Micro / Editorial Fade Pacing",
             detail: rehook
-                ? `01 out ${hookFades.outDur.toFixed(2)}s • 02 in ${rehookFades.inDur.toFixed(2)}s`
+                ? `01 out ${hookFades.outDur.toFixed(2)}s • 02 in ${resolveSceneFade(scenes, 1).inDur.toFixed(2)}s`
                 : `01 out ${hookFades.outDur.toFixed(2)}s`,
-            passed: Boolean(hook && hookFades.outDur > 0 && (!rehook || rehookFades.inDur > 0)),
+            passed: Boolean(hook && hookFades.outDur > 0 && (!rehook || resolveSceneFade(scenes, 1).inDur > 0)),
             fixLabel: "Auto Fade",
             onFix: (d) => ({
                 ...d,
                 scenes: d.scenes.map((s, idx) =>
-                    idx === 0
+                    idx === (hookIdx >= 0 ? hookIdx : 0)
                         ? { ...s, fadeOut: true, fadeOutPreset: "auto" }
-                        : (hasReHook && idx === 1 ? { ...s, fadeIn: true, fadeInPreset: "auto" } : s)
+                        : (rawRehook && !rawRehook.hidden && idx === 1 ? { ...s, fadeIn: true, fadeInPreset: "auto" } : s)
                 ),
             }),
         },
@@ -200,7 +263,9 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
             id: "branded-outro",
             category: "psychology",
             label: "04. Branded Outro & Sponsor/CTA",
-            detail: draft.enableOutro ? `${draft.outroDuration || 5}s CTA end card enabled` : "Outro disabled",
+            detail: draft.enableOutro
+                ? `${draft.outroDuration || 5}s CTA end card • ${outroEval.paragraphCount}/3P • Tag Bar ${outroEval.tagCount}/4`
+                : "Outro disabled",
             passed: Boolean(draft.enableOutro),
             fixLabel: "Enable",
             onFix: (d) => ({ ...d, enableOutro: true }),
@@ -252,7 +317,9 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
         else if (e.key === "End") nextIdx = TAB_META.length - 1;
         else return;
         e.preventDefault();
-        setActiveTab(TAB_META[nextIdx]!.id);
+        const nextTab = TAB_META[nextIdx];
+        if (!nextTab) return;
+        setActiveTab(nextTab.id);
         tabRefs.current[nextIdx]?.focus();
     };
 
@@ -305,7 +372,9 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
                 aria-labelledby={`${uid}-tab-${activeTab}`}
                 className="tpe-flex-col tpe-checklist-list"
             >
-                {tabItems.map((item) => (
+                {tabItems.map((item) => {
+                    const fix = item.onFix;
+                    return (
                     <ChecklistRow
                         key={item.id}
                         label={item.label}
@@ -313,9 +382,10 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
                         passed={item.passed}
                         tone={item.tone}
                         fixLabel={item.fixLabel}
-                        onFix={item.onFix ? () => onChange(item.onFix!(draft)) : undefined}
+                        onFix={fix ? () => onChange(fix(draft)) : undefined}
                     />
-                ))}
+                    );
+                })}
             </div>
         </>
     );

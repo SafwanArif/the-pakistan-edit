@@ -4,41 +4,45 @@ import {
     ensureUniqueSceneIds,
     getDefaultVideoFraming,
     LEGACY_DEFAULT_OUTRO_CTA,
+    resolveHookLinkedScene,
     type SourceMediaInfo,
+    type SubtitleSegment,
     type VideoAspectRatio,
     type VideoDraft,
     type VideoFraming,
 } from "@/types/news";
-import { revokeBlobUrl } from "@/utils/idUtils";
 import { sanitizeHydratedKeyframes } from "@/utils/videoKeyframes";
+import { isSafeMediaUrl } from "./domUtils";
 import { postFormDataNdjson } from "./ndjsonStream";
 
 /** Clears clip-specific state (subtitles, keyframes, star cues, master clipStartOffsets, probe metadata) when loading a new video. */
-export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => ({
-    ...draft,
-    subtitles: [],
-    secondarySubtitles: undefined,
-    keyframes: [],
-    starCues: undefined,
-    sheenCues: undefined,
-    sourceFps: undefined,
-    sourceFrameLogUrl: undefined,
-    sourceFrameIndex: undefined,
-    sourceKeyframeTimes: undefined,
-    sourceMediaInfo: undefined,
-    cropBlackBars: undefined,
-    cropBarTrim: undefined,
-    scenes: (draft.scenes || []).map((s) => {
-        if (s.mediaUrl || s.clipStartOffset === undefined) return s;
-        const copy = { ...s };
-        delete copy.clipStartOffset;
-        return copy;
-    }),
-});
-
-export const revokeDraftBlobUrls = (draft: VideoDraft): void => {
-    revokeBlobUrl(draft.videoUrl);
-    for (const s of draft.scenes || []) revokeBlobUrl(s.mediaUrl);
+export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => {
+    const scenes = draft.scenes || [];
+    const hasCustomSecondary = scenes.some((s) => Boolean(s.mediaUrl && s.secondarySubtitles?.length));
+    return {
+        ...draft,
+        subtitles: [],
+        secondarySubtitles: draft.secondarySubtitles && hasCustomSecondary
+            ? { ...draft.secondarySubtitles, subtitles: [] }
+            : undefined,
+        keyframes: [],
+        starCues: undefined,
+        sheenCues: undefined,
+        sourceFps: undefined,
+        sourceFrameLogUrl: undefined,
+        sourceFrameIndex: undefined,
+        sourceKeyframeTimes: undefined,
+        sourceMediaInfo: undefined,
+        cropBlackBars: undefined,
+        cropBarTrim: undefined,
+        scenes: scenes.map((s) => {
+            if (s.mediaUrl || s.clipStartOffset === undefined) return s;
+            if (s.hookSourceSceneId && resolveHookLinkedScene(scenes, s)?.mediaUrl) return s;
+            const copy = { ...s };
+            delete copy.clipStartOffset;
+            return copy;
+        }),
+    };
 };
 
 /** Migrates legacy `/api/video/ingest/frame-index?name=...` URLs to the active `?frameIndex=...` route. */
@@ -139,6 +143,35 @@ export const probeVideoMetadata = (
         vid.src = url;
     });
 
+const sanitizeSubtitleList = (raw: unknown): SubtitleSegment[] => {
+    if (!Array.isArray(raw)) return [];
+    const seenSubIds = new Set<string>();
+    const out: SubtitleSegment[] = [];
+    for (let idx = 0; idx < raw.length; idx++) {
+        const s = raw[idx];
+        if (!s || typeof s !== "object") continue;
+        const rec = s as Record<string, unknown>;
+        const start = typeof rec.start === "number" ? rec.start : Number.NaN;
+        const end = typeof rec.end === "number" ? rec.end : Number.NaN;
+        const safeStart = Math.max(0, start);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= safeStart) continue;
+        const rawId = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `sub-${idx + 1}`;
+        let id = rawId;
+        let suffix = 2;
+        while (seenSubIds.has(id)) id = `${rawId}-${suffix++}`;
+        seenSubIds.add(id);
+        out.push({
+            id,
+            start: safeStart,
+            end,
+            text: typeof rec.text === "string" ? rec.text : "",
+            ...(typeof rec.translation === "string" && rec.translation.length > 0 ? { translation: rec.translation } : {}),
+            ...(rec.speaker === 1 || rec.speaker === 2 ? { speaker: rec.speaker } : {}),
+        });
+    }
+    return out.toSorted((a, b) => a.start - b.start);
+};
+
 /** Normalizes hydrated IndexedDB drafts by restoring missing/duplicate scenes and sorting keyframes and star cues ascending by time. */
 export const normalizeHydratedVideoDraft = (
     savedDraft: Omit<Partial<VideoDraft>, "aspectRatio"> & { aspectRatio?: VideoAspectRatio | "1:1" },
@@ -149,6 +182,14 @@ export const normalizeHydratedVideoDraft = (
         ...savedDraft,
         aspectRatio: savedDraft.aspectRatio === "1:1" ? "16:9" : (savedDraft.aspectRatio ?? baseDraft.aspectRatio),
     };
+    if (draft.videoUrl && !isSafeMediaUrl(draft.videoUrl, true)) {
+        draft.videoUrl = "";
+        draft.sourceFrameLogUrl = undefined;
+        draft.sourceFrameIndex = undefined;
+        draft.sourceKeyframeTimes = undefined;
+        draft.sourceMediaInfo = undefined;
+        draft.sourceFps = undefined;
+    }
     if (draft.outroCta === LEGACY_DEFAULT_OUTRO_CTA) {
         draft.outroCta = DEFAULT_OUTRO_CTA;
     }
@@ -173,11 +214,27 @@ export const normalizeHydratedVideoDraft = (
     if (!Array.isArray(draft.scenes) || draft.scenes.length === 0) {
         draft.scenes = baseDraft.scenes;
     } else {
-        draft.scenes = ensureUniqueSceneIds(draft.scenes).map((s) =>
-            s.mediaUrl?.startsWith("blob:")
-                ? { ...s, mediaUrl: undefined, mediaName: undefined, mediaType: "video" }
-                : s
-        );
+        const unique = ensureUniqueSceneIds(draft.scenes).map((s) => {
+            const unsafeUrl = Boolean(s.mediaUrl && (s.mediaUrl.startsWith("blob:") || !isSafeMediaUrl(s.mediaUrl, true)));
+            const copy = unsafeUrl ? { ...s, mediaUrl: undefined, mediaName: undefined, mediaType: "video" as const } : { ...s };
+            if (Array.isArray(copy.subtitles)) copy.subtitles = sanitizeSubtitleList(copy.subtitles);
+            if (Array.isArray(copy.secondarySubtitles)) copy.secondarySubtitles = sanitizeSubtitleList(copy.secondarySubtitles);
+            return copy;
+        });
+        const sceneIds = new Set(unique.map((s) => s.id));
+        draft.scenes = unique.map((s) => {
+            if (s.hookSourceSceneId && !sceneIds.has(s.hookSourceSceneId)) {
+                const copy = { ...s };
+                delete copy.hookSourceSceneId;
+                return copy;
+            }
+            return s;
+        });
+        if (draft.scenes.length > 0 && draft.scenes.every((s) => s.hidden)) {
+            const first = { ...draft.scenes[0]! };
+            delete first.hidden;
+            draft.scenes[0] = first;
+        }
     }
     draft.keyframes = sanitizeHydratedKeyframes(draft.keyframes, draft.aspectRatio);
     draft.starCues = Array.isArray(draft.starCues) && draft.starCues.length
@@ -187,24 +244,13 @@ export const normalizeHydratedVideoDraft = (
         ? draft.sheenCues.toSorted((a, b) => a.time - b.time)
         : undefined;
     if (Array.isArray(draft.subtitles)) {
-        const seenSubIds = new Set<string>();
-        draft.subtitles = draft.subtitles
-            .filter((s) => s && typeof s === "object" && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > Math.max(0, s.start))
-            .map((s, idx) => {
-                const rawId = typeof s.id === "string" && s.id.trim() ? s.id.trim() : `sub-${idx + 1}`;
-                let id = rawId;
-                let suffix = 2;
-                while (seenSubIds.has(id)) id = `${rawId}-${suffix++}`;
-                seenSubIds.add(id);
-                return {
-                    id,
-                    start: Math.max(0, s.start),
-                    end: s.end,
-                    text: typeof s.text === "string" ? s.text : "",
-                    ...(s.speaker === 1 || s.speaker === 2 ? { speaker: s.speaker } : {}),
-                };
-            })
-            .toSorted((a, b) => a.start - b.start);
+        draft.subtitles = sanitizeSubtitleList(draft.subtitles);
+    }
+    if (draft.secondarySubtitles && Array.isArray(draft.secondarySubtitles.subtitles)) {
+        draft.secondarySubtitles = {
+            ...draft.secondarySubtitles,
+            subtitles: sanitizeSubtitleList(draft.secondarySubtitles.subtitles),
+        };
     }
     return draft;
 };

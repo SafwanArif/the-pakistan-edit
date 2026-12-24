@@ -14,6 +14,7 @@ interface KeyframeEditorCapsuleProps {
     draft: VideoDraft;
     duration: number;
     isParked: boolean;
+    activeKeyframeId?: string;
     kfCount: number;
     isTopBox45: boolean;
     isLetterboxActive: boolean;
@@ -41,6 +42,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     draft,
     duration,
     isParked,
+    activeKeyframeId,
     kfCount,
     isTopBox45,
     isLetterboxActive,
@@ -67,6 +69,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [isDeleteMenuOpen, setIsDeleteMenuOpen] = useState(false);
     const [importStatus, setImportStatus] = useState<{ error?: string; notice?: string } | null>(null);
+    if (!isParked && isDeleteMenuOpen) setIsDeleteMenuOpen(false);
     const hideDeleteMenu = () => {
         try { deleteMenuRef.current?.hidePopover(); } catch { /* popover already closed */ }
     };
@@ -151,6 +154,11 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     <button type="button" onClick={() => fileInputRef.current?.click()} className="tpe-mode-btn tpe-nested-action" title="Import reusable keyframes from a .JSON file">
                         <span>IMPORT .JSON</span>
                     </button>
+                    {kfCount > 0 && (
+                        <button type="button" onClick={() => downloadKeyframesJsonFile(draft)} className="tpe-mode-btn tpe-nested-action" title="Export all keyframes to a reusable .JSON file">
+                            <span>EXPORT .JSON</span>
+                        </button>
+                    )}
                 </div>
                 {statusBanner}
             </div>
@@ -185,6 +193,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                             time={preTime}
                             active={isPreMode}
                             accentColor="var(--ui-pre)"
+                            resetKey={activeKeyframeId ? `${activeKeyframeId}:pre` : undefined}
                             title={`Select & preview incoming PRE framing${formatFrameHint(preTime)}`}
                             canNudgeNext={canNudgePreNext}
                             onSelect={selectPre}
@@ -196,6 +205,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                             time={postTime}
                             active={!isPreMode}
                             accentColor="var(--ui-accent)"
+                            resetKey={activeKeyframeId ? `${activeKeyframeId}:post` : undefined}
                             title={`Select & preview outgoing POST framing${formatFrameHint(postTime)}`}
                             canNudgeNext={canNudgePostNext}
                             onSelect={selectPost}
@@ -209,6 +219,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                         time={postTime}
                         active={true}
                         accentColor="var(--ui-accent)"
+                        resetKey={activeKeyframeId ? `${activeKeyframeId}:glide` : undefined}
                         title={`Smooth glide keyframe${formatFrameHint(postTime)}`}
                         canNudgeNext={canNudgePostNext}
                         onCommitTime={canUpdateTime ? commitPost : undefined}
@@ -230,6 +241,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                 zoomMax={zoomMax}
                 accentColor={targetAccent}
                 pillWidth="108px"
+                resetKey={activeKeyframeId ? `${activeKeyframeId}:${kfEditSide}` : undefined}
                 onZoomChange={onZoomChange}
                 onPanChange={onPanChange}
                 onPosYChange={onPosYChange}

@@ -17,7 +17,7 @@
   -webkit-text-size-adjust: none;
   text-size-adjust: none;
   text-rendering: optimizeLegibility;
-  font-synthesis: none;
+  font-synthesis: style;
   font-optical-sizing: auto;
   font-size-adjust: from-font;
   scrollbar-gutter: stable;

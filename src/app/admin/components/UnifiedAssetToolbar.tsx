@@ -62,7 +62,8 @@ export const UnifiedAssetToolbar: React.FC<UnifiedAssetToolbarProps> = ({
             onUploadFile={(f) => onUpload(f)}
             onSubmitLink={handleSubmitLink}
             onClear={onClear}
-            renderBody={() => {
+            renderBody={(open) => {
+                if (!open) return null;
                 const effectiveAsset = getEffectiveSlideAsset(step, draft);
                 const hasEffectiveImage = Boolean(effectiveAsset.image);
                 if (!hasEffectiveImage && step === 1) return null;

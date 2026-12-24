@@ -5,7 +5,7 @@ import Image from "next/image";
 import { SOCIAL_LOGO_PATHS } from "@/config/editorial";
 
 const FLAG_PROXY_BASE = "/api/assets/flag";
-const FLAG_RE = /^(?:[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,}\u{E007F})$/u;
+const FLAG_RE = /^(?:[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,6}\u{E007F})$/u;
 
 /** Resolves a Unicode country or subdivision flag to a same-origin cached & auto-trimmed Apple PNG. */
 export const resolveFlagSrc = (flag: string): string | undefined => {
@@ -28,7 +28,7 @@ const DELIMITERS: readonly (readonly [open: string, close: string, type: StyledT
     ['*', '*', 'italic'],
 ];
 
-const TOKEN_RE = /(\*\*[\s\S]+?\*\*(?!\*)|(?<!=)==(?!=)[\s\S]+?(?<!=)==(?!=)|<gold>[\s\S]+?<\/gold>|(?<!~)~~(?!~)[\s\S]+?(?<!~)~~(?!~)|(?<!\^)\^\^(?!\^)[\s\S]+?(?<!\^)\^\^(?!\^)|(?<!&)&&(?!&)[\s\S]+?(?<!&)&&(?!&)|\*(?!\*)[\s\S]+?(?<!\*)\*|\[tt\]|\[yt\]|\[ig\]|\[x\]|\[fb\]|[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,}\u{E007F})/gu;
+const TOKEN_RE = /(\*\*[\s\S]+?\*\*(?!\*)|(?<!=)==(?!=)[\s\S]+?(?<!=)==(?!=)|<gold>[\s\S]+?<\/gold>|(?<!~)~~(?!~)[\s\S]+?(?<!~)~~(?!~)|(?<!\^)\^\^(?!\^)[\s\S]+?(?<!\^)\^\^(?!\^)|(?<!&)&&(?!&)[\s\S]+?(?<!&)&&(?!&)|\*(?!\*)[\s\S]+?(?<!\*)\*(?!\*)|\[tt\]|\[yt\]|\[ig\]|\[x\]|\[fb\]|[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,6}\u{E007F})/gu;
 const MAX_NEST_DEPTH = 4;
 
 const pushText = (tokens: Token[], value: string) => {
@@ -104,6 +104,32 @@ const renderTextContent = (value: string): React.ReactNode => {
     return parts;
 };
 
+const InlineFlagImg: React.FC<{ src: string; emoji: string; style: React.CSSProperties }> = ({ src, emoji, style }) => {
+    const [failed, setFailed] = React.useState(false);
+    const [prevSrc, setPrevSrc] = React.useState(src);
+    if (src !== prevSrc) {
+        setPrevSrc(src);
+        if (failed) setFailed(false);
+    }
+    if (failed) return <span style={TEXT_SPAN_STYLE}>{emoji}</span>;
+    return (
+        <Image
+            src={src}
+            alt=""
+            aria-hidden="true"
+            width={24}
+            height={24}
+            unoptimized
+            loading="eager"
+            decoding="sync"
+            crossOrigin="anonymous"
+            referrerPolicy="no-referrer"
+            style={style}
+            onError={() => setFailed(true)}
+        />
+    );
+};
+
 const renderInlineBadge = (key: string, src: string | undefined, style: React.CSSProperties) =>
     src ? <Image key={key} src={src} alt="" aria-hidden="true" width={24} height={24} unoptimized loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer" style={style} /> : null;
 
@@ -115,7 +141,10 @@ const renderTokens = (text: string, depth = 0): React.ReactNode => {
     return tokens.map((token, i) => {
         const key = `${depth}-${token.type}-${i}`;
         if (token.type === 'flag') {
-            return renderInlineBadge(key, resolveFlagSrc(token.value), FLAG_IMG_STYLE);
+            const flagSrc = resolveFlagSrc(token.value);
+            return flagSrc
+                ? <InlineFlagImg key={key} src={flagSrc} emoji={token.value} style={FLAG_IMG_STYLE} />
+                : <span key={key} style={TEXT_SPAN_STYLE}>{token.value}</span>;
         }
         if (token.type === 'social') {
             const socialSrc = Object.hasOwn(SOCIAL_LOGO_PATHS, token.value)

@@ -53,7 +53,7 @@ const loadImageDimensions = (src: string, mountSignal: AbortSignal): Promise<{ w
  */
 export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
     const [resolving, setResolving] = useState(false);
-    const activeRequests = useRef(new Set<string>());
+    const activeRequests = useRef(new Map<string, { gen: number }>());
     const slideGenRef = useRef(new Map<number, number>());
     const mountAcRef = useRef<AbortController | null>(null);
     const latestRef = useLatestRef({ draft, onChange });
@@ -93,9 +93,14 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
         if (!mountSignal || mountSignal.aborted) return;
 
         const reqKey = `${slideNum}:${url}`;
-        if (activeRequests.current.has(reqKey)) return;
+        const existingReq = activeRequests.current.get(reqKey);
         const gen = bumpSlideGen(slideNum);
-        activeRequests.current.add(reqKey);
+        if (existingReq) {
+            existingReq.gen = gen;
+            return;
+        }
+        const entry = { gen };
+        activeRequests.current.set(reqKey, entry);
         setResolving(true);
 
         const proxied = `/api/proxy/asset?url=${encodeURIComponent(url)}`;
@@ -104,7 +109,7 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
             if (!mountSignal.aborted) setResolving(activeRequests.current.size > 0);
             if (!dims) return;
             cacheAsset(url, { image: proxied, ...dims });
-            if (!mountSignal.aborted && slideGenRef.current.get(slideNum) === gen) {
+            if (!mountSignal.aborted && slideGenRef.current.get(slideNum) === entry.gen) {
                 applySlidePatch(slideNum, proxied, dims.w, dims.h);
             }
         });

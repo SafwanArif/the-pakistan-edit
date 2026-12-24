@@ -9,6 +9,7 @@ import {
     buildIngestFfmpegArgs,
     buildPreviewProxyFfmpegArgs,
     buildSpeechChunksFromSilence,
+    buildWhisperLanguageFlags,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
@@ -16,12 +17,12 @@ import {
     parseCropdetectBoxes,
     parseFfmpegSilences,
     parseFfmpegProgressPercent,
-    parseVideoFrameRate,
     parseWhisperProgressLine,
     probeMediaFile,
     probeMp4EditListPreroll,
     resolveDetectedLetterboxCrop,
     resolveWhisperDtwPreset,
+    selectWhisperModelFilename,
     spawnExec,
     withExportSlot,
 } from "@/lib/server/videoMedia";
@@ -32,7 +33,17 @@ import {
     buildSceneFramingPlan,
     escapeFfmpegFilterPath,
 } from "@/lib/server/ffmpegFilters";
-import { build45ProgressBarYExpr, buildAmbientSpillFilter, buildGlobalMotionFilters, buildProgressBarFilters, buildSceneFilterStages, buildVideoGradeFilter } from "@/lib/server/ffmpegSceneGraph";
+import {
+    build45ProgressBarYExpr,
+    buildAmbientSpillFilter,
+    buildGlobalMotionFilters,
+    buildHeadingOverlayFilters,
+    buildProgressBarFilters,
+    buildSceneFilterStages,
+    buildVideoGradeFilter,
+    isValidWordmarkMeta,
+    shouldAllocateLoopAudioPad,
+} from "@/lib/server/ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -40,15 +51,6 @@ import { POST as ingestPost } from "@/app/api/video/ingest/route";
 import { POST as transcribePost } from "@/app/api/video/transcribe/route";
 
 describe("Batch 8 — videoMedia pure helpers & concurrency primitives", () => {
-    it("parses broadcast frame rates and rejects malformed ratios or >125 timebase", () => {
-        expect(parseVideoFrameRate("30000/1001", "30/1")).toEqual({ exactFps: 29.97, nominalFps: 30 });
-        expect(parseVideoFrameRate("24000/1001")).toEqual({ exactFps: 23.976, nominalFps: 24 });
-        expect(parseVideoFrameRate("60000/1001")).toEqual({ exactFps: 59.94, nominalFps: 60 });
-        expect(parseVideoFrameRate("90000/1", "30/1")).toEqual({ exactFps: 30, nominalFps: 30 });
-        expect(parseVideoFrameRate("90000/1", "90000/1")).toEqual({ exactFps: 30, nominalFps: 30 });
-        expect(parseVideoFrameRate("30/1/2", "bad")).toEqual({ exactFps: 30, nominalFps: 30 });
-    });
-
     it("classifies CFR vs VFR timestamps cleanly and ignores non-finite values", () => {
         const cfr = Array.from({ length: 30 }, (_, i) => i / 30);
         expect(classifyFrameTimestamps(cfr).cfr).toBe(true);
@@ -200,18 +202,18 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(styleCols[15]).toBe("3");
         expect(styleCols[16]).toBe("14");
         expect(styleCols[18]).toBe("2");
-        expect(styleCols[19]).toBe("60");
-        expect(styleCols[20]).toBe("140");
+        expect(styleCols[19]).toBe("80");
+        expect(styleCols[20]).toBe("160");
         expect(styleCols[21]).toBe("435");
         expect(ass916).toContain("Line1\\N\\{Tag\\}\\\u2060Path");
         expect(ass916).not.toContain("NaN");
 
         const ass45 = buildAssSubtitles({ ...draft, subtitlePosition: "middle" }, draft.scenes, bounds, 1080, 1350, true, false, 20);
-        expect(ass45).toContain(",8,110,110,1070,1");
+        expect(ass45).toContain(",8,160,160,1070,1");
         const ass169 = buildAssSubtitles({ ...draft, subtitlePosition: "bottom" }, draft.scenes, bounds, 1920, 1080, false, false, 20);
-        expect(ass169).toContain(",2,96,96,150,1");
+        expect(ass169).toContain(",2,116,116,150,1");
         const assCentered916 = buildAssSubtitles({ ...draft, subtitleIgnoreSafeZone: true }, draft.scenes, bounds, 1080, 1920, false, true, 20);
-        expect(assCentered916).toContain(",2,60,60,435,1");
+        expect(assCentered916).toContain(",2,80,80,435,1");
 
         // Dual independent tracks (CC 1 Layer 0 + CC 2 Layer 1) with independent Y-shift and P. logo Gold / Green colors
         const dualAss = buildAssSubtitles({
@@ -233,14 +235,14 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
                 ignoreSafeZone: true,
             },
         }, draft.scenes, bounds, 1080, 1920, false, true, 20);
-        expect(dualAss).toContain("Style: Default,Plus Jakarta Sans,60,");
-        expect(dualAss).toContain("&H004A8533,&H004A8533,");
+        expect(dualAss).toContain("Style: Default,Noto Nastaliq Urdu,120,");
+        expect(dualAss).toContain("&H0068B04E,&H0068B04E,");
         expect(dualAss).toContain(",0,0,0,0,100,100,0.4,0,");
-        expect(dualAss).toContain(",2,60,140,485,1");
-        expect(dualAss).toContain("Style: Secondary,Onest,38,&H004BA8D1,&H004BA8D1,");
-        expect(dualAss).toContain(",1,1,2.4,2,60,60,205,1");
-        expect(dualAss).toContain("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fnNoto Nastaliq Urdu\\fs120\\fsp0}");
-        expect(dualAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,,0,0,0,,{\\blur1.8}English lyric line");
+        expect(dualAss).toContain(",2,80,160,485,1");
+        expect(dualAss).toContain("Style: Secondary,Onest,38,&H004BA8D1,&H004BA8D1,&H28000000,&H36000000,");
+        expect(dualAss).toContain(",1,1.15,2.5,2,70,70,205,1");
+        expect(dualAss).toContain("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fsp0}");
+        expect(dualAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,,0,0,0,,{\\blur2.2}English lyric line");
 
         // CC 2 alone still renders when CC 1 is disabled
         const cc2OnlyAss = buildAssSubtitles({
@@ -278,7 +280,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         }, customAngleScenes, [{ start: 0, end: 4 }, { start: 4, end: 10 }], 1080, 1920, false, true, 20);
         expect(customAngleAss).toContain("Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,Hook cue");
         expect(customAngleAss).toContain("Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Angle primary");
-        expect(customAngleAss).toContain("Dialogue: 1,0:00:05.50,0:00:07.50,Secondary,,0,0,0,,Angle secondary");
+        expect(customAngleAss).toContain("Dialogue: 1,0:00:05.50,0:00:07.50,Secondary,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.8}Angle secondary");
 
         // 4:5 CC 2 with grow: "up" uses Alignment=2 and MarginV=220 (+40px UP from bottom anchor 180)
         const growUp45Ass = buildAssSubtitles({
@@ -292,7 +294,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
                 grow: "up",
             },
         }, draft.scenes, bounds, 1080, 1350, true, false, 20);
-        expect(growUp45Ass).toContain(",2,110,110,220,1");
+        expect(growUp45Ass).toContain(",2,150,150,220,1");
 
         expect(escapeFfmpegFilterPath("C:\\tools\\fonts\\a'b.ass")).toBe("C\\:/tools/fonts/a'\\\\\\''b.ass");
         expect(buildAudioFadeFilters(Number.NaN, 4, 0.5, 0.5, "full", "declick")).toEqual([
@@ -516,7 +518,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
 
         const elstMp4 = buildIngestFfmpegArgs({
             inputPath: "raw.mp4", outputPath: "out.mp4",
-            stripEditList: true, preserveEditListSync: false, syncAudioFilter: true, trimStartSec: 2.5,
+            stripEditList: true, syncAudioFilter: true, trimStartSec: 2.5,
             isMkv: false, startTime: 0, canCopyVideo: false, rawVideoCodec: "vp9", copyAudio: false, inlineAudioSidecar: false, audioChannels: 2,
         });
         expect(elstMp4).not.toContain("-ignore_editlist");
@@ -545,7 +547,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
             expect(preroll.hasAudioPreroll).toBe(true);
 
             const args = buildIngestFfmpegArgs({
-                inputPath: cut, outputPath: out, stripEditList: true, preserveEditListSync: false,
+                inputPath: cut, outputPath: out, stripEditList: true,
                 syncAudioFilter: true, isMkv: false, startTime: 0, canCopyVideo: false, rawVideoCodec: "h264",
                 copyAudio: false, inlineAudioSidecar: false, audioChannels: 1,
             });
@@ -711,6 +713,23 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         // All-silent clip must still produce a single fallback window rather than empty array
         expect(buildSpeechChunksFromSilence([{ start: 0, end: 45 }], 45)).toEqual([{ start: 0, end: 45 }]);
 
+        // Continuous audio with subdivideLongSpans splits into balanced <= 20s windows for multi-language AUTO re-detection
+        const autoChunks = buildSpeechChunksFromSilence([], 70, { maxChunkSec: 20, subdivideLongSpans: true });
+        expect(autoChunks).toHaveLength(4);
+        for (const ch of autoChunks) expect(ch.end - ch.start).toBeLessThanOrEqual(20.01);
+
+        // Language flags avoid non-ASCII Windows argv prompts while keeping -l ur clean
+        expect(buildWhisperLanguageFlags("en")).toEqual(["-l", "en"]);
+        expect(buildWhisperLanguageFlags("ur")).toEqual(["-l", "ur", "-mc", "0"]);
+
+        // Model selection routes ENGLISH -> full-precision small and URDU -> large-v3-turbo
+        const installed = ["ggml-small.bin", "ggml-large-v3-turbo-q5_0.bin"];
+        expect(selectWhisperModelFilename(installed, "en")).toBe("ggml-small.bin");
+        expect(selectWhisperModelFilename(["ggml-large-v3-turbo-q5_0.bin"], "en")).toBe("ggml-large-v3-turbo-q5_0.bin");
+        expect(selectWhisperModelFilename(installed, "ur")).toBe("ggml-large-v3-turbo-q5_0.bin");
+        expect(selectWhisperModelFilename(["ggml-medium.bin", "ggml-small.bin"], "ur")).toBe("ggml-medium.bin");
+        expect(selectWhisperModelFilename([])).toBeNull();
+
         expect(resolveWhisperDtwPreset("ggml-small.bin")).toBe("small");
         expect(resolveWhisperDtwPreset("ggml-large-v3-turbo-q8_0.bin")).toBe("large.v3.turbo");
         expect(resolveWhisperDtwPreset("ggml-medium.en.bin")).toBe("medium.en");
@@ -817,5 +836,103 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
             frameCount: 240,
         });
         expect(gm.filters.some((f) => f.includes("loop=loop=-1:size=1:start=0,fps=fps=24000/1001:round=near,trim=end_frame=240,setpts=PTS-STARTPTS,"))).toBe(true);
+
+        // 6. Per-scene timed heading composites ABOVE persistent chrome/scrim with 1:1 Editorial Lift & half-open Cut
+        const timedDraft = createDefaultVideoDraft();
+        timedDraft.aspectRatio = "9:16";
+        timedDraft.scenes = [{ id: "scene-1", title: "Hook", duration: 10, headingEnd: 4.5 }];
+        const timedStage = buildSceneFilterStages({
+            ...makeSceneFilterCtx(timedDraft, { duration: 10 }),
+            headingOverlayLabel: "hd_u0_0",
+        });
+        expect(timedStage.filters.some((f) => f.includes("[ov_u0_0]overlay=0:0:format=auto:alpha=straight:eof_action=repeat:repeatlast=1[v_chr_0]"))).toBe(true);
+        expect(timedStage.filters.some((f) => f.includes("fade=t=out:st=4.0800:d=0.4200:alpha=1[hd_anim_0]"))).toBe(true);
+        expect(timedStage.filters.some((f) => f.includes("[v_chr_0][hd_anim_0]overlay=x=0:y='between(t,4.0800,4.5000)*(-10)*(1-cos(PI*(t-4.0800)/0.4200))/2':enable='gte(t,0.0000)*lt(t,4.5000)'"))).toBe(true);
+        expect(timedStage.filters.some((f) => f.includes("[v_sc_0]"))).toBe(true);
+
+        // Static fallback still consumes headingOverlayLabel when timing collapses (zero unconnected pad crash)
+        const untimedWithHd = buildSceneFilterStages({
+            ...makeSceneFilterCtx({ ...timedDraft, scenes: [{ id: "scene-1", title: "Hook", duration: 4, headingEnd: 6 }] }, { duration: 4 }),
+            headingOverlayLabel: "hd_u0_0",
+        });
+        expect(untimedWithHd.filters.some((f) => f.includes("[v_chr_0][hd_u0_0]overlay=0:0:"))).toBe(true);
+
+        // carryOutroAudio: false forces EOF de-click even when draft has outroAudioCarry enabled and fadeOut is off
+        const noCarryStage = buildSceneFilterStages({
+            ...makeSceneFilterCtx({ ...timedDraft, enableOutro: true, outroAudioCarry: true, scenes: [{ id: "scene-1", title: "Hook", duration: 10, fadeOut: false }] }, { duration: 10 }),
+            carryOutroAudio: false,
+        });
+        expect(noCarryStage.filters.some((f) => f.includes("afade=t=out:st=9.985:d=0.015:curve=hsin"))).toBe(true);
+
+        // Emblem Frame-0 resting dot guard + chronological LTR/RTL sheen precedence
+        const gmZero = buildGlobalMotionFilters("v_cat", {
+            emblem: { inputIdx: 5, meta: { x: 100, y: 100, cellW: 64, cellH: 64, cols: 8, frameCount: 16, fps: 30, cueDuration: 0.5, cues: [0] } },
+            wordmark: {
+                inputIdx: 6,
+                meta: {
+                    x: 100, y: 100, cellW: 64, cellH: 64, cols: 8, frameCount: 40, fps: 30,
+                    enableWipe: false, wipeFrames: 0, restIndex: 0, sheenStartIndex: 1, sheenFrames: 10, sheenDuration: 0.5,
+                    sheenCues: [1.0], rtlSheenStartIndex: 11, rtlSheenCues: [1.1],
+                },
+            },
+            mainDuration: 10,
+            hasOutro: false,
+            fpsRatio: "30",
+            frameCount: 300,
+        });
+        expect(gmZero.filters.some((f) => f.includes("gte(t,0.005)*lt(t,0.500)"))).toBe(true);
+        const wmFilter = gmZero.filters.find((f) => f.includes("sendcmd") || f.includes("select=")) ?? gmZero.filters.join(" ");
+        expect(wmFilter.indexOf("gte(t,1.100)")).toBeGreaterThan(-1);
+        expect(wmFilter.indexOf("gte(t,1.100)")).toBeLessThan(wmFilter.indexOf("gte(t,1.000)"));
+
+        // CUT transition omits fade chain while using half-open enable='gte(t,...)*lt(t,...)'
+        const cutFilters = buildHeadingOverlayFilters(
+            "v_base_0",
+            "hd_u0_0",
+            "v_hd_0",
+            0,
+            { isTimed: true, hasCustomStart: true, hasCustomEnd: true, start: 1, end: 5, style: "cut", inDur: 0, outDur: 0 },
+            "30",
+            30,
+            300
+        );
+        expect(cutFilters).toEqual([
+            "[v_base_0][hd_u0_0]overlay=x=0:y=0:enable='gte(t,1.0000)*lt(t,5.0000)':format=auto:alpha=straight:eof_action=repeat:repeatlast=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/120000[v_hd_0]",
+        ]);
+    });
+
+    it("guards multi-pass loop audio pad allocation, wordmark sheen bounds, and HDR->SDR ingest tonemapping", () => {
+        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 0, sceneMuted: false, carryOutroFromThisScene: false })).toBe(false);
+        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 1, sceneMuted: true, carryOutroFromThisScene: false })).toBe(false);
+        expect(shouldAllocateLoopAudioPad({ hasAudio: false, exportAudioVol: 1, sceneMuted: false, carryOutroFromThisScene: false })).toBe(false);
+        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 1, sceneMuted: false, carryOutroFromThisScene: true })).toBe(false);
+        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 0.8, sceneMuted: false, carryOutroFromThisScene: false })).toBe(true);
+
+        const baseWm = {
+            x: 100, y: 100, cellW: 64, cellH: 64, cols: 8, frameCount: 25, fps: 30,
+            restIndex: 0, wipeFrames: 0, sheenFrames: 10, sheenDuration: 0.5,
+            sheenStartIndex: 1, rtlSheenStartIndex: 11, sheenCues: [1.0], rtlSheenCues: [],
+        };
+        expect(isValidWordmarkMeta(baseWm)).toBe(true);
+        expect(isValidWordmarkMeta({ ...baseWm, sheenStartIndex: 16 })).toBe(false); // 16 + 10 > 25
+        expect(isValidWordmarkMeta({ ...baseWm, rtlSheenStartIndex: 20 })).toBe(false); // 20 + 10 > 25
+        expect(isValidWordmarkMeta({ ...baseWm, sheenStartIndex: -1 })).toBe(false);
+        expect(isValidWordmarkMeta({ ...baseWm, sheenFrames: 0, sheenStartIndex: 25 })).toBe(true);
+        expect(isValidWordmarkMeta({ ...baseWm, sheenFrames: 0, sheenStartIndex: 26 })).toBe(false);
+
+        const hdrArgs = buildIngestFfmpegArgs({
+            inputPath: "/tmp/hdr.mov",
+            outputPath: "/tmp/out.mp4",
+            stripEditList: false,
+            isMkv: false,
+            startTime: 0,
+            canCopyVideo: false,
+            rawVideoCodec: "hevc",
+            isHdr: true,
+            copyAudio: true,
+            inlineAudioSidecar: false,
+        });
+        expect(hdrArgs.join(" ")).toContain("tonemap=hable");
+        expect(hdrArgs.join(" ")).toContain("zscale=p=bt709:t=bt709:m=bt709:r=tv");
     });
 });

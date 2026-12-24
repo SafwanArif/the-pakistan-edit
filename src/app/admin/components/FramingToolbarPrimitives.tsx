@@ -16,8 +16,12 @@ export const useLiveLetterbox = (
 ): boolean => {
     const [liveOverride, setLiveOverride] = useState<boolean | null>(null);
     const [prevPlaying, setPrevPlaying] = useState(isPlaying);
-    if (isPlaying !== prevPlaying) {
+    const [prevEnabled, setPrevEnabled] = useState(enabled);
+    const [prevLetterbox, setPrevLetterbox] = useState(isLetterboxActive);
+    if (isPlaying !== prevPlaying || enabled !== prevEnabled || isLetterboxActive !== prevLetterbox) {
         setPrevPlaying(isPlaying);
+        setPrevEnabled(enabled);
+        setPrevLetterbox(isLetterboxActive);
         setLiveOverride(null);
     }
     useEffect(() => {
@@ -28,7 +32,7 @@ export const useLiveLetterbox = (
             setLiveOverride((prev) => (prev === next ? prev : next));
         });
     }, [isPlaying, enabled, liveClock]);
-    return isPlaying && liveOverride !== null ? liveOverride : isLetterboxActive;
+    return isPlaying && enabled && liveOverride !== null ? liveOverride : isLetterboxActive;
 };
 
 const CONTAIN_ZOOM_OPTIONS = [
@@ -109,6 +113,7 @@ interface FramingControlTrioProps {
     posYTitle?: string;
     panYTitle?: string;
     padNon45Zoom?: boolean;
+    resetKey?: string | number;
     onZoomChange: (val: number) => void;
     onPanChange: (val: number) => void;
     onPosYChange: (val: number) => void;
@@ -137,6 +142,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
     posYTitle = "4:5 vertical position (0% = bottom, 50% = center, 100% = top)",
     panYTitle = "Vertical pan inside zoomed frame (0% = top, 50% = center, 100% = bottom)",
     padNon45Zoom = false,
+    resetKey,
     onZoomChange,
     onPanChange,
     onPosYChange,
@@ -158,6 +164,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
                 accentColor={accentColor}
                 width={pillWidth}
                 height="20px"
+                resetKey={resetKey}
                 title={zoomTitle}
                 onChange={onZoomChange}
             />
@@ -181,6 +188,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
                 accentColor={accentColor}
                 width={pillWidth}
                 height="20px"
+                resetKey={resetKey}
                 title={canPanX ? panTitle : PAN_LOCKED_HINT}
                 onChange={onPanChange}
             />
@@ -197,6 +205,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
                     accentColor={accentColor}
                     width={pillWidth}
                     height="20px"
+                    resetKey={resetKey}
                     title={posYTitle}
                     onChange={onPosYChange}
                 />
@@ -213,6 +222,7 @@ export const FramingControlTrio: React.FC<FramingControlTrioProps> = ({
                     accentColor={accentColor}
                     width={pillWidth}
                     height="20px"
+                    resetKey={resetKey}
                     title={panYTitle}
                     onChange={onPanYChange}
                 />
@@ -227,14 +237,16 @@ export const KeyframeTimeChip: React.FC<{
     active: boolean;
     accentColor: string;
     title: string;
+    resetKey?: string | number;
     canNudgeNext?: boolean;
     onSelect?: () => void;
     onCommitTime?: (nextTime: number) => void;
     onNudgeTime?: (deltaFrames: number) => void;
-}> = ({ prefix, time, active, accentColor, title, canNudgeNext = true, onSelect, onCommitTime, onNudgeTime }) => {
+}> = ({ prefix, time, active, accentColor, title, resetKey, canNudgeNext = true, onSelect, onCommitTime, onNudgeTime }) => {
     const timeBtnRef = useRef<HTMLButtonElement>(null);
     const scheduleFocus = useSafeRaf();
     const buffered = useBufferedInput({
+        resetKey,
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed !== null && Math.abs(parsed - time) > 0.0001) onCommitTime?.(parsed);

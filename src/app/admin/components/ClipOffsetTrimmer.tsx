@@ -6,7 +6,6 @@ import {
     clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput,
     quantizeToFrame, rationalFromFloat, stepFrame, type SourceFrameIndex,
 } from "@/types/news";
-import { stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
 type NudgeSpec = readonly [label: string, kind: 'frame' | 'sec', delta: number, title: string];
@@ -122,7 +121,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     ];
 
     return (
-        <div onClick={stopEventPropagation} className="tpe-dashed-card" data-active={isCardActive} data-elevated={isStart ? hasOffset : isEndCustomized}>
+        <div className="tpe-dashed-card" data-active={isCardActive} data-elevated={isStart ? hasOffset : isEndCustomized}>
             <div className="tpe-row-between tpe-fade-header">
                 <div className="tpe-flex-row tpe-fade-head-left">
                     <span className="tpe-flex-row tpe-kicker tpe-offset-label" data-tone="accent">{CLIP_META[mode].title}</span>

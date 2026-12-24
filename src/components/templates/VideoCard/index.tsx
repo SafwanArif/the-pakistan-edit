@@ -9,21 +9,28 @@ import {
     SUBTITLE_COLOR_OPTIONS,
     clamp,
     canCarryOutroAudio,
+    evaluateHeadingPresence,
     getActiveSceneAtTime,
     getActiveSourceCrop,
+    getLastVisibleScene,
     getMasterClipDuration,
     getSceneBoundaries,
     getTotalVideoDuration,
     getHookTransitionFade,
     getSceneLocalMediaTime,
     isCustomVideoScene,
+    resolveEffectiveSceneMedia,
+    resolveHookLinkedScene,
+    resolveSceneHeadingTiming,
     wrapMediaTime,
     resolveSubtitleFontSize,
     getSubtitleHorizontalMargins,
     getSubtitleOffsetY,
+    getSubtitleTranslationVerticalLayout,
     getSubtitleVerticalLayout,
     getPrimarySubtitleTrack,
     getSecondarySubtitleTrack,
+    isUrduFontId,
     shouldShowSceneSubtitles,
     findSubtitleAtMediaTime,
     getDualSpeakerLines,
@@ -77,15 +84,18 @@ const resolveVideoCardSceneCopy = (
     activeScene: TimelineScene | null | undefined,
     isOutro: boolean
 ) => {
+    if (isOutro) return { headlineText: "", subtitleText: "" };
     const textScene = isSharedReHookScene(draft.scenes, sceneIndex) ? (draft.scenes?.[0] ?? activeScene) : activeScene;
     return {
-        headlineText: isOutro ? (draft.outroCta || "") : (textScene?.title ?? draft.headline ?? ""),
-        subtitleText: isOutro ? "" : (textScene?.subtitle ?? draft.subtitle ?? ""),
+        headlineText: textScene ? (textScene.title ?? "") : (draft.headline ?? ""),
+        subtitleText: textScene ? (textScene.subtitle ?? "") : (draft.subtitle ?? ""),
     };
 };
 
 export interface VideoExportMotionMask extends LogoExportMask {
     hideSlashes?: boolean;
+    hideHeading?: boolean;
+    headingOnly?: boolean;
 }
 
 interface VideoCardProps {
@@ -105,6 +115,7 @@ interface VideoCardProps {
     onMediaAspectChange?: (aspect: number) => void;
     companionAudioUrl?: string;
     overlayOnly?: boolean;
+    overlaySceneIndex?: number;
     exportMotionMask?: VideoExportMotionMask;
     showSafeZones?: boolean;
     pausedFramingOverride?: { zoom: number; posX: number; posY: number; panY?: number };
@@ -129,6 +140,9 @@ interface OverlayLayersProps {
     wordmarkStartTime: number;
     logoMotionConfig: LogoMotionConfig;
     logoWordmarkDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
+    headingLayerRef?: React.RefObject<HTMLDivElement | null>;
+    headingLayerStyle?: React.CSSProperties;
+    headingTimed?: boolean;
     exportMotionMask?: VideoExportMotionMask;
     hideSubtitles?: boolean;
 }
@@ -145,7 +159,8 @@ const SubtitleTrackLayer: React.FC<{
     draft: VideoDraft;
     track: ResolvedSubtitleTrack;
     mediaTime: number;
-}> = ({ draft, track, mediaTime }) => {
+    hasTrackTranslations: boolean;
+}> = ({ draft, track, mediaTime, hasTrackTranslations }) => {
     const activeSubtitle = track.subtitles.length
         ? findSubtitleAtMediaTime(track.subtitles, mediaTime)
         : undefined;
@@ -153,41 +168,83 @@ const SubtitleTrackLayer: React.FC<{
 
     const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio, track.ignoreSafeZone);
     const offsetY = getSubtitleOffsetY(track.offsetYByRatio, draft.aspectRatio, track.position);
-    const ccVertical = getSubtitleVerticalLayout(draft.aspectRatio, track.position, offsetY, track.grow);
     const ccFontSize = resolveSubtitleFontSize({ aspectRatio: draft.aspectRatio, subtitleFontSize: track.fontSize });
     const ccFontOpt = SUBTITLE_FONT_OPTIONS[track.font] || SUBTITLE_FONT_OPTIONS["plus-jakarta"];
     const ccFontFamily = ccFontOpt.cssFamily;
-    const usesDedicatedUrduFont = track.font === "noto-nastaliq" || track.font === "noto-arabic";
+    const usesDedicatedUrduFont = isUrduFontId(track.font);
     const baseLineHeight = ccFontOpt.assScale;
     const urduLineHeight = usesDedicatedUrduFont ? baseLineHeight : SUBTITLE_FONT_OPTIONS["noto-nastaliq"].assScale;
+    const urduFontFamily = usesDedicatedUrduFont ? ccFontFamily : SUBTITLE_FONT_OPTIONS["noto-nastaliq"].cssFamily;
     const baseColor = SUBTITLE_COLOR_OPTIONS[track.color]?.cssColor || '#FFFFFF';
     const altSpeakerColor = track.color === 'gold' ? '#FFFFFF' : SPEAKER_2_HEX;
     const dualLines = getDualSpeakerLines(activeSubtitle.text);
     const hasUrduCaption = URDU_SCRIPT_RE.test(activeSubtitle.text);
+    const effectiveParentLineHeight = track.isUrduTrack || hasUrduCaption ? urduLineHeight : baseLineHeight;
+
+    const seamLayout = hasTrackTranslations
+        ? getSubtitleTranslationVerticalLayout(draft.aspectRatio, track.position, offsetY, ccFontSize, effectiveParentLineHeight, track.translation.gapPx)
+        : null;
+    const ccVertical = seamLayout
+        ? seamLayout.parent
+        : getSubtitleVerticalLayout(draft.aspectRatio, track.position, offsetY, track.grow);
+
+    const translationText = activeSubtitle.translation?.trim() ?? "";
+    const trStyle = track.translation;
+    const trFontOpt = SUBTITLE_FONT_OPTIONS[trStyle.font] || SUBTITLE_FONT_OPTIONS["plus-jakarta"];
+    const trFontSize = resolveSubtitleFontSize({ aspectRatio: draft.aspectRatio, subtitleFontSize: trStyle.fontSize });
+    const trHasUrdu = translationText.length > 0 && URDU_SCRIPT_RE.test(translationText);
+    const trColor = SUBTITLE_COLOR_OPTIONS[trStyle.color]?.cssColor || '#FFFFFF';
+    const trFontFamily = trHasUrdu && !isUrduFontId(trStyle.font)
+        ? SUBTITLE_FONT_OPTIONS["noto-nastaliq"].cssFamily
+        : trFontOpt.cssFamily;
+    const trLineHeight = trHasUrdu && !isUrduFontId(trStyle.font)
+        ? SUBTITLE_FONT_OPTIONS["noto-nastaliq"].assScale
+        : trFontOpt.assScale;
 
     return (
-        <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
-            <span
-                dir="auto"
-                className="tpe-video-caption"
-                data-backdrop={track.backdrop}
-                style={{
-                    color: track.speakerColor && !dualLines && activeSubtitle.speaker === 2 ? altSpeakerColor : baseColor,
-                    fontFamily: ccFontFamily, fontSize: `${ccFontSize}px`, fontWeight: track.bold ? 700 : 400,
-                    lineHeight: !dualLines && hasUrduCaption ? urduLineHeight : baseLineHeight,
-                    ...(hasUrduCaption ? { letterSpacing: '0px' } : {}),
-                }}
-            >
-                {dualLines
-                    ? dualLines.map((line, idx) => {
-                        const lineIsUrdu = URDU_SCRIPT_RE.test(line);
-                        return (
-                            <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: track.speakerColor && idx > 0 ? altSpeakerColor : baseColor, lineHeight: lineIsUrdu ? urduLineHeight : baseLineHeight, ...(lineIsUrdu ? { letterSpacing: '0px' } : {}) }}>{line}</span>
-                        );
-                    })
-                    : activeSubtitle.text.trim()}
-            </span>
-        </div>
+        <>
+            <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
+                <span
+                    dir="auto"
+                    className="tpe-video-caption"
+                    data-backdrop={track.backdrop}
+                    style={{
+                        color: track.speakerColor && !dualLines && activeSubtitle.speaker === 2 ? altSpeakerColor : baseColor,
+                        fontFamily: !dualLines && hasUrduCaption ? urduFontFamily : ccFontFamily, fontSize: `${ccFontSize}px`, fontWeight: track.bold ? 700 : 400,
+                        lineHeight: !dualLines && hasUrduCaption ? urduLineHeight : baseLineHeight,
+                        ...(hasUrduCaption ? { letterSpacing: '0px' } : {}),
+                    }}
+                >
+                    {dualLines
+                        ? dualLines.map((line, idx) => {
+                            const lineIsUrdu = URDU_SCRIPT_RE.test(line);
+                            return (
+                                <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: track.speakerColor && idx > 0 ? altSpeakerColor : baseColor, fontFamily: lineIsUrdu ? urduFontFamily : ccFontFamily, lineHeight: lineIsUrdu ? urduLineHeight : baseLineHeight, ...(lineIsUrdu ? { letterSpacing: '0px' } : {}) }}>{line}</span>
+                            );
+                        })
+                        : activeSubtitle.text.trim()}
+                </span>
+            </div>
+            {seamLayout && translationText && (
+                <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [seamLayout.translation.anchor]: `${seamLayout.translation.marginPx}px` }}>
+                    <span
+                        dir="auto"
+                        className="tpe-video-caption"
+                        data-backdrop={trStyle.backdrop}
+                        style={{
+                            color: trColor,
+                            fontFamily: trFontFamily,
+                            fontSize: `${trFontSize}px`,
+                            fontWeight: trStyle.bold ? 700 : 400,
+                            lineHeight: trLineHeight,
+                            ...(trHasUrdu ? { letterSpacing: '0px' } : {}),
+                        }}
+                    >
+                        {translationText}
+                    </span>
+                </div>
+            )}
+        </>
     );
 };
 
@@ -197,26 +254,30 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     if (hideSubtitles || isOutro) return null;
     const track1 = getPrimarySubtitleTrack(draft);
     const track2 = getSecondarySubtitleTrack(draft);
-    const customVid = isCustomVideoScene(activeScene);
-    const track1ForScene = customVid ? { ...track1, subtitles: activeScene?.subtitles || [] } : track1;
-    const track2ForScene = track2 ? (customVid ? { ...track2, subtitles: activeScene?.secondarySubtitles || [] } : track2) : null;
-    const show1 = track1ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track1.enabled);
-    const show2 = Boolean(track2ForScene && track2ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track2ForScene.enabled));
+    const customSubSource = isCustomVideoScene(activeScene)
+        ? activeScene
+        : resolveHookLinkedScene(draft.scenes, activeScene);
+    const track1ForScene = customSubSource ? { ...track1, subtitles: customSubSource.subtitles || [] } : track1;
+    const track2ForScene = track2 ? (customSubSource ? { ...track2, subtitles: customSubSource.secondarySubtitles || [] } : track2) : null;
+    const show1 = track1ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track1.enabled, draft.scenes);
+    const show2 = Boolean(track2ForScene && track2ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track2ForScene.enabled, draft.scenes));
     if (!show1 && !show2) return null;
+    const hasTr1 = show1 && track1ForScene.subtitles.some((s) => Boolean(s.translation?.trim()));
+    const hasTr2 = Boolean(show2 && track2ForScene && track2ForScene.subtitles.some((s) => Boolean(s.translation?.trim())));
 
     let mediaTime: number;
-    if (customVid && activeScene) {
+    if (customSubSource && activeScene) {
         const scenes = draft.scenes || [];
         const scIdx = scenes.findIndex((s) => s.id === activeScene.id);
         const sceneStart = scIdx >= 0 ? (getSceneBoundaries(scenes)[scIdx]?.start ?? 0) : 0;
-        mediaTime = getSceneLocalMediaTime(activeScene, currentTime, sceneStart);
+        mediaTime = getSceneLocalMediaTime({ ...activeScene, mediaDuration: customSubSource.mediaDuration }, currentTime, sceneStart);
     } else {
         mediaTime = wrapMediaTime(draft, currentTime, getMasterClipDuration(draft));
     }
     return (
         <>
-            {show1 && <SubtitleTrackLayer draft={draft} track={track1ForScene} mediaTime={mediaTime} />}
-            {show2 && track2ForScene && <SubtitleTrackLayer draft={draft} track={track2ForScene} mediaTime={mediaTime} />}
+            {show1 && <SubtitleTrackLayer draft={draft} track={track1ForScene} mediaTime={mediaTime} hasTrackTranslations={hasTr1} />}
+            {show2 && track2ForScene && <SubtitleTrackLayer draft={draft} track={track2ForScene} mediaTime={mediaTime} hasTrackTranslations={hasTr2} />}
         </>
     );
 };
@@ -224,7 +285,7 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
 const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     draft, activeScene, isOutro, is45, is916, currentTime, headlineText, subtitleText,
-    topScrimHidden, topScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, exportMotionMask, hideSubtitles = false,
+    topScrimHidden, topScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, exportMotionMask, hideSubtitles = false,
 }) => {
     const textKey = `${headlineText}::${subtitleText}`;
     const creditText = activeScene?.creditName || draft.creditName;
@@ -232,16 +293,19 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const preset = getVideoHeadingPreset(draft, draft.aspectRatio);
     const headingOffsetY = getVideoHeadingOffsetY(draft, draft.aspectRatio);
     const presetLayout = resolvePresetLayout(is45, is916, preset, headingOffsetY);
+    const showChrome = !exportMotionMask?.headingOnly;
+    const showHeading = !exportMotionMask?.hideHeading;
+    const skipKineticEntry = Boolean(headingTimed && resolveSceneHeadingTiming(activeScene).hasCustomStart);
 
     const narrativeBlocks = (
         <>
             {headlineText && (
-                <div key={`headline-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-news-h1 tpe-kinetic-in tpe-video-headline" style={URDU_SCRIPT_RE.test(headlineText) ? { letterSpacing: '0em' } : undefined}>
+                <div key={`headline-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className={skipKineticEntry ? "tpe-news-h1 tpe-video-headline" : "tpe-news-h1 tpe-kinetic-in tpe-video-headline"} style={URDU_SCRIPT_RE.test(headlineText) ? { letterSpacing: '0em' } : undefined}>
                     <HighlightedText text={headlineText} />
                 </div>
             )}
             {subtitleText && (
-                <div key={`subtitle-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className="tpe-kinetic-in-delayed tpe-video-subtitle">
+                <div key={`subtitle-${is45 ? '45' : 'full'}-${textKey}`} dir="auto" className={skipKineticEntry ? "tpe-video-subtitle" : "tpe-kinetic-in-delayed tpe-video-subtitle"}>
                     <HighlightedText text={subtitleText} />
                 </div>
             )}
@@ -251,40 +315,51 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     return (
         <>
             {/* Subtle Top Safe-Zone Scrim (kept mounted and hidden via visibility when 4:5 top blur is active) */}
-            <div ref={topScrimRef} aria-hidden="true" className="tpe-video-top-scrim" style={liveMediaLoop ? undefined : { visibility: topScrimHidden ? 'hidden' : 'visible' }} />
+            {showChrome && <div ref={topScrimRef} aria-hidden="true" className="tpe-video-top-scrim" style={liveMediaLoop ? undefined : { visibility: topScrimHidden ? 'hidden' : 'visible' }} />}
 
             {/* Branding Overlay */}
-            <div className="tpe-branding-overlay tpe-flex-row">
-                <div className="tpe-brand-left" translate="no">
-                    <TPEVectorLogo scale={1.8} showWordmark={true} animateWordmark={animateWordmark} wordmarkStartTime={wordmarkStartTime} externalDriveRef={logoWordmarkDriveRef} motionConfig={logoMotionConfig} exportMask={exportMotionMask} />
+            {showChrome && (
+                <div className="tpe-branding-overlay tpe-flex-row">
+                    <div className="tpe-brand-left" translate="no">
+                        <TPEVectorLogo scale={1.8} showWordmark={true} animateWordmark={animateWordmark} wordmarkStartTime={wordmarkStartTime} externalDriveRef={logoWordmarkDriveRef} motionConfig={logoMotionConfig} exportMask={exportMotionMask} />
+                    </div>
+                    <div className="tpe-brand-right tpe-flex-col">
+                        <div className="tpe-category-tag" dir="auto"><span className="tpe-slash" aria-hidden="true" style={exportMotionMask?.hideSlashes ? { visibility: 'hidden' } : undefined}><span className="tpe-slash-1">/</span><span className="tpe-slash-2">/</span></span> {draft.category || "ANALYSIS"}</div>
+                        <div className="tpe-watermark" translate="no"><span className="tpe-at-glyph">@</span>thePakistanEdit</div>
+                    </div>
                 </div>
-                <div className="tpe-brand-right tpe-flex-col">
-                    <div className="tpe-category-tag" dir="auto"><span className="tpe-slash" aria-hidden="true" style={exportMotionMask?.hideSlashes ? { visibility: 'hidden' } : undefined}><span className="tpe-slash-1">/</span><span className="tpe-slash-2">/</span></span> {draft.category || "ANALYSIS"}</div>
-                    <div className="tpe-watermark" translate="no"><span className="tpe-at-glyph">@</span>thePakistanEdit</div>
-                </div>
-            </div>
+            )}
 
-            {/* Narrative Layer */}
-            {is45 ? (
-                <div className="tpe-video-narrative-45" style={{ top: presetLayout.top, bottom: presetLayout.bottom, justifyContent: presetLayout.justify }}>
-                    {narrativeBlocks}
-                </div>
-            ) : (
-                (headlineText || subtitleText) && (
-                    <>
-                        <div aria-hidden="true" className="tpe-video-scrim" data-preset={preset} />
-                        <div className="tpe-news-inner tpe-flex-col tpe-full-absolute tpe-video-bulletin-inner" style={{ justifyContent: presetLayout.justify, paddingBlockStart: presetLayout.top, paddingBlockEnd: presetLayout.bottom }}>
-                            <div className="tpe-video-bulletin-group">{narrativeBlocks}</div>
+            {/* Narrative Layer (wraps scrim + headline + subheading for unified per-scene IN/OUT timing) */}
+            {showHeading && (
+                <div
+                    ref={headingLayerRef}
+                    className="tpe-full-absolute tpe-video-heading-layer"
+                    data-heading-timed={headingTimed || undefined}
+                    style={headingLayerStyle}
+                >
+                    {is45 ? (
+                        <div className="tpe-video-narrative-45" style={{ top: presetLayout.top, bottom: presetLayout.bottom, justifyContent: presetLayout.justify }}>
+                            {narrativeBlocks}
                         </div>
-                    </>
-                )
+                    ) : (
+                        (headlineText || subtitleText) && (
+                            <>
+                                <div aria-hidden="true" className="tpe-video-scrim" data-preset={preset} />
+                                <div className="tpe-news-inner tpe-flex-col tpe-full-absolute tpe-video-bulletin-inner" style={{ justifyContent: presetLayout.justify, paddingBlockStart: presetLayout.top, paddingBlockEnd: presetLayout.bottom }}>
+                                    <div className="tpe-video-bulletin-group">{narrativeBlocks}</div>
+                                </div>
+                            </>
+                        )
+                    )}
+                </div>
             )}
 
             {/* Live Voice-Detected Caption Overlay */}
-            <VideoSubtitleOverlay draft={draft} activeScene={activeScene} isOutro={isOutro} currentTime={currentTime} hideSubtitles={hideSubtitles} />
+            {showChrome && <VideoSubtitleOverlay draft={draft} activeScene={activeScene} isOutro={isOutro} currentTime={currentTime} hideSubtitles={hideSubtitles} />}
 
             {/* Footer: Footage & Source */}
-            {(creditText || sourceText) && (
+            {showChrome && (creditText || sourceText) && (
                 <div className="tpe-news-footer tpe-video-footer tpe-flex-row">
                     <div className="tpe-metadata-cluster tpe-flex-row">
                         {sourceText && <span dir="auto"><span className="tpe-meta-label">{draft.sourcePrefix || "SOURCE:"}</span> <HighlightedText text={sourceText} /></span>}
@@ -328,14 +403,18 @@ const buildLogoMotionConfigs = (
 };
 
 /** Zero-playback-hook export surface for `<VideoCard overlayOnly />` (avoids ~135 media/rAF/canvas hooks per PNG capture). */
-const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = false, currentTime = 0, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, exportMotionMask }) => {
+const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = false, currentTime = 0, overlaySceneIndex, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, exportMotionMask }) => {
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
     const is45 = draft.aspectRatio === '4:5';
-    const { scene: activeScene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, currentTime);
+    const explicitScene = overlaySceneIndex !== undefined && overlaySceneIndex >= 0 ? draft.scenes?.[overlaySceneIndex] : undefined;
+    const { scene: activeScene, isOutro, sceneIndex } = explicitScene
+        ? { scene: explicitScene, isOutro: false, sceneIndex: overlaySceneIndex! }
+        : getActiveSceneAtTime(draft, currentTime);
     const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
     const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, currentTime, defaultFraming) : defaultFraming);
-    const useMasterCrop = !activeScene?.mediaUrl || activeScene.mediaUrl === draft.videoUrl;
+    const resolvedSceneMedia = resolveEffectiveSceneMedia(draft.scenes, activeScene);
+    const useMasterCrop = !resolvedSceneMedia.mediaUrl || resolvedSceneMedia.mediaUrl === draft.videoUrl;
     const topOffsetY = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(useMasterCrop ? draft : { sourceMediaInfo: draft.sourceMediaInfo, cropBlackBars: false }), cardFraming).topY : 0;
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
@@ -382,10 +461,11 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     const { scene: activeScene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, currentTime);
     const outroAudioCarryActive = isOutro && canCarryOutroAudio(draft);
-    const lastScene = draft.scenes?.length ? draft.scenes[draft.scenes.length - 1]! : null;
+    const lastScene = getLastVisibleScene(draft.scenes)?.scene ?? null;
     const effectiveMediaScene = outroAudioCarryActive ? lastScene : activeScene;
-    const hasMedia = Boolean(effectiveMediaScene?.mediaUrl || draft.videoUrl);
-    const videoSrc = effectiveMediaScene?.mediaUrl || draft.videoUrl || "";
+    const resolvedEffectiveMedia = resolveEffectiveSceneMedia(draft.scenes, effectiveMediaScene);
+    const hasMedia = Boolean(resolvedEffectiveMedia.mediaUrl || draft.videoUrl);
+    const videoSrc = resolvedEffectiveMedia.mediaUrl || draft.videoUrl || "";
     const effectiveMuted = draft.isMuted ?? isMuted;
 
     const sceneStart = isOutro ? 0 : (getSceneBoundaries(draft.scenes)[sceneIndex]?.start ?? 0);
@@ -396,7 +476,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     const isImage = effectiveMediaScene?.mediaType === 'image' || (Boolean(videoSrc) && (videoSrc.startsWith('data:image') || IMAGE_URL_RE.test(videoSrc)));
     const hasVideoElement = !isImage && hasMedia;
-    const isMasterMedia = !effectiveMediaScene?.mediaUrl || effectiveMediaScene.mediaUrl === draft.videoUrl;
+    const isMasterMedia = !resolvedEffectiveMedia.mediaUrl || resolvedEffectiveMedia.mediaUrl === draft.videoUrl;
     const activeCrop = isMasterMedia && !isImage ? getActiveSourceCrop(draft) : undefined;
     const effectiveAspect = activeCrop ? sanitizeAspect(activeCrop.width / activeCrop.height) : safeAspect;
     const kenBurnsMul = computeKenBurnsMul(isImage, staticFramingTime, sceneStart, sceneDuration);
@@ -439,6 +519,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const topAmbientWrapRef = useRef<HTMLDivElement>(null);
     const botAmbientWrapRef = useRef<HTMLDivElement>(null);
     const topScrimRef = useRef<HTMLDivElement>(null);
+    const headingLayerRef = useRef<HTMLDivElement>(null);
     const logoWordmarkDriveRef = useRef<((elapsedSec: number) => void) | null>(null);
 
     const isCompactOrTouch = useMediaQuery("(max-width: 900px), (pointer: coarse)");
@@ -463,9 +544,9 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef, ambientCanvases,
         isCompanionFallback, unlockCompanionAudio, handleCompanionAudioError, handleCompanionAudioEnded,
         handleCompanionAudioLoadedMetadata, refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata,
-        handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded,
+        handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded, handleMediaError,
     } = useVideoElementSync({
-        draft, videoSrc: previewVideoSrc, hasVideoElement, isPlaying, isScrubbing, exactScrub, isOutro, outroAudioCarry: outroAudioCarryActive, playbackMode, playbackProfile,
+        draft, videoSrc: previewVideoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro, outroAudioCarry: outroAudioCarryActive, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
         activeCrop, ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });
@@ -477,14 +558,29 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     }, [onRegisterAudioUnlock, unlockCompanionAudio]);
 
     useSmoothFramingLoop({
-        draft, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
+        draft, activeSceneId: activeScene?.id, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
         mediaNaturalAspect: effectiveAspect, dimensions, liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
-        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
+        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, headingLayerRef, logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
     });
 
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
 
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
+    const headingTiming = resolveSceneHeadingTiming(activeScene);
+    const pausedHeading = !isLiveMediaLoop && headingTiming.isTimed
+        ? evaluateHeadingPresence(activeScene, currentTime - sceneStart)
+        : null;
+    const headingLayerStyle: React.CSSProperties = isOutro
+        ? { opacity: 0, visibility: 'hidden' }
+        : isLiveMediaLoop
+            ? (headingTiming.isTimed ? { willChange: 'transform, opacity' } : {})
+            : pausedHeading
+                ? {
+                    opacity: pausedHeading.opacity,
+                    transform: `translate3d(0, ${pausedHeading.translateY}px, 0)`,
+                    visibility: pausedHeading.visible ? 'visible' : 'hidden',
+                }
+                : { opacity: 1, transform: 'translate3d(0, 0, 0)', visibility: 'visible' };
     const progressPercent = clamp((currentTime / (getTotalVideoDuration(draft) || 1)) * 100, 0, 100);
     const pinProgressToCanvas = draft.progressBarAnchor === 'canvas';
     const progressBarY = computeProgressBarY(is916, is45, isOutro, dimensions.height, topOffsetY, containerHeightPx, pinProgressToCanvas);
@@ -496,8 +592,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const srcH = draft.sourceMediaInfo?.height ?? 0;
     const cropBox45 = is45
         ? (() => {
-            const targetCoverH = activeCrop ? Math.max(H_contain, dimensions.width / effectiveAspect) : H_contain;
-            return computeActiveCropMediaBox(0, (H_contain - targetCoverH) / 2, dimensions.width, targetCoverH, dimensions.width / 2, 0, srcW, srcH, activeCrop);
+            const targetCoverH = Math.max(H_contain, dimensions.width / effectiveAspect);
+            return computeActiveCropMediaBox(0, 0, dimensions.width, targetCoverH, dimensions.width / 2, 0, srcW, srcH, activeCrop);
         })()
         : null;
     const cropBoxFull = is45
@@ -526,7 +622,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const sharedVideoProps = {
         width: dimensions.width, height: dimensions.height, crossOrigin: "anonymous" as const, playsInline: true,
         preload: "auto" as const, disablePictureInPicture: true, disableRemotePlayback: true,
-        onLoadedData: refreshAmbientGlow, onSeeked: refreshAmbientGlow, onTimeUpdate: handleTimeUpdate, onEnded: handleEnded,
+        onLoadedData: refreshAmbientGlow, onSeeked: refreshAmbientGlow, onTimeUpdate: handleTimeUpdate, onEnded: handleEnded, onError: handleMediaError,
     };
 
     const pctMatch = !hasMedia && isLoadingStream && ingestStatus ? INGEST_PCT_RE.exec(ingestStatus) : null;
@@ -658,13 +754,12 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                                     )}
                                 </>
                             )}
-
-                            {!isPlaying && (
-                                <div aria-hidden="true" className="tpe-video-play-badge" style={is45 ? { insetBlockStart: `${topOffsetY + containerHeightPx / 2 - 34}px` } : undefined}>
-                                    <PlayIcon width={is45 ? 30 : 32} height={is45 ? 30 : 32} fill="var(--ui-accent)" />
-                                </div>
-                            )}
                         </div>
+                        {!isPlaying && (
+                            <div aria-hidden="true" className="tpe-video-play-badge" style={is45 ? { insetBlockStart: `${topOffsetY + containerHeightPx / 2 - 34}px` } : undefined}>
+                                <PlayIcon width={is45 ? 30 : 32} height={is45 ? 30 : 32} fill="var(--ui-accent)" />
+                            </div>
+                        )}
                         <div ref={fadeOverlayRef} aria-hidden="true" className="tpe-video-fade-overlay" style={{ ...(isLiveMediaLoop ? { visibility: 'visible' } : { opacity: hookFade, visibility: hookFade > 0.0005 ? 'visible' : 'hidden' }), ...(isMotionActive ? { willChange: 'opacity' } : {}) }} />
                     </>
                 ) : (
@@ -683,6 +778,9 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                     headlineText={headlineText} subtitleText={subtitleText}
                     topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
                     topScrimRef={topScrimRef}
+                    headingLayerRef={headingLayerRef}
+                    headingLayerStyle={headingLayerStyle}
+                    headingTimed={headingTiming.isTimed}
                     liveMediaLoop={isLiveMediaLoop}
                     animateWordmark={isPlaying && (draft.enableMotion !== false || Boolean(draft.sheenCues?.length))}
                     wordmarkStartTime={draft.enableMotion !== false || Boolean(draft.sheenCues?.length) ? currentTime : 0}

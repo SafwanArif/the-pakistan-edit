@@ -5,24 +5,40 @@ import {
     autoPadToMonetisationThreshold,
     calculatePsychologyPacedScenes,
     canCarryOutroAudio,
+    hasOutroAudioSource,
     ensureUniqueSceneIds,
+    evaluateHeadingPresence,
     evaluateOutroAudioGain,
     evaluateSceneTransition,
+    formatHeadingTimingLabel,
     getActiveSceneAtTime,
     getBodyMediaSlices,
     getHookTransitionFade,
+    getLastVisibleScene,
     getMasterClipDuration,
     getSceneBoundaries,
+    getSceneMediaSpans,
     getSceneRoleLabel,
     getTimelineStructure,
+    getTotalVideoDuration,
+    getVisibleSceneCount,
     isSharedReHookScene,
+    mapBodyTimelineToHookTarget,
     mapBodyTimelineToSourceOffset,
     mapSourceOffsetToBodyTimeline,
+    materializeVisibleExportScenes,
+    moveBodyScene,
     resolveAudioBoundaryModes,
+    resolveEffectiveSceneMedia,
+    resolveHookLinkedScene,
     resolveOutroAudioFadeSec,
+    resolveOutroCarryMaxDur,
     resolveOutroCarryPlayableDur,
+    resolveQuantizedExportTimeline,
     resolveSceneFade,
+    resolveSceneHeadingTiming,
     setSceneClipStartOffset,
+    wrapMediaToLoopAnchor,
 } from "../sceneTimeline";
 import {
     getNativeFrameInfo,
@@ -555,6 +571,9 @@ describe("parseScrubPillInput (Bug #7 regression)", () => {
         expect(parseScrubPillInput("120.6%", 50, 200)).toBe(121);
         expect(parseScrubPillInput("9999ms", 100, 2000)).toBe(2000);
         expect(parseScrubPillInput("-500%", 0, 100)).toBe(0);
+        expect(parseScrubPillInput("5.5s", 0.2, 10, 0.1)).toBe(5.5);
+        expect(parseScrubPillInput("5.54s", 0.2, 10, 0.1)).toBe(5.5);
+        expect(parseScrubPillInput("99s", 0.2, 8, 0.1)).toBe(8);
     });
 
     it("rejects empty, unit-only, non-finite, and malformed text inputs", () => {
@@ -599,10 +618,10 @@ describe("Portion D Stage 2 regressions (Bugs #10, #12, #26)", () => {
                 { id: "angle", title: "A", subtitle: "", duration: 15 },
             ],
         });
-        expect(resolveSceneSubtitleSeekTime(draft, { start: 35, end: 50 }, 15, 8, 10, 0)).toBe(38);
-        expect(resolveSceneSubtitleSeekTime(draft, { start: 25, end: 40 }, 15, 4, 10, 0)).toBe(34);
-        expect(resolveSceneSubtitleSeekTime(draft, { start: 25, end: 40 }, 15, 24, 10, 0)).toBe(25);
-        expect(resolveSceneSubtitleSeekTime(draft, { start: 0, end: 10 }, 10, 15, 10, 0)).toBeCloseTo(9.95, 4);
+        expect(resolveSceneSubtitleSeekTime(draft, { start: 35, end: 50 }, 15, 8, 0)).toBe(38);
+        expect(resolveSceneSubtitleSeekTime(draft, { start: 25, end: 40 }, 15, 4, 0)).toBe(34);
+        expect(resolveSceneSubtitleSeekTime(draft, { start: 25, end: 40 }, 15, 24, 0)).toBe(25);
+        expect(resolveSceneSubtitleSeekTime(draft, { start: 0, end: 10 }, 10, 15, 0)).toBeCloseTo(9.95, 4);
     });
 });
 
@@ -1474,6 +1493,7 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
 
     it("evaluates Outro audio carry eligibility, equal-power tail fade presets, and zero-dip last-scene boundary handoff", () => {
         const disabledDraft = makeDraft({ videoUrl: "/api/video/ingest?id=master.mp4", enableOutro: true, outroAudioCarry: false });
+        expect(hasOutroAudioSource(disabledDraft)).toBe(true);
         expect(canCarryOutroAudio(disabledDraft)).toBe(false);
 
         const mutedLastDraft = makeDraft({
@@ -1485,6 +1505,7 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
                 { id: "s2", title: "Story", duration: 10, muteAudio: true },
             ],
         });
+        expect(hasOutroAudioSource(mutedLastDraft)).toBe(false);
         expect(canCarryOutroAudio(mutedLastDraft)).toBe(false);
 
         const photoLastDraft = makeDraft({
@@ -1496,6 +1517,7 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
                 { id: "s2", title: "Photo", duration: 4, mediaType: "image", mediaUrl: "/photo.jpg" },
             ],
         });
+        expect(hasOutroAudioSource(photoLastDraft)).toBe(false);
         expect(canCarryOutroAudio(photoLastDraft)).toBe(false);
 
         const carryDraft = makeDraft({
@@ -1553,5 +1575,306 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         });
         expect(resolveOutroCarryPlayableDur(exactEndDraft)).toBe(0);
         expect(evaluateOutroAudioGain(exactEndDraft, 14.5)).toBe(0);
+
+        // User-trimmed outroAudioDuration (5.5s on an 8s Outro with 10s left) holds 0..4.0s, fades 4.0..5.5s, silences 5.5..8.0s
+        const trimmedDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            videoDuration: 24,
+            enableOutro: true,
+            outroDuration: 8,
+            outroAudioCarry: true,
+            outroAudioFade: "fade-1.5",
+            outroAudioDuration: 5.5,
+            scenes: [
+                { id: "s1", title: "Hook", duration: 4 },
+                { id: "s2", title: "Story", duration: 10 },
+            ],
+        });
+        expect(resolveOutroCarryMaxDur(trimmedDraft)).toBeCloseTo(8.0, 5);
+        expect(resolveOutroCarryPlayableDur(trimmedDraft)).toBeCloseTo(5.5, 5);
+        expect(evaluateOutroAudioGain(trimmedDraft, 14.0)).toBe(1);
+        expect(evaluateOutroAudioGain(trimmedDraft, 18.0)).toBe(1);
+        expect(evaluateOutroAudioGain(trimmedDraft, 18.75)).toBeCloseTo(0.5, 4);
+        expect(evaluateOutroAudioGain(trimmedDraft, 19.5)).toBe(0);
+        expect(evaluateOutroAudioGain(trimmedDraft, 21.0)).toBe(0);
+
+        // Trimmed outroAudioDuration safely clamps when clip has less remaining audio than requested
+        const clampedTrimDraft = makeDraft({
+            ...trimmedDraft,
+            videoDuration: 17,
+        });
+        expect(resolveOutroCarryMaxDur(clampedTrimDraft)).toBeCloseTo(3.0, 5);
+        expect(resolveOutroCarryPlayableDur(clampedTrimDraft)).toBeCloseTo(3.0, 5);
+    });
+
+    it("supports timeline-wide Hook dragging across Master and custom uploaded video cards", () => {
+        const scenes = [
+            { id: "scene-1", title: "Hook", duration: 4 },
+            { id: "scene-2", title: "Story", duration: 20, clipStartOffset: 10 }, // Master [4..24] -> media [10..30]
+            { id: "scene-photo", title: "Photo", duration: 6, mediaType: "image" as const, mediaUrl: "data:image/png;base64,AA==" }, // [24..30] skipped
+            {
+                id: "angle-custom",
+                title: "Angle",
+                duration: 15,
+                mediaUrl: "/api/video/ingest?id=custom-angle.mp4",
+                mediaDuration: 25,
+                clipStartOffset: 3, // Custom [30..45] -> media [3..18]
+            },
+        ];
+
+        const slices = getBodyMediaSlices(scenes, 120);
+        expect(slices).toHaveLength(2);
+        expect(slices[1]).toEqual({
+            timelineStart: 30,
+            timelineEnd: 45,
+            mediaStart: 3,
+            mediaEnd: 18,
+            sourceSceneId: "angle-custom",
+        });
+
+        // Dragging into Story resolves Master offset (no sourceSceneId)
+        expect(mapBodyTimelineToHookTarget(slices, 14, 116, 4, undefined, scenes)).toEqual({ offset: 20 });
+
+        // Dragging across photo gap into custom angle links sourceSceneId + exact local media offset
+        expect(mapBodyTimelineToHookTarget(slices, 34, 116, 4, undefined, scenes)).toEqual({
+            offset: 7,
+            sourceSceneId: "angle-custom",
+        });
+
+        // Visual span lookup maps linked Hook back onto custom angle card on timeline
+        expect(mapSourceOffsetToBodyTimeline(slices, 7, 4, "angle-custom")).toEqual({
+            timelineStart: 34,
+            visibleDuration: 4,
+            inRange: true,
+        });
+
+        const baseDraft = makeDraft({ videoDuration: 120, scenes });
+        const linkedDraft = setSceneClipStartOffset(baseDraft, 0, 7, { hookSourceSceneId: "angle-custom" });
+        expect(linkedDraft.scenes[0]?.hookSourceSceneId).toBe("angle-custom");
+        expect(linkedDraft.scenes[0]?.clipStartOffset).toBe(7);
+        expect(resolveHookLinkedScene(linkedDraft.scenes, linkedDraft.scenes[0])?.id).toBe("angle-custom");
+        expect(resolveEffectiveSceneMedia(linkedDraft.scenes, linkedDraft.scenes[0])).toMatchObject({
+            mediaUrl: "/api/video/ingest?id=custom-angle.mp4",
+            isCustomVideo: true,
+        });
+        expect(getTimelineStructure(linkedDraft.scenes).hasPreStoryCut).toBe(true);
+
+        // Dragging back onto Master clears hookSourceSceneId cleanly
+        const relinkedMaster = setSceneClipStartOffset(linkedDraft, 0, 20, { hookSourceSceneId: null });
+        expect(relinkedMaster.scenes[0]?.hookSourceSceneId).toBeUndefined();
+        expect(relinkedMaster.scenes[0]?.clipStartOffset).toBe(20);
+    });
+
+    it("reorders body cards with moveBodyScene, locks implicit Master offsets, ripples cues, and preserves hookSourceSceneId", () => {
+        const initial = makeDraft({
+            videoDuration: 120,
+            keyframes: [{ id: "kf-angle", time: 27, zoom: 120, posX: 40, easing: "smooth" }], // 3s into 03. ANGLE (t=24..34)
+            starCues: [{ id: "sc-1", time: 26 }], // 2s into 03. ANGLE
+            sheenCues: [{ id: "sh-1", time: 28, direction: "rtl" }], // 4s into 03. ANGLE
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 5, hookSourceSceneId: "angle-new" },
+                { id: "scene-2", title: "Story", duration: 20 }, // implicit Master start = 0
+                {
+                    id: "angle-new",
+                    title: "Angle",
+                    duration: 10,
+                    mediaUrl: "/api/video/ingest?id=new.mp4",
+                    mediaDuration: 20,
+                    clipStartOffset: 2,
+                },
+            ],
+        });
+
+        // Hook (idx 0) cannot be moved or displaced
+        expect(moveBodyScene(initial, 0, 1)).toBe(initial);
+        expect(moveBodyScene(initial, 1, -1)).toBe(initial);
+
+        // Move 03. ANGLE up into slot 1 (plays right after Hook)
+        const movedUp = moveBodyScene(initial, 2, -1);
+        expect(movedUp.scenes.map((s) => s.id)).toEqual(["scene-1", "angle-new", "scene-2"]);
+        expect(getSceneRoleLabel(movedUp.scenes, 1)).toBe("02. STORY");
+        expect(getSceneRoleLabel(movedUp.scenes, 2)).toBe("03. ANGLE");
+        // Master card froze its implicit start (0s) so its playback position stays exact
+        expect(movedUp.scenes[2]?.clipStartOffset).toBe(0);
+        // Keyframe & star/sheen cues traveled cleanly with angle-new (24->4, so -20s shift)
+        expect(movedUp.keyframes?.[0]?.time).toBeCloseTo(7, 5);
+        expect(movedUp.starCues?.[0]?.time).toBeCloseTo(6, 5);
+        expect(movedUp.sheenCues?.[0]?.time).toBeCloseTo(8, 5);
+        // Hook's link to angle-new stays intact across reorders
+        expect(resolveHookLinkedScene(movedUp.scenes, movedUp.scenes[0])?.id).toBe("angle-new");
+
+        // Moving an untrimmed 03. ANGLE (Master card whose derived tail sits near EOF) up above a full-length 02. STORY must keep its offset unset (starts at 0s, never frozen at tail EOF)
+        const untrimmedAngleDraft = makeDraft({
+            videoDuration: 50.1,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 10, clipStartOffset: 2.21 },
+                { id: "scene-2", title: "Story", duration: 37.7, clipStartOffset: 12.22 },
+                { id: "scene-3", title: "Angle", duration: 15 },
+            ],
+        });
+        const movedUntrimmed = moveBodyScene(untrimmedAngleDraft, 2, -1);
+        expect(movedUntrimmed.scenes.map((s) => s.id)).toEqual(["scene-1", "scene-3", "scene-2"]);
+        expect(movedUntrimmed.scenes[1]?.clipStartOffset).toBeUndefined();
+        expect(movedUntrimmed.scenes[2]?.clipStartOffset).toBe(12.22);
+    });
+
+    it("hides scenes non-destructively while keeping Hook source footage, subtitles, Outro audio carry, and export parity intact", () => {
+        const hiddenAngleDraft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            videoDuration: 40,
+            enableOutro: true,
+            outroDuration: 5,
+            outroAudioCarry: true,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 6, clipStartOffset: 2, hookSourceSceneId: "angle-3" },
+                { id: "scene-2", title: "Story", duration: 20, clipStartOffset: 0 },
+                {
+                    id: "angle-3",
+                    title: "Hidden Angle",
+                    duration: 15,
+                    hidden: true,
+                    mediaUrl: "/api/video/ingest?id=broll.mp4",
+                    mediaDuration: 25,
+                    clipStartOffset: 4,
+                    subtitles: [{ id: "br-1", start: 2, end: 5, text: "B-roll line" }],
+                },
+            ],
+        });
+
+        expect(getVisibleSceneCount(hiddenAngleDraft.scenes)).toBe(2);
+        expect(getLastVisibleScene(hiddenAngleDraft.scenes)?.scene.id).toBe("scene-2");
+        expect(getTotalVideoDuration(hiddenAngleDraft)).toBe(31); // 6 + 20 + 5 (15s hidden angle excluded)
+        expect(getBodyMediaSlices(hiddenAngleDraft.scenes, 40).some((sl) => sl.sourceSceneId === "angle-3")).toBe(false);
+
+        // Playback jumps directly from Story (ends @ 26s) to Outro, carrying Story audio cleanly
+        expect(getActiveSceneAtTime(hiddenAngleDraft, 25.5).scene?.id).toBe("scene-2");
+        expect(getActiveSceneAtTime(hiddenAngleDraft, 26)).toMatchObject({ isOutro: true });
+        expect(canCarryOutroAudio(hiddenAngleDraft)).toBe(true);
+        expect(resolveOutroCarryPlayableDur(hiddenAngleDraft)).toBe(5);
+
+        // Hook keeps resolving hidden 03. ANGLE footage + subtitles in preview & inlines them for FFmpeg export
+        expect(resolveHookLinkedScene(hiddenAngleDraft.scenes, hiddenAngleDraft.scenes[0])?.id).toBe("angle-3");
+        expect(resolveEffectiveSceneMedia(hiddenAngleDraft.scenes, hiddenAngleDraft.scenes[0]).mediaUrl).toBe("/api/video/ingest?id=broll.mp4");
+        expect(projectSubtitlesToTimeline(hiddenAngleDraft).map((s) => ({ start: s.start, end: s.end, text: s.text }))).toEqual([
+            { start: 0, end: 3, text: "B-roll line" },
+        ]);
+
+        const visibleExport = materializeVisibleExportScenes(hiddenAngleDraft.scenes);
+        expect(visibleExport.map((s) => s.id)).toEqual(["scene-1", "scene-2"]);
+        expect(visibleExport[0]?.mediaUrl).toBe("/api/video/ingest?id=broll.mp4");
+        expect(visibleExport[0]?.hookSourceSceneId).toBeUndefined();
+        expect(visibleExport[0]?.subtitles).toHaveLength(1);
+
+        const quantized = resolveQuantizedExportTimeline(hiddenAngleDraft, { num: 30, den: 1 });
+        expect(quantized.quantizedScenes.map((s) => s.id)).toEqual(["scene-1", "scene-2"]);
+        expect(quantized.totalDuration).toBe(26);
+
+        // Hiding 01. HOOK shifts 02. STORY cleanly to t = 0 across both preview and quantized export
+        const hiddenHookDraft = makeDraft({
+            videoDuration: 40,
+            enableOutro: false,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 6, hidden: true, clipStartOffset: 10 },
+                { id: "scene-2", title: "Story", duration: 20 },
+            ],
+        });
+        expect(getTotalVideoDuration(hiddenHookDraft)).toBe(20);
+        expect(getActiveSceneAtTime(hiddenHookDraft, 0).scene?.id).toBe("scene-2");
+        expect(timelineTimeToMediaTime(hiddenHookDraft, 5)).toBe(5);
+        const hiddenHookExport = resolveQuantizedExportTimeline(hiddenHookDraft, { num: 30, den: 1 });
+        expect(hiddenHookExport.quantizedScenes.map((s) => s.id)).toEqual(["scene-2"]);
+        expect(hiddenHookExport.quantizedScenes[0]?.clipStartOffset).toBe(0);
+    });
+
+    it("resolves per-scene heading IN/OUT timing and Editorial Lift / Dissolve / Cut curves cleanly", () => {
+        // Default untimed card stays visible at 100% across full card duration
+        const untimed = { duration: 10 };
+        expect(resolveSceneHeadingTiming(untimed)).toMatchObject({ isTimed: false, start: 0, end: 10, inDur: 0, outDur: 0, style: "lift" });
+        expect(formatHeadingTimingLabel(untimed)).toBe("FULL");
+        expect(evaluateHeadingPresence(untimed, 9.5)).toEqual({ opacity: 1, translateY: 0, visible: true });
+
+        // 10s Hook with OUT @ 4.5s uses smooth Editorial Lift exit (-10px cosine drift & 0.42s fade-out)
+        const hookOut45 = { duration: 10, headingEnd: 4.5 };
+        expect(formatHeadingTimingLabel(hookOut45)).toBe("0–4.5s");
+        expect(evaluateHeadingPresence(hookOut45, 0)).toEqual({ opacity: 1, translateY: 0, visible: true });
+        expect(evaluateHeadingPresence(hookOut45, 4.0)).toEqual({ opacity: 1, translateY: 0, visible: true });
+        const midExit = evaluateHeadingPresence(hookOut45, 4.29);
+        expect(midExit.opacity).toBeCloseTo(0.5, 2);
+        expect(midExit.translateY).toBeCloseTo(-5, 1);
+        expect(midExit.visible).toBe(true);
+        expect(evaluateHeadingPresence(hookOut45, 4.51)).toMatchObject({ opacity: 0, visible: false });
+
+        // Delayed IN @ 1s with Editorial Lift enters smoothly (14px -> 0px) then exits cleanly
+        const delayedIn = { duration: 10, headingStart: 1, headingEnd: 5 };
+        expect(formatHeadingTimingLabel(delayedIn)).toBe("1–5s");
+        expect(evaluateHeadingPresence(delayedIn, 0.5)).toMatchObject({ opacity: 0, visible: false });
+        const midEnter = evaluateHeadingPresence(delayedIn, 1.19);
+        expect(midEnter.opacity).toBeCloseTo(0.5, 2);
+        expect(midEnter.translateY).toBeGreaterThan(0);
+        expect(evaluateHeadingPresence(delayedIn, 2.0)).toEqual({ opacity: 1, translateY: 0, visible: true });
+
+        // Dissolve keeps translateY = 0; Cut skips enter/exit fades completely
+        const dissolve = { duration: 10, headingStart: 1, headingEnd: 5, headingTransition: "dissolve" as const };
+        expect(evaluateHeadingPresence(dissolve, 1.19).translateY).toBe(0);
+        expect(evaluateHeadingPresence(dissolve, 1.19).opacity).toBeCloseTo(0.5, 2);
+        const cut = { duration: 10, headingStart: 1, headingEnd: 5, headingTransition: "cut" as const };
+        expect(resolveSceneHeadingTiming(cut)).toMatchObject({ inDur: 0, outDur: 0 });
+        expect(evaluateHeadingPresence(cut, 0.99)).toMatchObject({ opacity: 0, visible: false });
+        expect(evaluateHeadingPresence(cut, 1.0)).toEqual({ opacity: 1, translateY: 0, visible: true });
+        expect(evaluateHeadingPresence(cut, 5.0)).toMatchObject({ opacity: 0, visible: false });
+
+        // Shrinking card duration below headingEnd clamps cleanly back toward FULL CARD
+        expect(resolveSceneHeadingTiming({ duration: 4, headingEnd: 6 })).toMatchObject({ isTimed: false, end: 4 });
+    });
+
+    it("preserves continuous Angle loop anchors, freezes fade modes, isolates custom Story offsets, and inherits hidden Hook heading timing", () => {
+        const draft = makeDraft({
+            videoUrl: "/api/video/ingest?id=master.mp4",
+            videoDuration: 40,
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 6, hidden: true, headingStart: 0.5, headingEnd: 4, headingTransition: "dissolve" },
+                { id: "rehook-2", title: "", duration: 4, shareHookText: true },
+                { id: "scene-3", title: "Custom Story", duration: 10, mediaUrl: "/api/video/ingest?id=broll.mp4", mediaDuration: 15, clipStartOffset: 12 },
+                { id: "scene-4", title: "Angle A", duration: 8 },
+                { id: "scene-5", title: "Angle B", duration: 8 },
+            ],
+        });
+        const struct = getTimelineStructure(draft.scenes);
+        expect(struct.storyOffset).toBe(0); // custom Story offset must NOT poison Master storyOffset
+
+        const materialized = resolveQuantizedExportTimeline(draft, { num: 30, den: 1 }).quantizedScenes;
+        expect(materialized.map((s) => s.id)).toEqual(["rehook-2", "scene-3", "scene-4", "scene-5"]);
+        expect(materialized[0]).toMatchObject({ headingStart: 0.5, headingEnd: 4, headingTransition: "dissolve", fadeInPreset: "micro" });
+        // Continuous Master continuation Angle B does not get an explicit jump-cut clipStartOffset stamped
+        expect(materialized[3]?.clipStartOffset).toBeUndefined();
+    });
+
+    it("wraps media around loopAnchor with optional exact EOF preservation and guards hidden-Story moves", () => {
+        expect(wrapMediaToLoopAnchor(20, 20, 5, { preserveExactEof: true })).toBe(20);
+        expect(wrapMediaToLoopAnchor(20, 20, 5)).toBeCloseTo(5, 6);
+        expect(wrapMediaToLoopAnchor(22, 20, 5)).toBeCloseTo(7, 6);
+        expect(wrapMediaToLoopAnchor(3, 20, 5)).toBe(3);
+
+        const moveDraft = makeDraft({
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: 4 },
+                { id: "scene-2", title: "Hidden Story", duration: 10, hidden: true },
+                { id: "scene-3", title: "Angle", duration: 8 },
+            ],
+        });
+        expect(moveBodyScene(moveDraft, 2, -1).scenes.map((s) => s.id)).toEqual(["scene-1", "scene-2", "scene-3"]);
+
+        // Hidden gap before an implicit-offset Master Angle preserves Story loopAnchorStart === 5 on export
+        const hiddenGapScenes = [
+            { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 10 },
+            { id: "scene-2", title: "Story", duration: 10, clipStartOffset: 5 },
+            { id: "scene-3", title: "Hidden Angle", duration: 6, hidden: true },
+            { id: "scene-4", title: "Angle", duration: 20 },
+        ];
+        const materialized = materializeVisibleExportScenes(hiddenGapScenes);
+        const angleSpan = getSceneMediaSpans(materialized)[2];
+        expect(materialized[2]?.clipStartOffset).toBe(15);
+        expect(materialized[2]?.exportLoopAnchorOffset).toBe(5);
+        expect(angleSpan?.loopAnchorStart).toBe(5);
     });
 });

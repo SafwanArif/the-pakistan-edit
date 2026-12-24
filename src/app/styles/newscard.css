@@ -98,7 +98,7 @@
     color: var(--ui-text);
     font-family: var(--tpe-font-geist);
   }
-  .tpe-category-tag { line-height: 1.15; letter-spacing: 0.05em; }
+  .tpe-category-tag { line-height: 1.15; letter-spacing: 0.05em; unicode-bidi: plaintext; }
   .tpe-category-pill { letter-spacing: 0.1em; }
 
   .tpe-slash {
@@ -144,7 +144,7 @@
     margin-trim: block;
   }
 
-  :is(.tpe-news-h1, .tpe-news-h3, .tpe-news-content) {
+  :is(.tpe-news-h1, .tpe-news-h3, .tpe-news-content, .tpe-video-subtitle) {
     overflow-wrap: anywhere;
     hyphens: manual;
     unicode-bidi: plaintext;
@@ -230,6 +230,7 @@
     font-size: 11px;
     font-weight: 500;
     color: oklch(from var(--ui-text) l c h / 0.6);
+    unicode-bidi: plaintext;
   }
 
   .tpe-meta-label {
@@ -269,7 +270,7 @@
   .tpe-video-stage {
     background: #000000;
     &[data-transparent="true"] { background: transparent; }
-    &[data-hidden="true"] { visibility: hidden; pointer-events: none; }
+    &[data-hidden="true"] { opacity: 0; visibility: hidden; pointer-events: none; }
   }
   .tpe-video-top-scrim {
     position: absolute; inset-block-start: 0; inset-inline: 0; block-size: 15%;
@@ -283,12 +284,13 @@
     &[data-transparent="true"] { background: transparent; }
   }
   .tpe-video-play-badge {
-    position: absolute; z-index: 15; pointer-events: none; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px);
+    position: absolute; z-index: 18; pointer-events: none; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px);
     border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 50%; display: flex; align-items: center; justify-content: center;
     color: #fff; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6); inline-size: 80px; block-size: 80px; inset: 0; margin: auto;
     :scope[data-ratio="4:5"] & { inline-size: 68px; block-size: 68px; inset: auto; inset-inline: 0; margin-inline: auto; }
   }
   .tpe-video-fade-overlay { position: absolute; inset: -2px; background-color: #000000; pointer-events: none; z-index: 5; }
+  .tpe-video-heading-layer { pointer-events: none; z-index: 9; }
   .tpe-video-empty-state {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
     text-align: center; padding-inline: 60px; font-size: 20px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;
@@ -325,8 +327,8 @@
   .tpe-video-subtitle-wrap { position: absolute; display: flex; justify-content: center; pointer-events: none; z-index: 15; }
   .tpe-video-caption {
     font-weight: 700; line-height: 1.25; letter-spacing: 0.4px; text-align: center; text-wrap: balance; white-space: pre-line; unicode-bidi: plaintext;
-    &[data-backdrop="none"] { padding: 0 10px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
-    &[data-backdrop="shadow"] { padding: 0 10px; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95), 0 0 18px rgba(0, 0, 0, 0.85), -1px -1px 0 rgba(0, 0, 0, 0.75), 1px 1px 0 rgba(0, 0, 0, 0.75); }
+    &[data-backdrop="none"] { padding: 0 10px; text-shadow: 0 0 2px rgba(0, 0, 0, 0.24), 0 1.5px 4px rgba(0, 0, 0, 0.56); }
+    &[data-backdrop="shadow"] { padding: 0 10px; text-shadow: -1px -1px 1px rgba(0, 0, 0, 0.84), 1px -1px 1px rgba(0, 0, 0, 0.84), -1px 1px 1px rgba(0, 0, 0, 0.84), 1px 1px 1px rgba(0, 0, 0, 0.84), 0 2px 6px rgba(0, 0, 0, 0.88), 0 0 18px rgba(0, 0, 0, 0.78); }
     &[data-backdrop="glass"] { padding: 10px 20px; border-radius: 10px; background: rgba(0, 0, 0, 0.52); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
     &[data-backdrop="pill"] { padding: 10px 20px; border-radius: 10px; background: rgba(0, 0, 0, 0.86); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); }
   }

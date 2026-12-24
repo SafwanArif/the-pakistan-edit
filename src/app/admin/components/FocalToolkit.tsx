@@ -79,7 +79,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
 
     const handleCycleSnap = () => {
         const currentMode = asset.snapMode || 'height';
-        const next = SNAP_MODES[(SNAP_MODES.indexOf(currentMode) + 1) % SNAP_MODES.length]!;
+        const next = SNAP_MODES[(SNAP_MODES.indexOf(currentMode) + 1) % SNAP_MODES.length] ?? 'height';
         updateDraft(DraftResolver.patchSlide(currentStep, {
             snapMode: next,
             imageZoom: 100,
@@ -164,10 +164,10 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
             >
                 {hudPop.open && hasImage && (
                     <div className="tpe-hud-grid">
-                        <FocalSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} defaultValue={100} field="imageZoom" unit="%" onChange={handleSliderChange} />
-                        <FocalSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} defaultValue={50} field="imagePosX" onChange={handleSliderChange} />
-                        <FocalSlider label="PAN Y" min={0} max={100} value={asset.imagePosY ?? 50} defaultValue={50} field="imagePosY" onChange={handleSliderChange} />
-                        <FocalSlider label="PAN Y (FB)" min={0} max={100} value={asset.imagePosY_Square ?? asset.imagePosY ?? 50} defaultValue={50} field="imagePosY_Square" onChange={handleSliderChange} />
+                        <FocalSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} defaultValue={100} field="imageZoom" unit="%" resetKey={`${currentStep}:${asset.imageZoom ?? 100}`} onChange={handleSliderChange} />
+                        <FocalSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} defaultValue={50} field="imagePosX" resetKey={`${currentStep}:${asset.imagePosX ?? 50}`} onChange={handleSliderChange} />
+                        <FocalSlider label="PAN Y" min={0} max={100} value={asset.imagePosY ?? 50} defaultValue={50} field="imagePosY" resetKey={`${currentStep}:${asset.imagePosY ?? 50}`} onChange={handleSliderChange} />
+                        <FocalSlider label="PAN Y (FB)" min={0} max={100} value={asset.imagePosY_Square ?? asset.imagePosY ?? 50} defaultValue={50} field="imagePosY_Square" resetKey={`${currentStep}:${asset.imagePosY_Square ?? asset.imagePosY ?? 50}`} onChange={handleSliderChange} />
 
                         <div className="tpe-flex-row tpe-focal-snap-wrap">
                             <button
@@ -179,7 +179,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                             >
                                 {currentSnapMode === 'width' ? <FitWidthIcon /> : currentSnapMode === 'grid' ? <CoverGridIcon /> : <FitHeightIcon />}
                             </button>
-                            <span className="focal-slider-label">{SNAP_MODE_LABELS[currentSnapMode]}</span>
+                            <span className="tpe-focal-snap-label">{SNAP_MODE_LABELS[currentSnapMode]}</span>
                         </div>
                     </div>
                 )}

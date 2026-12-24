@@ -18,12 +18,21 @@ interface ScrubPillSliderProps {
     accentColor?: string;
     width?: string;
     height?: string;
+    resetKey?: string | number;
     title?: string;
     onChange: (next: number) => void;
 }
 
-const snapToStep = (raw: number, min: number, max: number, step: number): number =>
-    step > 1 ? clamp(min + Math.round((raw - min) / step) * step, min, max) : Math.round(raw);
+const getStepDecimals = (step: number): number =>
+    step > 0 && step < 1 ? Math.min(3, Math.ceil(-Math.log10(step) - 1e-9)) : 0;
+
+const snapToStep = (raw: number, min: number, max: number, step: number): number => {
+    const clamped = clamp(raw, min, max);
+    if (!Number.isFinite(step) || step <= 0 || step === 1) return Math.round(clamped);
+    const decimals = getStepDecimals(step);
+    if (decimals > 0) return Number(clamp(Math.round(clamped / step) * step, min, max).toFixed(decimals));
+    return clamp(min + Math.round((clamped - min) / step) * step, min, max);
+};
 
 /** Parses typed scrub-pill input, stripping unit suffixes (`ms`, `px`, `%`, `s`), clamping to `[min, max]`, and snapping to `step`. */
 export function parseScrubPillInput(raw: string, min: number, max: number, step = 1): number | null {
@@ -46,6 +55,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
     accentColor = "var(--ui-accent)",
     width = "96px",
     height = "24px",
+    resetKey,
     title,
     onChange,
 }) => {
@@ -54,19 +64,21 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
     const dragRef = useRef<{ pointerId: number; startX: number; startVal: number; lastEmitted: number; moved: boolean; lastShift: boolean } | null>(null);
 
     const safeVal = Number.isFinite(value) ? clamp(value, min, max) : min;
-    const roundedVal = Math.round(safeVal);
-    const span = Math.max(1, max - min);
+    const decimals = getStepDecimals(step);
+    const displayVal = snapToStep(safeVal, min, max, step);
+    const formattedVal = decimals > 0 ? displayVal.toFixed(decimals) : String(displayVal);
+    const span = Math.max(step > 0 ? step : 1, max - min);
     const dragSpan = Math.min(span, step * 100);
-    const pct = clamp(((roundedVal - min) / span) * 100, 0, 100);
+    const pct = max <= min ? 100 : clamp(((displayVal - min) / span) * 100, 0, 100);
     const pillStyle = { width, height, "--pill-accent": accentColor } as React.CSSProperties;
-    const resetVal = defaultValue !== undefined ? clamp(defaultValue, min, max) : undefined;
+    const resetVal = defaultValue !== undefined ? snapToStep(defaultValue, min, max, step) : undefined;
 
     const scheduleFocus = useSafeRaf();
     const buffered = useBufferedInput({
-        resetKey: disabled ? 1 : 0,
+        resetKey: disabled ? "disabled" : (resetKey ?? 0),
         onCommit: (raw) => {
             const parsed = parseScrubPillInput(raw, min, max, step);
-            if (parsed !== null && parsed !== roundedVal) onChange(parsed);
+            if (parsed !== null && parsed !== displayVal) onChange(parsed);
         },
         onExit: () => scheduleFocus(() => pillRef.current?.focus()),
     });
@@ -112,8 +124,8 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
             aria-disabled={disabled || undefined}
             aria-valuemin={min}
             aria-valuemax={max}
-            aria-valuenow={roundedVal}
-            aria-valuetext={`${roundedVal}${unit}`}
+            aria-valuenow={displayVal}
+            aria-valuetext={`${formattedVal}${unit}`}
             className="tpe-scrubber tpe-scrub-pill"
             data-dragging={isDragging}
             data-disabled={disabled || undefined}
@@ -122,7 +134,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
             onPointerDown={(e) => {
                 if (disabled || !isPrimaryPointer(e) || dragRef.current) return;
                 safeSetPointerCapture(e.currentTarget, e.pointerId);
-                dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startVal: safeVal, lastEmitted: roundedVal, moved: false, lastShift: e.shiftKey };
+                dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startVal: safeVal, lastEmitted: displayVal, moved: false, lastShift: e.shiftKey };
             }}
             onPointerMove={(e) => {
                 const state = dragRef.current;
@@ -156,9 +168,9 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
                 safeReleasePointerCapture(e.currentTarget, e.pointerId);
                 if (!state.moved) {
                     if (e.altKey && resetVal !== undefined) {
-                        if (resetVal !== roundedVal) onChange(resetVal);
+                        if (resetVal !== displayVal) onChange(resetVal);
                     } else {
-                        buffered.startEdit(String(roundedVal));
+                        buffered.startEdit(formattedVal);
                     }
                 }
             }}
@@ -168,13 +180,14 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
                 if (disabled) return;
                 if (e.key === "Enter") {
                     e.preventDefault();
-                    buffered.startEdit(String(roundedVal));
+                    buffered.startEdit(formattedVal);
                     return;
                 }
-                const next = resolveSliderKeyValue(e, roundedVal, min, max, step, step * 5, resetVal);
-                if (next === null) return;
+                const rawNext = resolveSliderKeyValue(e, displayVal, min, max, step, step * 5, resetVal);
+                if (rawNext === null) return;
+                const next = snapToStep(rawNext, min, max, step);
                 e.preventDefault();
-                if (next !== roundedVal) onChange(next);
+                if (next !== displayVal) onChange(next);
             }}
         >
             {/* Proportional fill track behind label & readout (GPU scaleX + GPU translate3d edge cap) */}
@@ -187,7 +200,7 @@ export const ScrubPillSlider: React.FC<ScrubPillSliderProps> = ({
             <div className="tpe-scrub-pill-content">
                 <span className="tpe-scrub-pill-label">{label}</span>
                 <span className="tpe-tabular-nums tpe-scrub-pill-val">
-                    {roundedVal}{unit}
+                    {formattedVal}{unit}
                 </span>
             </div>
         </div>

@@ -9,6 +9,8 @@ import {
     type StarHoldFeel,
     DEFAULT_STAR_CUES,
     formatTimecode,
+    getSceneRoleLabel,
+    getTimelineStructure,
     round2,
 } from "@/types/news";
 import { generateShortId } from "@/utils/idUtils";
@@ -84,11 +86,12 @@ const MotionCuePills: React.FC<{
     cues: readonly StarSpinCue[];
     isPlaying: boolean;
     activeDisplayTime: number;
+    liveClock?: LivePlaybackClock;
     defaultDirection?: "ltr" | "rtl";
     onSeekTo: (t: number) => void;
     onToggleDirection?: (id: string) => void;
     onRemove: (id: string) => void;
-}> = ({ label, glyph, noun, cues, isPlaying, activeDisplayTime, defaultDirection = "ltr", onSeekTo, onToggleDirection, onRemove }) => (
+}> = ({ label, glyph, noun, cues, isPlaying, activeDisplayTime, liveClock, defaultDirection = "ltr", onSeekTo, onToggleDirection, onRemove }) => (
     <div className="tpe-flex-row tpe-motion-cue-bar">
         <span className="tpe-motion-cues-label">{label}</span>
         {cues.map((cue) => {
@@ -96,7 +99,7 @@ const MotionCuePills: React.FC<{
             const dir = cue.direction ?? defaultDirection;
             return (
                 <div key={cue.id} className="tpe-flex-row tpe-tabular-nums tpe-motion-cue-pill" data-near={!isPlaying && Math.abs(cue.time - activeDisplayTime) <= 0.08}>
-                    <button type="button" onClick={() => { if (Math.abs(cue.time - activeDisplayTime) > 0.005) onSeekTo(cue.time); }} title={`Seek to ${noun} at ${tc}`} className="tpe-motion-cue-jump">
+                    <button type="button" onClick={() => { const curT = liveClock ? liveClock.getTime() : activeDisplayTime; if (Math.abs(cue.time - curT) > 0.005) onSeekTo(cue.time); }} title={`Seek to ${noun} at ${tc}`} className="tpe-motion-cue-jump">
                         {glyph} {tc}
                     </button>
                     {onToggleDirection && (
@@ -202,6 +205,8 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
 
     const rawCues = draft.starCues ?? DEFAULT_STAR_CUES;
     const rawSheenCues = draft.sheenCues ?? EMPTY_SHEEN_CUES;
+    const { storyIdx } = getTimelineStructure(draft.scenes);
+    const storyLabel = storyIdx >= 0 ? getSceneRoleLabel(draft.scenes, storyIdx) : "STORY";
     const isLogoOpen = activeAsset === 'logo';
     const isWordmarkOpen = activeAsset === 'wordmark';
     const isProgressOpen = activeAsset === 'progress';
@@ -212,7 +217,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
     const parkedSheenCue = isWordmarkOpen && !isPlaying ? sortedSheenCues.find((c) => Math.abs(c.time - activeDisplayTime) <= 0.08) : undefined;
     const hasHookCue = isLogoOpen && sortedCues.some((c) => c.time <= 0.15);
     const hasStoryCue = isLogoOpen && storyStart > 0.2 && sortedCues.some((c) => Math.abs(c.time - storyStart) <= 0.15);
-    const hasHookSheen = isWordmarkOpen && sortedSheenCues.some((c) => c.time <= 0.15);
+    const hasHookSheen = isWordmarkOpen && sortedSheenCues.some((c) => Math.abs(c.time - 0.7) <= 0.15);
     const hasStorySheen = isWordmarkOpen && storyStart > 0.2 && sortedSheenCues.some((c) => Math.abs(c.time - storyStart) <= 0.15);
 
     const trackStar = isLogoOpen && logoOn;
@@ -221,9 +226,9 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
     useLiveClockEffect(
         isPlaying && (trackStar || trackSheen),
         liveClock,
-        (frame) => {
+        (frame, force) => {
             const tc = formatTimecode(frame.time);
-            if (tc === lastTcRef.current) return;
+            if (!force && tc === lastTcRef.current) return;
             lastTcRef.current = tc;
             if (trackStar) setTextFast(addCueBtnRef.current, `+ ★ AT ${tc}`);
             if (trackSheen) setTextFast(addSheenBtnRef.current, `+ ✦ AT ${tc}`);
@@ -267,7 +272,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
         const sorted = kind === 'star' ? sortedCues : sortedSheenCues;
         const existing = sorted.find((c) => Math.abs(c.time - rounded) <= 0.08);
         if (existing) {
-            if (Math.abs(existing.time - activeDisplayTime) > 0.005) onSeekTo(existing.time);
+            if (Math.abs(existing.time - liveTime()) > 0.005) onSeekTo(existing.time);
             return;
         }
         const cue: StarSpinCue = kind === 'star'
@@ -396,7 +401,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                                     quick0Title="Add gold sheen cue right after intro (00:00.7)"
                                     storyStart={storyStart}
                                     hasStoryCue={hasStorySheen}
-                                    storyTitle={`Add gold sheen cue at Story start (${formatTimecode(storyStart)})`}
+                                    storyTitle={`Add gold sheen cue at ${storyLabel} start (${formatTimecode(storyStart)})`}
                                     defaultDirection={draft.sheenDirection ?? "ltr"}
                                     previewLabel="▶ TEST SHEEN"
                                     previewTitle="Preview gold specular sheen sweep live on the monitor"
@@ -421,7 +426,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                             </div>
 
                             {sortedSheenCues.length > 0 && (
-                                <MotionCuePills label="SHEEN CUES:" glyph="✦" noun="gold sheen cue" cues={sortedSheenCues} isPlaying={isPlaying} activeDisplayTime={activeDisplayTime} defaultDirection={draft.sheenDirection ?? "ltr"} onSeekTo={onSeekTo} onToggleDirection={toggleSheenCueDirection} onRemove={removeSheenCue} />
+                                <MotionCuePills label="SHEEN CUES:" glyph="✦" noun="gold sheen cue" cues={sortedSheenCues} isPlaying={isPlaying} activeDisplayTime={activeDisplayTime} liveClock={liveClock} defaultDirection={draft.sheenDirection ?? "ltr"} onSeekTo={onSeekTo} onToggleDirection={toggleSheenCueDirection} onRemove={removeSheenCue} />
                             )}
                         </>
                     )}
@@ -445,7 +450,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                                         quick0Title="Add star spin cue at 01. Hook start (00:00.0)"
                                         storyStart={storyStart}
                                         hasStoryCue={hasStoryCue}
-                                        storyTitle={`Add star spin cue right at 03. The Story start (${formatTimecode(storyStart)})`}
+                                        storyTitle={`Add star spin cue right at ${storyLabel} start (${formatTimecode(storyStart)})`}
                                         previewLabel="▶ TEST SPIN"
                                         previewTitle="Preview the P. dot → 5-point star → dot animation live right now on the monitor"
                                         onAddCue={() => addCue('star', liveTime())}
@@ -463,7 +468,7 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                             </div>
 
                             {logoOn && sortedCues.length > 0 && (
-                                <MotionCuePills label="STAR CUES:" glyph="★" noun="star cue" cues={sortedCues} isPlaying={isPlaying} activeDisplayTime={activeDisplayTime} onSeekTo={onSeekTo} onRemove={removeCue} />
+                                <MotionCuePills label="STAR CUES:" glyph="★" noun="star cue" cues={sortedCues} isPlaying={isPlaying} activeDisplayTime={activeDisplayTime} liveClock={liveClock} onSeekTo={onSeekTo} onRemove={removeCue} />
                             )}
 
                             {logoOn && (
@@ -480,9 +485,9 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                                         <span className="tpe-motion-col-label">SPIN STYLE</span>
                                         <SnapCap ariaLabel="Star rotation style" value={spinVal >= 0 ? spinVal : 0} options={SPIN_SNAP_OPTIONS} onSelect={onSelectSpinStyle} />
                                     </div>
-                                    <ScrubPillSlider label="MORPH" value={morphMs} min={200} max={1500} step={50} unit="ms" width="110px" height="20px" title="Dot -> Star morph & spin speed in milliseconds (default 450ms)" onChange={onChangeMorph} />
-                                    <ScrubPillSlider label="HOLD" value={holdMs} min={0} max={2500} step={50} unit="ms" width="106px" height="20px" title="How long the 5-point star holds its silhouette before spinning back into the dot" onChange={onChangeHold} />
-                                    <ScrubPillSlider label="SIZE" value={starScale} min={75} max={160} unit="%" width="98px" height="20px" title="5-point star expansion size relative to default" onChange={onChangeScale} />
+                                    <ScrubPillSlider label="MORPH" value={morphMs} defaultValue={450} min={200} max={1500} step={50} unit="ms" width="110px" height="20px" title="Dot -> Star morph & spin speed in milliseconds (default 450ms)" onChange={onChangeMorph} />
+                                    <ScrubPillSlider label="HOLD" value={holdMs} defaultValue={500} min={0} max={2500} step={50} unit="ms" width="106px" height="20px" title="How long the 5-point star holds its silhouette before spinning back into the dot" onChange={onChangeHold} />
+                                    <ScrubPillSlider label="SIZE" value={starScale} defaultValue={100} min={75} max={160} unit="%" width="98px" height="20px" title="5-point star expansion size relative to default" onChange={onChangeScale} />
                                 </div>
                             )}
                         </>

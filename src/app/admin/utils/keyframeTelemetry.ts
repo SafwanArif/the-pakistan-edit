@@ -78,7 +78,7 @@ export function resolveKeyframeJumpStop(
     const sorted = preSorted ? keyframes : ensureSortedKeyframes(keyframes);
     const stops: KeyframeJumpStop[] = [];
     for (const k of sorted) {
-        if (k.easing === "snap" && k.pre?.time !== undefined && k.pre.time < k.time - splitGap) {
+        if (k.easing === "snap" && k.pre?.time !== undefined && Number.isFinite(k.pre.time) && k.pre.time >= 0 && k.pre.time < k.time - splitGap) {
             stops.push({ time: k.pre.time, side: "pre" }, { time: k.time, side: "post" });
         } else {
             stops.push({ time: k.time, side: "post" });
@@ -86,7 +86,20 @@ export function resolveKeyframeJumpStop(
     }
     stops.sort((a, b) => a.time - b.time);
     if (!stops.length) return null;
-    return direction === "prev"
-        ? (stops.findLast((s) => s.time < safeTime - resolvedTol) ?? stops[stops.length - 1] ?? null)
-        : (stops.find((s) => s.time > safeTime + resolvedTol) ?? stops[0] ?? null);
+    if (direction === "prev") {
+        for (let i = stops.length - 1; i >= 0; i--) {
+            const s = stops[i]!;
+            const nextStop = stops[i + 1];
+            const effTol = nextStop ? Math.min(resolvedTol, Math.max(0.001, (nextStop.time - s.time) * 0.45)) : resolvedTol;
+            if (s.time < safeTime - effTol) return s;
+        }
+        return stops[stops.length - 1] ?? null;
+    }
+    for (let i = 0; i < stops.length; i++) {
+        const s = stops[i]!;
+        const prevStop = stops[i - 1];
+        const effTol = prevStop ? Math.min(resolvedTol, Math.max(0.001, (s.time - prevStop.time) * 0.45)) : resolvedTol;
+        if (s.time > safeTime + effTol) return s;
+    }
+    return stops[0] ?? null;
 }

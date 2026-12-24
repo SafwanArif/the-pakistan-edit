@@ -14,6 +14,7 @@ interface ExportOverlayProps {
 /** Full-viewport native top-layer `<dialog>` displaying live export progress bar, cancel, and dismissible error feedback. */
 export const ExportOverlay: React.FC<ExportOverlayProps> = ({ status, percent, detail, onClose, onCancel }) => {
     const dialogRef = useRef<HTMLDialogElement>(null);
+    const programmaticCloseRef = useRef(false);
     const isError = /\b(error|failed|fault|timeout)\b/i.test(status);
     const isComplete = !isError && /\b(complete|success|exported)\b/i.test(status);
     const state = isError ? "error" : isComplete ? "complete" : "active";
@@ -31,7 +32,13 @@ export const ExportOverlay: React.FC<ExportOverlayProps> = ({ status, percent, d
         const dialog = dialogRef.current;
         if (!dialog) return;
         if (!dialog.open) dialog.showModal();
-        return () => { if (dialog.open) dialog.close(); };
+        return () => {
+            if (dialog.open) {
+                programmaticCloseRef.current = true;
+                dialog.close();
+                programmaticCloseRef.current = false;
+            }
+        };
     }, []);
 
     return (
@@ -46,11 +53,12 @@ export const ExportOverlay: React.FC<ExportOverlayProps> = ({ status, percent, d
                 if (isError && onClose) onClose();
             }}
             onClose={() => {
+                if (programmaticCloseRef.current) return;
                 if (isError && onClose) onClose();
             }}
         >
-            <div className="tpe-export-overlay-inner">
-                <TPEVectorLogo scale={1.8} showWordmark={false} />
+            <div className="tpe-export-overlay-inner" tabIndex={-1} autoFocus>
+                <TPEVectorLogo scale={1.8} showWordmark={false} decorative={true} />
                 <div
                     role={isError ? "alert" : "status"}
                     aria-live={isError ? "assertive" : "polite"}

@@ -38,6 +38,11 @@ describe("120Hz zero-allocation helpers", () => {
 
         clock.setTime(4.25);
         expect(clock.getTime()).toBe(4.25);
+        expect(clock.getFrame().zoom).toBeUndefined();
+        expect(clock.getFrame().posX).toBeUndefined();
+        expect(clock.getFrame().isLetterbox).toBeUndefined();
+        clock.setTime(-2);
+        expect(clock.getTime()).toBe(0);
         expect(seen).toEqual([2.5, 3.75]);
 
         unsub();

@@ -81,19 +81,25 @@ export const seekMediaElement = async (
     for (let attempt = 0; attempt < 2; attempt++) {
         if (signal.aborted) return false;
         const alreadySeeking = el.seeking;
-        const waitPromise = waitForMediaEvent(el, ["seeked"], {
-            signal,
+        const attemptAc = new AbortController();
+        const attemptSignal = AbortSignal.any([signal, attemptAc.signal]);
+        const waitPromise = waitForMediaEvent(el, ["seeked", "error", "emptied"], {
+            signal: attemptSignal,
             timeoutMs: safeTimeoutMs,
-            predicate: alreadySeeking
-                ? () => !el.seeking
-                : () => !el.seeking && Math.abs(el.currentTime - safeTarget) <= safeTolerance,
+            predicate: () => !el.seeking,
         });
-        if (!alreadySeeking && !safeSetMediaTime(el, safeTarget)) return false;
+        if (!alreadySeeking && !safeSetMediaTime(el, safeTarget)) {
+            attemptAc.abort();
+            return false;
+        }
         await waitPromise;
-        if (signal.aborted) return false;
-        if (!el.seeking && Math.abs(el.currentTime - safeTarget) <= safeTolerance) return true;
+        attemptAc.abort();
+        if (signal.aborted || el.error || el.readyState < 1) return false;
+        const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : undefined;
+        const clampedAtEof = dur !== undefined && safeTarget >= dur - safeTolerance && Math.abs(el.currentTime - dur) <= Math.max(0.1, safeTolerance);
+        if (!el.seeking && (Math.abs(el.currentTime - safeTarget) <= safeTolerance || clampedAtEof)) return true;
     }
-    return !signal.aborted && !el.seeking;
+    return false;
 };
 
 /** Awaits the next painted video frame via `requestVideoFrameCallback` (auto-cancelling on `signal.abort`). */

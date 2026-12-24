@@ -61,6 +61,7 @@ export const useExportController = () => {
         if (options?.replaceActive) exportAbortRef.current?.abort();
         else if (exportAbortRef.current) return;
 
+        clearAutoTimer();
         const controller = new AbortController();
         exportAbortRef.current = controller;
         setIsExporting(true);

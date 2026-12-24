@@ -9,6 +9,7 @@ interface StudioShortcutContext {
     onFrameStep?: (direction: -1 | 1) => void;
     onUndo?: () => void;
     onRedo?: () => void;
+    onSaveProject?: () => void;
     onToggleToolTab: (tab: "keyframes" | "subtitles" | "motion") => void;
     sceneStarts: number[];
     outroStart: number;
@@ -30,6 +31,10 @@ export const resolveHistoryShortcutAction = (code: string, shiftKey: boolean): "
     if ((code === "KeyZ" && shiftKey) || (code === "KeyY" && !shiftKey)) return "redo";
     return null;
 };
+
+/** Matches `Ctrl/Cmd+S` (without Shift/Alt) for lightweight project download. */
+export const isSaveProjectShortcut = (ctrlOrMeta: boolean, shiftKey: boolean, altKey: boolean, code: string): boolean =>
+    ctrlOrMeta && !shiftKey && !altKey && code === "KeyS";
 
 /** Resolves single-frame stepping shortcuts (`,` back, `.` forward). */
 export const resolveFrameStepDirection = (code: string, shiftKey: boolean): -1 | 1 | null =>
@@ -68,7 +73,14 @@ export const resolveStudioShortcutSeek = (
 /** Attaches global NLE studio keyboard shortcuts once (zero listener churn during 120Hz playback). */
 export const useStudioShortcuts = (ctx: StudioShortcutContext) => {
     const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
-        if (e.defaultPrevented || e.isComposing || e.altKey) return;
+        if (e.defaultPrevented || e.isComposing) return;
+        if (isSaveProjectShortcut(e.ctrlKey || e.metaKey, e.shiftKey, e.altKey, e.code) && ctx.onSaveProject) {
+            if (document.querySelector("dialog[open]")) return;
+            e.preventDefault();
+            if (!e.repeat) ctx.onSaveProject();
+            return;
+        }
+        if (e.altKey) return;
         if (document.querySelector("dialog[open], [popover]:not([popover='manual']):popover-open")) return;
         const target = e.target instanceof HTMLElement ? e.target : null;
         if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return;

@@ -237,4 +237,21 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(getVideoHeadingOffsetY(draft, "9:16")).toBe(-50);
         expect(getVideoHeadingOffsetY({ ...draft, headingOffsetYByRatio: { "4:5": Number.NaN } }, "4:5")).toBe(0);
     });
+
+    it("matches FFmpeg portrait 9:16 cover panY slack in 4:5 and clamps non-finite/out-of-range framing inputs", () => {
+        // Portrait 9:16 in 4:5 has coverH=1920 > containerH=1350, so panY slack exists even at zoom=100%
+        expect(hasVerticalPanSlack("4:5", 9 / 16, 100)).toBe(true);
+        const pTop = compute45FrameLayout(dims45, 9 / 16, { zoom: 100, posX: -50, posY: 50, panY: 0 });
+        const pBtm = compute45FrameLayout(dims45, 9 / 16, { zoom: 100, posX: 150, posY: 50, panY: 100 });
+        expect(pTop.mediaY).toBeCloseTo(0, 4);
+        expect(pBtm.mediaY).toBeCloseTo(-(1920 - 1350), 4);
+        // Full-bleed clamps zoom to [0, 200] and posX to [0, 100]
+        const clamped = computeFullBleedLayout(dims916, 16 / 9, { zoom: Number.NaN, posX: 250, panY: 50 });
+        expect(Number.isFinite(clamped.finalScale)).toBe(true);
+        expect(clamped.finalScale).toBe(1);
+        expect(clamped.panX).toBeCloseTo(computeFullBleedLayout(dims916, 16 / 9, { zoom: 100, posX: 100, panY: 50 }).panX, 4);
+        // computeActiveCropMediaBox ignores non-finite crop metrics
+        const safeBox = computeActiveCropMediaBox(0, 0, 100, 100, 50, 50, Number.NaN, 100, { x: 0, y: 0, width: 50, height: 50 });
+        expect(safeBox).toEqual({ left: 0, top: 0, width: 100, height: 100, originX: 50, originY: 50 });
+    });
 });

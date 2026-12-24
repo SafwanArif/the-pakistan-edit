@@ -77,11 +77,16 @@ const describeSceneChange = (prevScenes: TimelineScene[], nextScenes: TimelineSc
         const ps = prevScenes[i]!;
         if (!nextById.has(ps.id)) return `Deleted ${getSceneRoleLabel(prevScenes, i)}`;
     }
+    if (prevScenes.length === nextScenes.length && prevScenes.some((ps, i) => nextScenes[i]?.id !== ps.id)) {
+        return "Reordered timeline cards";
+    }
     for (let i = 0; i < nextScenes.length; i++) {
         const ns = nextScenes[i]!;
         const ps = prevById.get(ns.id);
         if (!ps || deepEqual(ps, ns)) continue;
         const role = getSceneRoleLabel(nextScenes, i);
+        if (Boolean(ps.hidden) !== Boolean(ns.hidden)) return `${ns.hidden ? "Hid" : "Showed"} ${role}`;
+        if (ps.hookSourceSceneId !== ns.hookSourceSceneId) return `${role} source clip changed`;
         if (ps.duration !== ns.duration) return `${role} duration → ${ns.duration}s`;
         if (ps.clipStartOffset !== ns.clipStartOffset) {
             return ns.clipStartOffset !== undefined ? `${role} in-point → ${formatTimecode(ns.clipStartOffset)}` : `${role} in-point reset`;
@@ -92,6 +97,11 @@ const describeSceneChange = (prevScenes: TimelineScene[], nextScenes: TimelineSc
         if (Boolean(ps.fadeIn) !== Boolean(ns.fadeIn) || Boolean(ps.fadeOut) !== Boolean(ns.fadeOut)
             || ps.fadeInPreset !== ns.fadeInPreset || ps.fadeOutPreset !== ns.fadeOutPreset) {
             return `${role} fade updated`;
+        }
+        if (ps.headingStart !== ns.headingStart || ps.headingEnd !== ns.headingEnd || ps.headingTransition !== ns.headingTransition) {
+            return ns.headingStart === undefined && ns.headingEnd === undefined
+                ? `${role} heading → FULL CARD`
+                : `${role} heading timing updated`;
         }
         if (ps.shareHookText !== ns.shareHookText) return ns.shareHookText === false ? "Un-anchored Re-Hook" : "Anchored Re-Hook";
         if (ps.showSubtitles !== ns.showSubtitles) return `${role} captions ${ns.showSubtitles === false ? "OFF" : "ON"}`;
@@ -142,13 +152,13 @@ const describeSubtitleChange = (prevSubs: readonly SubtitleSegment[], nextSubs: 
 /** Derives a concise human-readable label for a single transition `prev → next` in Video history. */
 export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): string => {
     if (prev.aspectRatio !== next.aspectRatio) return `Aspect ratio → ${next.aspectRatio}`;
-    if (!deepEqual(prev.keyframes ?? [], next.keyframes ?? [])) {
-        const kfMsg = describeKeyframeChange(prev.keyframes ?? [], next.keyframes ?? []);
-        if (kfMsg) return kfMsg;
-    }
     if (!deepEqual(prev.scenes || [], next.scenes || [])) {
         const sceneMsg = describeSceneChange(prev.scenes || [], next.scenes || []);
         if (sceneMsg) return sceneMsg;
+    }
+    if (!deepEqual(prev.keyframes ?? [], next.keyframes ?? [])) {
+        const kfMsg = describeKeyframeChange(prev.keyframes ?? [], next.keyframes ?? []);
+        if (kfMsg) return kfMsg;
     }
     if (prev.headline !== next.headline) return "Headline edited";
     if (prev.subtitle !== next.subtitle) return "Subtitle edited";
@@ -160,9 +170,9 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (prev.outroCta !== next.outroCta) return "Outro statement edited";
     if (prev.outroPrompt !== next.outroPrompt) return "Outro CTA edited";
     if (prev.outroKicker !== next.outroKicker) return "Outro kicker edited";
-    if (prev.outroFiledUnder !== next.outroFiledUnder) return "Outro index edited";
+    if (prev.outroFiledUnder !== next.outroFiledUnder) return "Outro tag bar edited";
     if (prev.outroSheen !== next.outroSheen || prev.outroSheenDirection !== next.outroSheenDirection) return "Outro sheen updated";
-    if (prev.outroAudioCarry !== next.outroAudioCarry || prev.outroAudioFade !== next.outroAudioFade) return "Outro audio updated";
+    if (prev.outroAudioCarry !== next.outroAudioCarry || prev.outroAudioFade !== next.outroAudioFade || prev.outroAudioDuration !== next.outroAudioDuration) return "Outro audio updated";
     if (!deepEqual(prev.subtitles ?? [], next.subtitles ?? [])) return describeSubtitleChange(prev.subtitles ?? [], next.subtitles ?? []);
     if (prev.showSubtitles !== next.showSubtitles || prev.subtitlePosition !== next.subtitlePosition
         || prev.subtitleFontSize !== next.subtitleFontSize || prev.subtitleFont !== next.subtitleFont
@@ -240,17 +250,19 @@ const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
     "category", "headline", "subtitle", "sourceName", "sourcePrefix", "creditName", "creditPrefix",
     "aspectRatio", "headlinePreset", "zoom", "posX", "posY", "volume", "isMuted", "normalizeAudio",
     "gradeGamma", "gradeContrast", "gradeSaturation",
-    "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection", "outroAudioCarry", "outroAudioFade",
-    "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleColor", "subtitleBold", "subtitleGrow", "subtitleSpeakerColor", "subtitleIgnoreSafeZone",
+    "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection", "outroAudioCarry", "outroAudioFade", "outroAudioDuration",
+    "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleColor", "subtitleBold", "subtitleGrow", "subtitleSpeakerColor", "subtitleIgnoreSafeZone", "subtitleTranslation",
     "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
     "starCues", "sheenCues", "sheenDirection", "starMorphDuration", "starHoldDuration", "starScale",
     "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur", "cropBlackBars", "cropBarTrim",
 ];
-const SCENE_KEYS: readonly (keyof TimelineScene)[] = [
-    "title", "subtitle", "duration", "mediaType", "mediaUrl", "mediaName", "mediaDuration",
-    "sourceName", "creditName", "clipStartOffset", "fadeOut", "fadeOutPreset",
-    "fadeIn", "fadeInPreset", "showSubtitles", "shareHookText", "muteAudio", "subtitles", "secondarySubtitles",
-];
+const SCENE_KEY_MAP = {
+    title: true, subtitle: true, duration: true, mediaType: true, mediaUrl: true, mediaName: true, mediaDuration: true,
+    sourceName: true, creditName: true, clipStartOffset: true, exportLoopAnchorOffset: true, hookSourceSceneId: true, fadeOut: true, fadeOutPreset: true,
+    fadeIn: true, fadeInPreset: true, showSubtitles: true, shareHookText: true, muteAudio: true, hidden: true,
+    headingStart: true, headingEnd: true, headingTransition: true, subtitles: true, secondarySubtitles: true,
+} satisfies Record<Exclude<keyof TimelineScene, "id">, true>;
+const SCENE_KEYS = Object.keys(SCENE_KEY_MAP) as (keyof typeof SCENE_KEY_MAP)[];
 
 const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[], nextScenes: TimelineScene[]): TimelineScene[] => {
     const prevById = new Map(prevScenes.map((s, idx) => [s.id, { scene: s, idx }]));
@@ -266,6 +278,16 @@ const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[]
             const origIdx = prevById.get(ps.id)?.idx ?? out.length;
             out.splice(Math.min(origIdx, out.length), 0, ps);
         }
+    }
+
+    const wasPureOrderShift =
+        prevScenes.length === nextScenes.length
+        && prevScenes.length === out.length
+        && prevScenes.every((ps) => out.some((s) => s.id === ps.id))
+        && prevScenes.some((ps, i) => nextScenes[i]?.id !== ps.id);
+    if (wasPureOrderShift) {
+        const curById = new Map(out.map((s) => [s.id, s]));
+        out = prevScenes.map((ps) => curById.get(ps.id)!);
     }
 
     return out.map((cs) => {
@@ -338,9 +360,11 @@ const revertSubtitleList = (
     return out.toSorted((a, b) => a.start - b.start);
 };
 
-const SECONDARY_TRACK_SCALAR_KEYS: readonly (keyof Omit<SecondarySubtitleTrack, "subtitles" | "offsetYByRatio">)[] = [
-    "enabled", "position", "fontSize", "font", "backdrop", "color", "bold", "grow", "speakerColor", "ignoreSafeZone",
-];
+const SECONDARY_TRACK_SCALAR_KEY_MAP = {
+    enabled: true, position: true, fontSize: true, font: true, backdrop: true, color: true,
+    bold: true, grow: true, speakerColor: true, ignoreSafeZone: true, hideOnMaster: true, translation: true,
+} satisfies Record<keyof Omit<SecondarySubtitleTrack, "subtitles" | "offsetYByRatio">, true>;
+const SECONDARY_TRACK_SCALAR_KEYS = Object.keys(SECONDARY_TRACK_SCALAR_KEY_MAP) as (keyof typeof SECONDARY_TRACK_SCALAR_KEY_MAP)[];
 
 const revertRatioNumberMap = (
     curMap: Partial<Record<VideoAspectRatio, number>> | undefined,

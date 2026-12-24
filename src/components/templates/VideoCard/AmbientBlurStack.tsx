@@ -60,7 +60,7 @@ const DIRECTION_STYLES = {
  * 3-tier mirrored ambient colour spill (far 72px, mid 24px, near 3px soft feather) at zIndex 1 behind `<video>`.
  * Each canvas is 384×180 (69,120 px > Chromium's 65,792 px GPU-acceleration threshold) so drawImage stays 100% in VRAM.
  */
-export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = ({
+export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = React.memo(({
     direction,
     translateY,
     visible = true,
@@ -77,13 +77,11 @@ export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = ({
         <div
             ref={wrapperRef}
             aria-hidden="true"
-            style={{
+            style={liveMode ? WRAPPER_BASE_STYLE : {
                 ...WRAPPER_BASE_STYLE,
-                ...(liveMode ? {} : {
-                    transform: `translate3d(0, ${safeTranslateY}px, 0)`,
-                    visibility: visible ? 'visible' : 'hidden',
-                    contentVisibility: visible ? 'visible' : 'hidden',
-                }),
+                transform: `translate3d(0, ${safeTranslateY}px, 0)`,
+                visibility: visible ? 'visible' : 'hidden',
+                contentVisibility: visible ? 'visible' : 'hidden',
             }}
         >
             <canvas ref={farRef} width={384} height={180} style={dirStyles.far} />
@@ -92,4 +90,5 @@ export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = ({
             <div style={dirStyles.scrim} />
         </div>
     );
-};
+});
+AmbientBlurStack.displayName = "AmbientBlurStack";

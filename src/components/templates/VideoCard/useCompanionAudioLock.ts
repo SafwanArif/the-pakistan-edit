@@ -25,10 +25,12 @@ export interface VideoSyncRuntimeCtx {
     draft: VideoDraft;
     videoSrc: string;
     hasVideoElement: boolean;
+    isMasterMedia: boolean;
     isPlaying: boolean;
     isScrubbing: boolean;
     exactScrub?: boolean;
     isOutro: boolean;
+    outroAudioCarry?: boolean;
     playbackMode: 'play-all' | 'loop-angle';
     playbackProfile: PlaybackSyncProfile;
     effectiveMuted: boolean;
@@ -77,10 +79,12 @@ export const useCompanionAudioLock = ({
     const lastVideoRateAdjustAtRef = useRef(0);
     const lastAudioSnapAtRef = useRef(0);
     const consecutiveSnapFramesRef = useRef(0);
+    const monitorHighDriftCountRef = useRef(0);
 
     const resetDriftTrackers = () => {
         audioMasterStartedAtRef.current = 0;
         consecutiveSnapFramesRef.current = 0;
+        monitorHighDriftCountRef.current = 0;
     };
 
     const isDecoupledActive = () =>
@@ -228,10 +232,16 @@ export const useCompanionAudioLock = ({
             ) {
                 const drift = video.currentTime - audio.currentTime;
                 avDiagRef.current.lastAudioDriftMs = Math.round(drift * 1000);
-                if (Math.abs(drift) > 0.5 && performance.now() - lastAudioSnapAtRef.current >= VIDEO_FOLLOW_SNAP_COOLDOWN_MS) {
-                    lastAudioSnapAtRef.current = performance.now();
-                    avDiagRef.current.audioSnaps += 1;
-                    snapAudioToTime(audio, video, video.currentTime);
+                if (Math.abs(drift) > 0.5) {
+                    monitorHighDriftCountRef.current += 1;
+                    if (monitorHighDriftCountRef.current >= 2 && performance.now() - lastAudioSnapAtRef.current >= VIDEO_FOLLOW_SNAP_COOLDOWN_MS) {
+                        monitorHighDriftCountRef.current = 0;
+                        lastAudioSnapAtRef.current = performance.now();
+                        avDiagRef.current.audioSnaps += 1;
+                        snapAudioToTime(audio, video, video.currentTime);
+                    }
+                } else {
+                    monitorHighDriftCountRef.current = 0;
                 }
             }
         }, 250);
@@ -245,7 +255,7 @@ export const useCompanionAudioLock = ({
 
         const stopIfInactive = (): boolean => {
             const liveCtx = ctxRef.current;
-            if (!liveCtx.isPlaying || liveCtx.isScrubbing || liveCtx.isOutro) {
+            if (!liveCtx.isPlaying || liveCtx.isScrubbing || (liveCtx.isOutro && !liveCtx.outroAudioCarry)) {
                 if (!video.paused) video.pause();
                 if (!audio.paused) audio.pause();
                 if (!signal.aborted) engineStateRef.current = 'idle';
@@ -314,7 +324,10 @@ export const useCompanionAudioLock = ({
         } catch (err: unknown) {
             if (!audio.paused) audio.pause();
             if (!signal.aborted) {
-                if (!isAbortError(err)) avDiagRef.current.lastError = formatMediaError(err);
+                if (!isAbortError(err)) {
+                    fallbackOnAudioPlayError(err);
+                    return false;
+                }
                 engineStateRef.current = 'idle';
             }
             return true;

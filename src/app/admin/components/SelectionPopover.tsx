@@ -34,7 +34,7 @@ interface SelectionPopoverProps {
  * 2027 Institutional Standard: SelectionPopover
  * Detached UI element isolated from 120Hz playback ticks via React.memo + discrete activeSceneTime.
  */
-export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
+export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
     postMode,
     carouselDraft,
     onCarouselChange,
@@ -49,15 +49,11 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
     useLayoutEffect(() => {
         const el = popoverRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
-        if (!el) return;
+        if (!el || !isVisible) return;
         try {
-            if (isVisible) {
-                if (!el.matches(":popover-open")) el.showPopover?.();
-            } else if (el.matches(":popover-open")) {
-                el.hidePopover?.();
-            }
+            if (!el.matches(":popover-open")) el.showPopover?.();
         } catch { /* ignore unsupported popover API in tests */ }
-    });
+    }, [isVisible]);
 
     if (!isVisible || !selection) return null;
 
@@ -77,13 +73,13 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
     const inCommandRibbon = selection.ribbonBottom !== null;
     const flipBelow = inCommandRibbon || selection.y < 64;
-    const skyboxTop = inCommandRibbon
-        ? selection.ribbonBottom! + 6
+    const skyboxTop = selection.ribbonBottom !== null
+        ? selection.ribbonBottom + 6
         : (flipBelow ? selection.bottom + 8 : selection.y);
     const skyboxLeft = isMobile
         ? '50%'
         : (typeof window !== 'undefined'
-            ? clamp(selection.x, 180, Math.max(180, window.innerWidth - 180))
+            ? clamp(selection.x, 248, Math.max(248, window.innerWidth - 248))
             : selection.x);
 
     return (
@@ -94,7 +90,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
             aria-label="Text formatting"
             data-editorial-popover="true"
             data-flip={flipBelow ? "below" : "above"}
-            className="tpe-selection-popover tpe-selection-popover-layer"
+            className="tpe-selection-popover"
             style={{ left: skyboxLeft, top: skyboxTop }}
         >
             {FORMAT_BUTTONS.map((btn) => (
@@ -112,4 +108,5 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
             ))}
         </div>
     );
-};
+});
+SelectionPopover.displayName = "SelectionPopover";

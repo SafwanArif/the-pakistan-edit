@@ -6,7 +6,8 @@ import {
 import { compute45BoxHeight, compute45EffScale } from "@/components/templates/VideoCard/videoCardGeometry";
 import {
     getPrimarySubtitleTrack, getSecondarySubtitleTrack, getSubtitleHorizontalMargins, getSubtitleOffsetY,
-    getSubtitleVerticalLayout, isCustomVideoScene, MIN_PROJECTED_CUE_SEC, projectSubtitleListToTimeline, type ResolvedSubtitleTrack,
+    getSubtitleTranslationVerticalLayout, getSubtitleVerticalLayout, isCustomVideoScene, isUrduFontId,
+    MIN_PROJECTED_CUE_SEC, projectSubtitleListToTimeline, type ResolvedSubtitleTrack,
 } from "@/utils/subtitleTimeline";
 import { getDualSpeakerLines, SPEAKER_2_ASS_BGR } from "@/utils/subtitleEditorial";
 
@@ -291,11 +292,13 @@ const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
 const BIDI_WEAK_PREFIX_RE = /^\s*[\d\u0660-\u0669\u06F0-\u06F9\-–—•+("'\[]/;
 
 const ASS_BACKDROP_PRESETS: Record<SubtitleBackdropId, readonly [string, string, number, number, number]> = {
-    none: ["&H80000000", "&H66000000", 1, 1, 0.5],
-    shadow: ["&H55000000", "&H45000000", 1, 1.0, 2.4],
+    none: ["&HD1000000", "&H70000000", 1, 0.5, 1.5],
+    shadow: ["&H28000000", "&H36000000", 1, 1.15, 2.5],
     glass: ["&H78000000", "&H78000000", 3, 14, 0],
     pill: ["&H24000000", "&HC8000000", 3, 14, 0],
 };
+
+const getBackdropPadX = (backdrop: SubtitleBackdropId): number => (backdrop === "glass" || backdrop === "pill" ? 20 : 10);
 
 /** Generates an `.ass` subtitle script aligned to exported timeline scene boundaries (supports primary `CC 1` + secondary `CC 2`). */
 export const buildAssSubtitles = (
@@ -342,7 +345,6 @@ export const buildAssSubtitles = (
         if (!projected.length) continue;
 
         const offsetY = getSubtitleOffsetY(track.offsetYByRatio, ratioKey, track.position);
-        const { marginPx: marginV, assAlignment } = getSubtitleVerticalLayout(ratioKey, track.position, offsetY, track.grow);
         const { left: marginL, right: marginR } = getSubtitleHorizontalMargins(ratioKey, track.ignoreSafeZone);
         const fontOpt = (Object.hasOwn(SUBTITLE_FONT_OPTIONS, track.font) ? SUBTITLE_FONT_OPTIONS[track.font] : undefined)
             ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
@@ -353,20 +355,50 @@ export const buildAssSubtitles = (
         const fontName = fontOpt.assName;
         const nastaliqOpt = SUBTITLE_FONT_OPTIONS["noto-nastaliq"];
         const nastaliqFontSize = Math.round(cssFontSize * (track.bold ? nastaliqOpt.assScale : nastaliqOpt.assRegularScale));
-        const usesDedicatedUrduFont = track.font === "noto-nastaliq" || track.font === "noto-arabic";
+        const usesDedicatedUrduFont = isUrduFontId(track.font);
+        const effectiveParentLineHeight = usesDedicatedUrduFont ? fontOpt.assScale : (track.isUrduTrack ? nastaliqOpt.assScale : fontOpt.assScale);
+        const trackHasTranslations = projected.some((c) => Boolean(c.translation?.trim()));
+        const seamLayout = trackHasTranslations
+            ? getSubtitleTranslationVerticalLayout(ratioKey, track.position, offsetY, cssFontSize, effectiveParentLineHeight, track.translation.gapPx)
+            : null;
+        const { marginPx: marginV, assAlignment } = seamLayout
+            ? seamLayout.parent
+            : getSubtitleVerticalLayout(ratioKey, track.position, offsetY, track.grow);
         const primaryAssBgr = (Object.hasOwn(SUBTITLE_COLOR_OPTIONS, track.color) ? SUBTITLE_COLOR_OPTIONS[track.color] : undefined)?.assBgr
             ?? SUBTITLE_COLOR_OPTIONS.white.assBgr;
         const altAssBgr = track.color === "gold" ? "&H00FFFFFF&" : SPEAKER_2_ASS_BGR;
         const [outlineColor, backColor, borderStyle, outline, shadow] =
             (Object.hasOwn(ASS_BACKDROP_PRESETS, track.backdrop) ? ASS_BACKDROP_PRESETS[track.backdrop] : undefined)
-            ?? ASS_BACKDROP_PRESETS.pill!;
+            ?? ASS_BACKDROP_PRESETS.none!;
         const boldFlag = track.bold ? -1 : 0;
+        const padX = getBackdropPadX(track.backdrop);
 
         styleLines.push(
-            `Style: ${styleName},${fontName},${fontSize},${primaryAssBgr},${primaryAssBgr},${outlineColor},${backColor},${boldFlag},0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${assAlignment},${marginL},${marginR},${marginV},1`
+            `Style: ${styleName},${fontName},${fontSize},${primaryAssBgr},${primaryAssBgr},${outlineColor},${backColor},${boldFlag},0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${assAlignment},${marginL + padX},${marginR + padX},${marginV},1`
         );
 
-        const formatAssLine = (line: string, isSpeaker2: boolean): string => {
+        const trStyleName = `${styleName}Translation`;
+        const trStyle = track.translation;
+        const trFontOpt = (Object.hasOwn(SUBTITLE_FONT_OPTIONS, trStyle.font) ? SUBTITLE_FONT_OPTIONS[trStyle.font] : undefined)
+            ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
+        const trCssFontSize = resolveSubtitleFontSize({ aspectRatio: ratioKey, subtitleFontSize: trStyle.fontSize });
+        const trFontSize = Math.round(trCssFontSize * (trStyle.bold ? trFontOpt.assScale : trFontOpt.assRegularScale));
+        const trNastaliqFontSize = Math.round(trCssFontSize * (trStyle.bold ? nastaliqOpt.assScale : nastaliqOpt.assRegularScale));
+        const trUsesDedicatedUrduFont = isUrduFontId(trStyle.font);
+        if (seamLayout) {
+            const trAssBgr = (Object.hasOwn(SUBTITLE_COLOR_OPTIONS, trStyle.color) ? SUBTITLE_COLOR_OPTIONS[trStyle.color] : undefined)?.assBgr
+                ?? SUBTITLE_COLOR_OPTIONS.white.assBgr;
+            const [trOutCol, trBackCol, trBorderStyle, trOutline, trShadow] =
+                (Object.hasOwn(ASS_BACKDROP_PRESETS, trStyle.backdrop) ? ASS_BACKDROP_PRESETS[trStyle.backdrop] : undefined)
+                ?? ASS_BACKDROP_PRESETS.none!;
+            const trBoldFlag = trStyle.bold ? -1 : 0;
+            const trPadX = getBackdropPadX(trStyle.backdrop);
+            styleLines.push(
+                `Style: ${trStyleName},${trFontOpt.assName},${trFontSize},${trAssBgr},${trAssBgr},${trOutCol},${trBackCol},${trBoldFlag},0,0,0,100,100,0.4,0,${trBorderStyle},${trOutline},${trShadow},${seamLayout.translation.assAlignment},${marginL + trPadX},${marginR + trPadX},${seamLayout.translation.marginPx},1`
+            );
+        }
+
+        const formatAssLine = (line: string, isSpeaker2: boolean, targetBackdrop: SubtitleBackdropId = track.backdrop, usesUrdu = usesDedicatedUrduFont, urFontSz = nastaliqFontSize): string => {
             const hasRtl = URDU_SCRIPT_RE.test(line);
             const bidiLine = hasRtl
                 ? `\u2068${BIDI_WEAK_PREFIX_RE.test(line) ? "\u200F" : ""}${line}\u2069`
@@ -374,10 +406,11 @@ export const buildAssSubtitles = (
             const escaped = escapeAssText(bidiLine);
             const overrideTags: string[] = [];
             if (hasRtl) {
-                if (!usesDedicatedUrduFont) overrideTags.push(`\\fn${nastaliqOpt.assName}\\fs${nastaliqFontSize}`);
+                if (!usesUrdu) overrideTags.push(`\\fn${nastaliqOpt.assName}\\fs${urFontSz}`);
                 overrideTags.push("\\fsp0");
             }
-            if (track.backdrop === "shadow") overrideTags.push("\\blur1.8");
+            if (targetBackdrop === "shadow") overrideTags.push("\\blur2.2");
+            else if (targetBackdrop === "none") overrideTags.push("\\xshad0\\yshad1.5\\blur1.8");
             if (isSpeaker2) overrideTags.push(`\\c${altAssBgr}`);
             const prefix = overrideTags.length ? `{${overrideTags.join("")}}` : "";
             return `${prefix}${escaped}`;
@@ -394,6 +427,11 @@ export const buildAssSubtitles = (
             const tb = formatCueBounds(cue.start, cue.end);
             if (!tb) continue;
             dialogueLines.push(`Dialogue: ${layer},${tb.startStr},${tb.endStr},${styleName},,0,0,0,,${formatCueText(cue.text, cue.speaker)}`);
+            if (seamLayout && cue.translation?.trim()) {
+                dialogueLines.push(
+                    `Dialogue: ${layer},${tb.startStr},${tb.endStr},${trStyleName},,0,0,0,,${formatAssLine(cue.translation.trim(), false, trStyle.backdrop, trUsesDedicatedUrduFont, trNastaliqFontSize)}`
+                );
+            }
         }
     }
 

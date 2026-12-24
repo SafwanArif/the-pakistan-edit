@@ -20,3 +20,14 @@ export const revokeBlobUrl = (url?: string | null): void => {
         URL.revokeObjectURL(url);
     }
 };
+
+/** Extracts the `id` query parameter from a `/api/video/ingest?id=...` or `/api/video/export?id=...` URL safely. */
+export const extractIngestMediaId = (rawUrl?: string | null): string | null => {
+    if (!rawUrl) return null;
+    const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    if (typeof URL === "undefined" || !URL.canParse(rawUrl, base)) return null;
+    const parsed = new URL(rawUrl, base);
+    if (parsed.pathname !== "/api/video/ingest" && parsed.pathname !== "/api/video/export") return null;
+    const id = parsed.searchParams.get("id");
+    return id && id.length > 0 ? id : null;
+};

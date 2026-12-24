@@ -1,18 +1,16 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { del } from "idb-keyval";
 import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
 import { downloadKeyframesJsonFile } from "@/utils/videoKeyframes";
-import { revokeBlobUrl } from "@/utils/idUtils";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHelpers";
-import { deleteServerCachedVideo } from "../utils/serverCapabilities";
 import { STORAGE_KEYS } from "../utils/storageKeys";
-import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar } from "./EditorialTools";
-import { CommandRibbonMenu, type CommandHistoryController } from "./CommandRibbonMenu";
+import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, hidePopover, useNativePopover } from "./EditorialTools";
+import { CommandRibbonMenu, type CommandHistoryController, type CommandProjectController } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
     draft: VideoDraft;
@@ -28,22 +26,22 @@ interface VideoDraftFormProps {
     activeSceneIndex?: number;
     isOutro?: boolean;
     history?: CommandHistoryController;
+    project?: CommandProjectController;
 }
 
 /** Command ribbon interface for Video Post metadata, active scene copy, media upload, and exports. */
 export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
-    draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, history,
+    draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, history, project,
 }) => {
-    const exportMenuId = useId();
     const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
 
-    const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+    const exportPop = useNativePopover();
     const exportMenuRef = useRef<HTMLDivElement>(null);
     const isMountedRef = useRef(true);
     useEffect(() => () => { isMountedRef.current = false; }, []);
     useEffect(() => {
-        if (isExporting && exportMenuRef.current?.matches(":popover-open")) exportMenuRef.current.hidePopover();
+        if (isExporting) hidePopover(exportMenuRef.current);
     }, [isExporting]);
 
     const isAnchoredReHook = !isOutro && isSharedReHookScene(draft.scenes, activeSceneIndex);
@@ -74,8 +72,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const handleSubmitLink = (raw: string, close: () => void): boolean => {
         const clean = raw.trim();
         if (!isSafeMediaUrl(clean, true)) return false;
-        revokeBlobUrl(draft.videoUrl);
-        deleteServerCachedVideo(draft.videoUrl);
         void del(STORAGE_KEYS.VIDEO_BLOB).catch(() => { /* best-effort cleanup */ });
         const videoName = clean.split('/').pop() || "Remote Video";
         onChange({ ...resetClipBoundFields(draft), videoUrl: clean, videoName, videoDuration: undefined });
@@ -102,14 +98,11 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const handleHeadlineChange = (val: string) => (isOutro ? onChange({ ...draft, outroCta: val }) : updateActiveSceneText({ title: val }));
     const handleSubtitleChange = (val: string) => (isOutro ? onChange({ ...draft, outroPrompt: val }) : updateActiveSceneText({ subtitle: val }));
 
-    const getElasticProps = (field: string, expandedFlex: number, idleFlex: number, disabled = false) => {
+    const getElasticProps = (field: string, expandedFlex: number, idleFlex: number) => {
         const isFocused = focusedField === field;
         return {
             className: `tpe-elastic-field-wrapper ${isFocused ? 'tpe-field-expanded' : (focusedField ? 'tpe-field-shrunk' : '')}`,
-            style: {
-                flex: isFocused ? expandedFlex : (focusedField ? 0 : idleFlex),
-                ...(disabled ? { pointerEvents: 'none' as const } : {}),
-            },
+            style: { flex: isFocused ? expandedFlex : (focusedField ? 0 : idleFlex) },
         };
     };
 
@@ -125,8 +118,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
             extraClass: isOutro ? 'tpe-video-ribbon-hl' : 'tpe-uppercase tpe-video-ribbon-hl',
             placeholder: isOutro ? "Outro closing statement..." : `${sceneRoleLabel} HEADLINE...`,
             value: currentHeadlineValue,
-            disabled: false,
-            showEmoji: true,
             onUpdate: handleHeadlineChange,
         },
         {
@@ -137,8 +128,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
             extraClass: isOutro ? 'tpe-video-ribbon-sub tpe-uppercase' : 'tpe-video-ribbon-sub',
             placeholder: isOutro ? "CALL TO ACTION (CLEAR TO HIDE)..." : (activeSceneIndex === 0 ? "Hook subheading / juicy punchline..." : `${sceneRoleLabel} subheading...`),
             value: currentSubtitleValue,
-            disabled: false,
-            showEmoji: true,
             onUpdate: handleSubtitleChange,
         },
     ];
@@ -148,7 +137,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
             <div ref={headerRowRef} className="tpe-header-row" data-focused-field={focusedField || undefined}>
-                <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} history={history} />
+                <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} history={history} project={project} />
 
                 <div className="tpe-header-main tpe-video-ribbon-main">
                     <div className="tpe-header-tools" onBlurCapture={handleToolsBlurCapture}>
@@ -161,7 +150,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         {ribbonTextFields.map((f) => (
                             <React.Fragment key={f.key}>
                                 {!focusedField && <span className="tpe-separator-pipe tpe-video-ribbon-pipe" aria-hidden="true">|</span>}
-                                <div {...getElasticProps(f.key, 2.4, f.idleFlex, f.disabled)}>
+                                <div {...getElasticProps(f.key, 2.4, f.idleFlex)}>
                                     <div className="tpe-flex-row tpe-field-wrap">
                                         <textarea
                                             id={`input-${f.fieldId}`}
@@ -174,16 +163,13 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                                             className={`tpe-input-field tpe-textarea tpe-video-ribbon-ta ${f.extraClass}`}
                                             placeholder={f.placeholder}
                                             value={f.value}
-                                            disabled={f.disabled}
                                             onChange={(e) => f.onUpdate(e.target.value)}
                                             onFocus={() => setFocusedField(f.key)}
                                             rows={1}
                                         />
-                                        {f.showEmoji && (
-                                            <div className="tpe-field-tools tpe-video-ribbon-tools">
-                                                <EmojiToolbar fieldId={f.fieldId} value={f.value} onUpdate={f.onUpdate} popDirection="down" />
-                                            </div>
-                                        )}
+                                        <div className="tpe-field-tools tpe-video-ribbon-tools">
+                                            <EmojiToolbar fieldId={f.fieldId} value={f.value} onUpdate={f.onUpdate} popDirection="down" />
+                                        </div>
                                     </div>
                                 </div>
                             </React.Fragment>
@@ -208,7 +194,9 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                     onUploadFile={handleFileUpload}
                     onSubmitLink={handleSubmitLink}
                     onClear={handleClearVideo}
-                    renderBody={() => (
+                    renderBody={(open) => {
+                        if (!open) return null;
+                        return (
                         <>
                             {draft.videoName && (
                                 <div className="tpe-video-filename" title={draft.videoName}>📁 <bdi dir="auto">{draft.videoName}</bdi></div>
@@ -229,36 +217,38 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                                 />
                             </div>
                         </>
-                    )}
+                        );
+                    }}
                 />
 
                 {/* Export Cluster (Native Top-Layer Popover) */}
                 <div className="tpe-nav-cluster tpe-rel">
                     <button
                         type="button"
-                        popoverTarget={exportMenuId}
-                        aria-expanded={isExportMenuOpen}
+                        popoverTarget={exportPop.popoverId}
+                        aria-expanded={exportPop.open}
                         aria-haspopup="menu"
                         disabled={isExporting}
                         className="tpe-nav-btn tpe-btn-primary tpe-export-trigger"
+                        style={exportPop.triggerStyle}
                         title="Export Final MP4 or Transparent PNG Overlays"
                         aria-label={isExporting ? "Export in progress" : "Export options"}
                     >
                         {isExporting ? "EXPORTING..." : "EXPORT"}
                     </button>
 
-                    <div ref={exportMenuRef} id={exportMenuId} popover="auto" role="menu" aria-label="Export options" onToggle={(e) => setIsExportMenuOpen(e.newState === "open")} data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu">
-                        <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
+                    <div ref={exportMenuRef} id={exportPop.popoverId} popover="auto" role="menu" aria-label="Export options" onToggle={exportPop.onToggle} data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu" style={exportPop.popoverStyle}>
+                        <button type="button" role="menuitem" onClick={() => { hidePopover(exportMenuRef.current); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
                             🎬 FINAL VIDEO (.MP4)
                         </button>
-                        <button type="button" role="menuitem" onClick={() => { exportMenuRef.current?.hidePopover(); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
+                        <button type="button" role="menuitem" onClick={() => { hidePopover(exportMenuRef.current); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
                             🖼️ PNG OVERLAYS (.ZIP)
                         </button>
                         <button
                             type="button"
                             role="menuitem"
                             disabled={timelineFileCount === 0}
-                            onClick={() => { exportMenuRef.current?.hidePopover(); downloadAllSrtFiles(draft); }}
+                            onClick={() => { hidePopover(exportMenuRef.current); downloadAllSrtFiles(draft); }}
                             className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
                             title={
                                 timelineFileCount > 1
@@ -274,7 +264,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             type="button"
                             role="menuitem"
                             disabled={sourceFileCount === 0}
-                            onClick={() => { exportMenuRef.current?.hidePopover(); downloadAllSourceSrtFiles(draft); }}
+                            onClick={() => { hidePopover(exportMenuRef.current); downloadAllSourceSrtFiles(draft); }}
                             className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
                             title={
                                 sourceFileCount > 1
@@ -286,7 +276,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         >
                             📄 SOURCE SUBTITLES ({sourceFileCount > 1 ? `${sourceFileCount}× .SRT` : ".SRT"})
                         </button>
-                        <button type="button" role="menuitem" disabled={!draft.keyframes?.length} onClick={() => { exportMenuRef.current?.hidePopover(); downloadKeyframesJsonFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.keyframes?.length ? "Export keyframe curve & SNAP PRE/POST states as reusable .JSON" : "Add camera keyframes first in the Keyframes drawer"}>
+                        <button type="button" role="menuitem" disabled={!draft.keyframes?.length} onClick={() => { hidePopover(exportMenuRef.current); downloadKeyframesJsonFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.keyframes?.length ? "Export keyframe curve & SNAP PRE/POST states as reusable .JSON" : "Add camera keyframes first in the Keyframes drawer"}>
                             🎯 KEYFRAMES (.JSON)
                         </button>
                     </div>

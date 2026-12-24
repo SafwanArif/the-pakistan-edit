@@ -29,7 +29,7 @@ export const createLivePlaybackClock = (initialTime = 0): LivePlaybackClock => {
     return {
         emit(time, zoom, posX, posY, isLetterbox, panY) {
             if (!Number.isFinite(time)) return;
-            frame.time = time;
+            frame.time = Math.max(0, time);
             frame.zoom = zoom;
             frame.posX = posX;
             frame.posY = posY;
@@ -38,7 +38,13 @@ export const createLivePlaybackClock = (initialTime = 0): LivePlaybackClock => {
             for (const fn of listeners) fn(frame);
         },
         setTime(time) {
-            if (Number.isFinite(time)) frame.time = time;
+            if (!Number.isFinite(time)) return;
+            frame.time = Math.max(0, time);
+            frame.zoom = undefined;
+            frame.posX = undefined;
+            frame.posY = undefined;
+            frame.panY = undefined;
+            frame.isLetterbox = undefined;
         },
         subscribe(listener) {
             listeners.add(listener);

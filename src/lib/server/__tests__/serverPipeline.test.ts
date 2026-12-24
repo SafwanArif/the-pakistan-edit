@@ -239,7 +239,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(dualAss).toContain("&H0068B04E,&H0068B04E,");
         expect(dualAss).toContain(",0,0,0,0,100,100,0.4,0,");
         expect(dualAss).toContain(",2,80,160,485,1");
-        expect(dualAss).toContain("Style: Secondary,Onest,38,&H004BA8D1,&H004BA8D1,&H28000000,&H36000000,");
+        expect(dualAss).toContain("Style: Secondary,Onest Medium,38,&H004BA8D1,&H004BA8D1,&H28000000,&H36000000,");
         expect(dualAss).toContain(",1,1.15,2.5,2,70,70,205,1");
         expect(dualAss).toContain("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fsp0}");
         expect(dualAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,,0,0,0,,{\\blur2.2}English lyric line");
@@ -280,7 +280,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         }, customAngleScenes, [{ start: 0, end: 4 }, { start: 4, end: 10 }], 1080, 1920, false, true, 20);
         expect(customAngleAss).toContain("Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,Hook cue");
         expect(customAngleAss).toContain("Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Angle primary");
-        expect(customAngleAss).toContain("Dialogue: 1,0:00:05.50,0:00:07.50,Secondary,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.8}Angle secondary");
+        expect(customAngleAss).toContain("Dialogue: 1,0:00:05.50,0:00:07.50,Secondary,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Angle secondary");
 
         // 4:5 CC 2 with grow: "up" uses Alignment=2 and MarginV=220 (+40px UP from bottom anchor 180)
         const growUp45Ass = buildAssSubtitles({

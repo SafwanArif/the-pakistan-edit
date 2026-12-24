@@ -24,9 +24,9 @@ describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
         ];
         const bounds = getSceneBoundaries(draft.scenes);
         const ass = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1920, false, true, 20) ?? "";
-        expect(ass).toContain("Style: Default,Noto Nastaliq Urdu,120,&H0068B04E,&H0068B04E,&HD1000000,&H70000000,-1,");
-        expect(ass).toContain("{\\fsp0\\xshad0\\yshad1.5\\blur1.8}\u2068\u200F2026 میں پاکستان\u2069");
-        expect(ass).toContain("{\\fsp0\\xshad0\\yshad1.5\\blur1.8}\u2068\u200F- پہلی آواز\u2069\\N{\\fsp0\\xshad0\\yshad1.5\\blur1.8\\c&H0075C2E2&}\u2068\u200F- دوسری آواز\u2069");
+        expect(ass).toContain("Style: Default,Noto Nastaliq Urdu,120,&H0068B04E,&H0068B04E,&HB8000000,&H66000000,-1,");
+        expect(ass).toContain("{\\fsp0\\xshad0\\yshad1.5\\blur1.4}\u2068\u200F2026 میں پاکستان\u2069");
+        expect(ass).toContain("{\\fsp0\\xshad0\\yshad1.5\\blur1.4}\u2068\u200F- پہلی آواز\u2069\\N{\\fsp0\\xshad0\\yshad1.5\\blur1.4\\c&H0075C2E2&}\u2068\u200F- دوسری آواز\u2069");
         expect(escapeFfmpegFilterPath("D:\\O'Brien\\subs.ass")).toBe("D\\:/O'\\\\\\''Brien/subs.ass");
     });
 

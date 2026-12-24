@@ -78,8 +78,8 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             true,
             30
         );
-        expect(ass).toContain("Dialogue: 0,0:00:00.50,0:00:03.00,Default,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.8}Hook teaser punchline");
-        expect(ass).toContain("Dialogue: 0,0:00:08.50,0:00:11.00,Default,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.8}Story opening line");
+        expect(ass).toContain("Dialogue: 0,0:00:00.50,0:00:03.00,Default,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Hook teaser punchline");
+        expect(ass).toContain("Dialogue: 0,0:00:08.50,0:00:11.00,Default,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Story opening line");
     });
 
     it("resolves cues in O(log N) for large sorted transcripts and safely falls back for unsorted arrays", () => {
@@ -112,7 +112,9 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             const regDraft = makeDraft({ subtitleFont: fontId, subtitleFontSize: 48, subtitleBold: false });
             const regAss = buildAssSubtitles(regDraft, regDraft.scenes, getSceneBoundaries(regDraft.scenes), 1080, 1920, false, true, 30);
             const expectedRegSize = Math.round(48 * SUBTITLE_FONT_OPTIONS[fontId].assRegularScale);
-            expect(regAss).toContain(`Style: Default,${SUBTITLE_FONT_OPTIONS[fontId].assName},${expectedRegSize},`);
+            const fontOpt = SUBTITLE_FONT_OPTIONS[fontId];
+            const expectedRegName = "assRegularName" in fontOpt ? fontOpt.assRegularName : fontOpt.assName;
+            expect(regAss).toContain(`Style: Default,${expectedRegName},${expectedRegSize},`);
         }
     });
 
@@ -219,12 +221,12 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             ],
         });
         const assColor = buildAssSubtitles(draft, draft.scenes, getSceneBoundaries(draft.scenes), 1080, 1920, false, true, 30)!;
-        expect(assColor).toContain(`{\\xshad0\\yshad1.5\\blur1.8}- Are you ready?\\N{\\xshad0\\yshad1.5\\blur1.8\\c${SPEAKER_2_ASS_BGR}}- 100%, overnight.`);
-        expect(assColor).toContain(`{\\xshad0\\yshad1.5\\blur1.8\\c${SPEAKER_2_ASS_BGR}}Guest answer`);
+        expect(assColor).toContain(`{\\xshad0\\yshad1.5\\blur1.4}- Are you ready?\\N{\\xshad0\\yshad1.5\\blur1.4\\c${SPEAKER_2_ASS_BGR}}- 100%, overnight.`);
+        expect(assColor).toContain(`{\\xshad0\\yshad1.5\\blur1.4\\c${SPEAKER_2_ASS_BGR}}Guest answer`);
 
         const assMono = buildAssSubtitles({ ...draft, subtitleSpeakerColor: false }, draft.scenes, getSceneBoundaries(draft.scenes), 1080, 1920, false, true, 30)!;
         expect(assMono).not.toContain(SPEAKER_2_ASS_BGR);
-        expect(assMono).toContain("{\\xshad0\\yshad1.5\\blur1.8}- Are you ready?\\N{\\xshad0\\yshad1.5\\blur1.8}- 100%, overnight.");
+        expect(assMono).toContain("{\\xshad0\\yshad1.5\\blur1.4}- Are you ready?\\N{\\xshad0\\yshad1.5\\blur1.4}- 100%, overnight.");
     });
 
     it("prevents dangling-preposition pauses and merges 1-word trailing orphans, plus quick-joins consecutive cues", () => {
@@ -1037,10 +1039,10 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             false,
             10
         )!;
-        expect(ass).toContain("Style: Secondary,Noto Nastaliq Urdu,105,&H0068B04E,&H0068B04E,&HD1000000,&H70000000,-1,0,0,0,100,100,0.4,0,1,0.5,1.5,2,150,150,");
-        expect(ass).toContain("Style: SecondaryTranslation,Plus Jakarta Sans,53,&H00FFFFFF,&H00FFFFFF,&HD1000000,&H70000000,0,0,0,0,100,100,0.4,0,1,0.5,1.5,8,150,150,");
+        expect(ass).toContain("Style: Secondary,Noto Nastaliq Urdu,105,&H0068B04E,&H0068B04E,&HB8000000,&H66000000,-1,0,0,0,100,100,0.4,0,1,0.6,1.5,2,150,150,");
+        expect(ass).toContain("Style: SecondaryTranslation,Plus Jakarta Sans Medium,53,&H00FFFFFF,&H00FFFFFF,&HB8000000,&H66000000,0,0,0,0,100,100,0.4,0,1,0.6,1.5,8,150,150,");
         expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,Secondary,,0,0,0,,");
-        expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,SecondaryTranslation,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.8}Don't go anywhere, beloved");
+        expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,SecondaryTranslation,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Don't go anywhere, beloved");
 
         // Transitioning a CC 2 track with stale English overrides onto Urdu auto-enables Nastaliq + Green + Bold ON
         const staleEnglishSec: VideoDraft = {

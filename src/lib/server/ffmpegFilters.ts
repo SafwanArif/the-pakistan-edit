@@ -292,7 +292,7 @@ const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
 const BIDI_WEAK_PREFIX_RE = /^\s*[\d\u0660-\u0669\u06F0-\u06F9\-–—•+("'\[]/;
 
 const ASS_BACKDROP_PRESETS: Record<SubtitleBackdropId, readonly [string, string, number, number, number]> = {
-    none: ["&HD1000000", "&H70000000", 1, 0.5, 1.5],
+    none: ["&HB8000000", "&H66000000", 1, 0.6, 1.5],
     shadow: ["&H28000000", "&H36000000", 1, 1.15, 2.5],
     glass: ["&H78000000", "&H78000000", 3, 14, 0],
     pill: ["&H24000000", "&HC8000000", 3, 14, 0],
@@ -352,7 +352,7 @@ export const buildAssSubtitles = (
         // Calibrate CSS em-square px -> libass (usWinAscent + usWinDescent) per-weight metric for 1:1 visual parity
         const effectiveScale = track.bold ? fontOpt.assScale : fontOpt.assRegularScale;
         const fontSize = Math.round(cssFontSize * effectiveScale);
-        const fontName = fontOpt.assName;
+        const fontName = track.bold ? fontOpt.assName : (("assRegularName" in fontOpt ? fontOpt.assRegularName : undefined) ?? fontOpt.assName);
         const nastaliqOpt = SUBTITLE_FONT_OPTIONS["noto-nastaliq"];
         const nastaliqFontSize = Math.round(cssFontSize * (track.bold ? nastaliqOpt.assScale : nastaliqOpt.assRegularScale));
         const usesDedicatedUrduFont = isUrduFontId(track.font);
@@ -392,9 +392,10 @@ export const buildAssSubtitles = (
                 (Object.hasOwn(ASS_BACKDROP_PRESETS, trStyle.backdrop) ? ASS_BACKDROP_PRESETS[trStyle.backdrop] : undefined)
                 ?? ASS_BACKDROP_PRESETS.none!;
             const trBoldFlag = trStyle.bold ? -1 : 0;
+            const trFontName = trStyle.bold ? trFontOpt.assName : (("assRegularName" in trFontOpt ? trFontOpt.assRegularName : undefined) ?? trFontOpt.assName);
             const trPadX = getBackdropPadX(trStyle.backdrop);
             styleLines.push(
-                `Style: ${trStyleName},${trFontOpt.assName},${trFontSize},${trAssBgr},${trAssBgr},${trOutCol},${trBackCol},${trBoldFlag},0,0,0,100,100,0.4,0,${trBorderStyle},${trOutline},${trShadow},${seamLayout.translation.assAlignment},${marginL + trPadX},${marginR + trPadX},${seamLayout.translation.marginPx},1`
+                `Style: ${trStyleName},${trFontName},${trFontSize},${trAssBgr},${trAssBgr},${trOutCol},${trBackCol},${trBoldFlag},0,0,0,100,100,0.4,0,${trBorderStyle},${trOutline},${trShadow},${seamLayout.translation.assAlignment},${marginL + trPadX},${marginR + trPadX},${seamLayout.translation.marginPx},1`
             );
         }
 
@@ -410,7 +411,7 @@ export const buildAssSubtitles = (
                 overrideTags.push("\\fsp0");
             }
             if (targetBackdrop === "shadow") overrideTags.push("\\blur2.2");
-            else if (targetBackdrop === "none") overrideTags.push("\\xshad0\\yshad1.5\\blur1.8");
+            else if (targetBackdrop === "none") overrideTags.push("\\xshad0\\yshad1.5\\blur1.4");
             if (isSpeaker2) overrideTags.push(`\\c${altAssBgr}`);
             const prefix = overrideTags.length ? `{${overrideTags.join("")}}` : "";
             return `${prefix}${escaped}`;

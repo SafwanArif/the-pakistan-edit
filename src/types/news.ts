@@ -338,6 +338,7 @@ export const SUBTITLE_FONT_OPTIONS = {
         label: "Plus Jakarta Sans",
         cssFamily: "var(--font-plus-jakarta), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
         assName: "Plus Jakarta Sans",
+        assRegularName: "Plus Jakarta Sans Medium",
         assScale: 1.26,
         assRegularScale: 1.26,
     },
@@ -345,6 +346,7 @@ export const SUBTITLE_FONT_OPTIONS = {
         label: "Onest",
         cssFamily: "var(--font-onest), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
         assName: "Onest",
+        assRegularName: "Onest Medium",
         assScale: 1.275,
         assRegularScale: 1.275,
     },
@@ -352,6 +354,7 @@ export const SUBTITLE_FONT_OPTIONS = {
         label: "DM Sans",
         cssFamily: "var(--font-dm-sans), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
         assName: "DM Sans",
+        assRegularName: "DM Sans Medium",
         assScale: 1.302,
         assRegularScale: 1.302,
     },
@@ -359,6 +362,7 @@ export const SUBTITLE_FONT_OPTIONS = {
         label: "Geist",
         cssFamily: "var(--font-geist-sans), var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif",
         assName: "Geist",
+        assRegularName: "Geist Medium",
         assScale: 1.3,
         assRegularScale: 1.3,
     },
@@ -376,7 +380,7 @@ export const SUBTITLE_FONT_OPTIONS = {
         assScale: 2.169,
         assRegularScale: 2.169,
     },
-} as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assScale: number; assRegularScale: number }>;
+} as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assRegularName?: string; assScale: number; assRegularScale: number }>;
 
 export type VideoGradePresetId = "original" | "mobile-pop" | "custom";
 

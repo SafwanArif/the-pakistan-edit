@@ -3,15 +3,20 @@
 import React, { useEffect, useReducer, useRef, useState } from "react";
 import {
     type SubtitleSegment, type SubtitleTrackId, type VideoDraft,
-    TRANSCRIBE_LANGUAGE_OPTIONS, addSecondaryTrackForScope, clamp,
+    SUBTITLE_FONT_OPTIONS, TRANSCRIBE_LANGUAGE_OPTIONS, addSecondaryTrackForScope, clamp,
     createAdjacentSubtitle,
     getActiveSceneAtTime, getMediaSubtitleTimelineTime, getPrimarySubtitleTrack, getSceneRoleLabel, getSecondarySubtitleTrack,
-    hasSecondaryTrackForScope, hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, removeSecondaryTrackForScope, resolveSceneSubtitleOwner,
+    hasSecondaryTrackForScope, hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, removeSecondaryTrackForScope, resolveSceneSubtitleOwner, resolveSubtitleFontSize,
     round2, scanSubtitleFillers, splitCueToDualSpeaker, swapSubtitleTrackPositions, type FillerSuggestion, type TranscribeLanguageMode,
 } from "@/types/news";
 import { generateShortId } from "@/utils/idUtils";
 import { SearchIcon, TrashIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
+import {
+    ensureNastaliqFontLoaded,
+    isNastaliqFontLoaded,
+    scanNastaliqTightSpacing,
+} from "../utils/nastaliqSpacingScanner";
 import { applySubtitleTrackSegments, applySubtitleTrackStyle, applyTrackLanguageStyle } from "../utils/subtitleDraftMutations";
 import { useNativePopover } from "./EditorialTools";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
@@ -225,8 +230,32 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     const alteredRowIds = new Set(Object.keys(rowSplitHistory));
     const showSubtitles = trackData.enabled;
 
-    const allFillerSuggestions = isVisible ? scanSubtitleFillers(subtitles) : [];
-    const pendingSuggestions = allFillerSuggestions.filter((s) => !skippedIds.includes(s.segmentId));
+    const usesNastaliqSpacing = isVisible && scopedIsUrdu && (!isUrduFontId(trackData.font) || trackData.font === "noto-nastaliq");
+    const nastaliqFontSizePx = resolveSubtitleFontSize({ aspectRatio: draft.aspectRatio, subtitleFontSize: trackData.fontSize });
+    const nastaliqWeight = trackData.bold ? 700 : 400;
+    const nastaliqCssFamily = SUBTITLE_FONT_OPTIONS["noto-nastaliq"].cssFamily;
+    const [nastaliqFontTick, setNastaliqFontTick] = useState(0);
+    useEffect(() => {
+        if (!usesNastaliqSpacing || isNastaliqFontLoaded(nastaliqCssFamily, nastaliqWeight, nastaliqFontSizePx)) return;
+        let active = true;
+        const sample = subtitles.map((s) => s.text).join(" ").slice(0, 64);
+        void ensureNastaliqFontLoaded(nastaliqCssFamily, nastaliqWeight, nastaliqFontSizePx, sample).then((loaded) => {
+            if (active && loaded) setNastaliqFontTick((t) => t + 1);
+        });
+        return () => { active = false; };
+    }, [usesNastaliqSpacing, nastaliqCssFamily, nastaliqWeight, nastaliqFontSizePx, subtitles]);
+    void nastaliqFontTick;
+
+    const fillerSuggestions = isVisible ? scanSubtitleFillers(subtitles) : [];
+    const spacingSuggestions = usesNastaliqSpacing
+        ? scanNastaliqTightSpacing(subtitles, { fontId: trackData.font, fontSizePx: nastaliqFontSizePx, bold: trackData.bold })
+        : [];
+    const fillerIds = new Set(fillerSuggestions.map((s) => s.segmentId));
+    const allCleanupSuggestions = spacingSuggestions.length
+        ? [...fillerSuggestions, ...spacingSuggestions.filter((s) => !fillerIds.has(s.segmentId))].toSorted((a, b) => a.start - b.start)
+        : fillerSuggestions;
+    const isSpacingOnlyCleanup = allCleanupSuggestions.length > 0 && allCleanupSuggestions.every((s) => s.kind === "spacing");
+    const pendingSuggestions = allCleanupSuggestions.filter((s) => !skippedIds.includes(s.segmentId));
     const effectiveSubPanel: SubtitleSubPanel = activeSubPanel === 'cleanup' && pendingSuggestions.length === 0 ? null : activeSubPanel;
     const isReviewingFillers = effectiveSubPanel === 'cleanup';
     const clampedReviewIdx = pendingSuggestions.length > 0 ? Math.min(reviewIdx, pendingSuggestions.length - 1) : 0;
@@ -368,9 +397,9 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     };
 
     const openFillerReview = () => {
-        if (!allFillerSuggestions.length) return;
+        if (!allCleanupSuggestions.length) return;
         dispatch({ type: "OPEN_FILLER_REVIEW" });
-        seekToMediaTime(allFillerSuggestions[0]!.start);
+        seekToMediaTime(allCleanupSuggestions[0]!.start);
     };
 
     const advanceReview = (nextList: FillerSuggestion[], nextIndex: number) => {
@@ -682,16 +711,18 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                         >
                             LINES ({subtitles.length})
                         </button>
-                        {allFillerSuggestions.length > 0 && (
+                        {allCleanupSuggestions.length > 0 && (
                             <button
                                 type="button"
                                 aria-expanded={isReviewingFillers}
                                 onClick={() => (isReviewingFillers ? dispatch({ type: "SET_PANEL", panel: null }) : openFillerReview())}
                                 className="tpe-mode-btn tpe-nested-action tpe-tabular-nums"
                                 data-active={isReviewingFillers}
-                                title="Step through detected fillers/adlibs (erm, uh, you know, stutters) and approve or keep each one"
+                                title={isSpacingOnlyCleanup
+                                    ? "Step through tight Nastaliq word pairs and add breathing room (3 spaces) or keep each one"
+                                    : "Step through detected fillers/adlibs (erm, uh, you know, stutters) and approve or keep each one"}
                             >
-                                CLEANUP ({allFillerSuggestions.length})
+                                {isSpacingOnlyCleanup ? `SPACING (${allCleanupSuggestions.length})` : `CLEANUP (${allCleanupSuggestions.length})`}
                             </button>
                         )}
                         <button

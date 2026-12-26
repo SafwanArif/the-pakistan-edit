@@ -22,6 +22,7 @@ export interface FillerSuggestion {
     beforeText: string;
     afterText: string;
     ranges: { start: number; end: number }[];
+    kind?: "filler" | "spacing";
 }
 
 interface FillerRule {

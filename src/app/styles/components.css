@@ -1237,8 +1237,10 @@
 .tpe-sub-review-count { font-size: 8.5px; font-weight: 900; letter-spacing: 0.08em; color: var(--ui-accent); }
 .tpe-sub-review-nav, .tpe-sub-review-actions { gap: 4px; flex-wrap: wrap; }
 .tpe-sub-review-diff { font-size: 12px; line-height: 1.4; padding: 5px 8px; border-radius: 5px; background: oklch(from var(--ui-text) l c h / 0.04); white-space: pre-line; unicode-bidi: plaintext; }
+.tpe-sub-review-diff[data-kind="spacing"] { font-family: var(--font-noto-nastaliq-urdu), var(--font-noto-sans-arabic), sans-serif; font-size: 16px; line-height: 2.2; white-space: pre-wrap; }
 .tpe-sub-review-input { inline-size: 100%; font-size: 13px; line-height: 1.4; padding: 5px 8px; border-radius: 5px; background: oklch(0 0 0 / 0.35); border: 1px solid var(--ui-accent-border); unicode-bidi: plaintext; }
 .tpe-sub-review-del { color: var(--ui-danger); background: oklch(from var(--ui-danger) l c h / 0.14); border-radius: 3px; padding-inline: 2px; text-decoration: line-through; }
+.tpe-sub-review-space { display: inline; color: var(--ui-accent); background: var(--ui-accent-subtle); border-radius: 3px; padding-inline: 4px; font-family: var(--tpe-font-geist); font-size: 11px; }
 .tpe-sub-review-accept { padding: 2px 8px; font-size: 8px; font-weight: 900; background: oklch(from var(--ui-accent) l c h / 0.22); color: var(--ui-accent); }
 
 /* Footer, Outro, Timeline Markers & Storyboard Chrome */

@@ -372,7 +372,7 @@
   }
   .tpe-video-subtitle-wrap { position: absolute; display: flex; justify-content: center; pointer-events: none; z-index: 15; }
   .tpe-video-caption {
-    font-weight: 700; line-height: 1.25; letter-spacing: 0.4px; text-align: center; text-wrap: balance; white-space: pre-line; unicode-bidi: plaintext;
+    font-weight: 700; line-height: 1.25; letter-spacing: 0.4px; text-align: center; text-wrap: balance; white-space: pre-wrap; unicode-bidi: plaintext;
     &[data-backdrop="none"] { padding: 0 10px; text-shadow: -0.6px -0.6px 1.2px rgba(0, 0, 0, 0.34), 0.6px -0.6px 1.2px rgba(0, 0, 0, 0.34), -0.6px 0.6px 1.2px rgba(0, 0, 0, 0.34), 0.6px 0.6px 1.2px rgba(0, 0, 0, 0.34), 0 1.5px 3.5px rgba(0, 0, 0, 0.6); }
     &[data-backdrop="shadow"] { padding: 0 10px; text-shadow: -1px -1px 1px rgba(0, 0, 0, 0.84), 1px -1px 1px rgba(0, 0, 0, 0.84), -1px 1px 1px rgba(0, 0, 0, 0.84), 1px 1px 1px rgba(0, 0, 0, 0.84), 0 2px 6px rgba(0, 0, 0, 0.88), 0 0 18px rgba(0, 0, 0, 0.78); }
     &[data-backdrop="glass"] { padding: 10px 20px; border-radius: 10px; background: rgba(0, 0, 0, 0.52); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }

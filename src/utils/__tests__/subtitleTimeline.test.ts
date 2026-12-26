@@ -4,6 +4,12 @@ import { computeUncoveredSubtitleWindows, rechunkWhisperTranscript } from "@/lib
 import { resolveBoundaryCut } from "../../components/templates/VideoCard/avSyncHelpers";
 import { getNextCutMediaTarget, shouldUseStandbyDeck } from "../../components/templates/VideoCard/dualDeckHelpers";
 import {
+    NO_INK_LEFT,
+    NO_INK_RIGHT,
+    buildNastaliqSpacingSuggestion,
+    compute2dContourClearance,
+} from "@/app/admin/utils/nastaliqSpacingScanner";
+import {
     addSecondaryTrackForScope,
     getSubtitleHorizontalMargins,
     getSubtitleOffsetBounds,
@@ -1178,5 +1184,48 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             "imran-scene2-translation-source.srt",
         ]);
         expect(sourceFiles.find((f) => f.filename === "imran-scene2-translation-source.srt")?.content).toContain("Bravo");
+    });
+
+    it("preserves intentional double spaces verbatim across projection, ASS export, and SRT", () => {
+        const segs: SubtitleSegment[] = [{ id: "u1", start: 0, end: 2, text: "تینوں  پیار کراں" }];
+        const draft = makeDraft({ subtitles: segs, subtitleFont: "noto-nastaliq" });
+        const bounds = getSceneBoundaries(draft.scenes);
+        const projected = projectSubtitlesToTimeline(draft, { scenes: draft.scenes, bounds, masterDuration: 10 });
+        expect(projected[0]?.text).toBe("تینوں  پیار کراں");
+        const ass = buildAssSubtitles(draft, draft.scenes, bounds, 1080, 1350, true, false, 10) ?? "";
+        expect(ass).toContain("تینوں  پیار کراں");
+        expect(buildSrtContent(segs)).toContain("تینوں  پیار کراں");
+    });
+
+    it("detects same-height 2D contour pinches and builds triple-space spacing suggestions without touching airy pairs", () => {
+        const h = 40;
+        const leftWordRight = new Int16Array(h).fill(NO_INK_RIGHT);
+        const rightWordLeft = new Int16Array(h).fill(NO_INK_LEFT);
+        // Same-height pinch (row 20): tail reaches +3px, dots reach -5px with 6px space -> clearance = 6 - 5 - 3 = -2px (overlap)
+        leftWordRight[20] = 3;
+        rightWordLeft[20] = -5;
+        expect(compute2dContourClearance(leftWordRight, rightWordLeft, 6, 3)).toBe(-2);
+
+        // Diagonal overhang (row 8 vs row 28): sky-high kashida vs low re -> separated vertically, no collision
+        const archRight = new Int16Array(h).fill(NO_INK_RIGHT);
+        const lowLeft = new Int16Array(h).fill(NO_INK_LEFT);
+        archRight[8] = 10;
+        lowLeft[28] = -10;
+        expect(compute2dContourClearance(archRight, lowLeft, 6, 3)).toBe(Number.POSITIVE_INFINITY);
+
+        // Only flagged index 5 (between تینوں and پیار) becomes 3 spaces; پیار کراں stays single-spaced
+        const seg: SubtitleSegment = { id: "u1", start: 48.2, end: 50, text: "تینوں پیار کراں" };
+        const suggestion = buildNastaliqSpacingSuggestion(seg, [5]);
+        expect(suggestion).toEqual({
+            segmentId: "u1",
+            start: 48.2,
+            beforeText: "تینوں پیار کراں",
+            afterText: "تینوں   پیار کراں",
+            ranges: [{ start: 5, end: 6 }],
+            kind: "spacing",
+        });
+
+        // Empty indices return null
+        expect(buildNastaliqSpacingSuggestion(seg, [])).toBeNull();
     });
 });

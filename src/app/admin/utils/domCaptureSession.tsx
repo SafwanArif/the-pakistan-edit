@@ -124,7 +124,9 @@ export const createDomCaptureSession = async (
         ?? (options.fallbackToBody ? document.body : null);
     if (!container) throw new Error("CRITICAL_FAULT: Capture surface not found in DOM.");
 
-    await document.fonts.ready;
+    await raceWithAbortAndTimeout(document.fonts.ready, 8000, "FONT_READY_TIMEOUT", options.signal).catch((err) => {
+        if (isAbortError(err)) throw err;
+    });
     assertNotAborted(options.signal);
     const { createRoot } = await import("react-dom/client");
     assertNotAborted(options.signal);
@@ -144,7 +146,7 @@ export const createDomCaptureSession = async (
             temp.style.height = `${config.height}px`;
             root.render(
                 <div id="export-freeze-frame" data-capture-seq={seq} style={options.transparent ? { background: "transparent" } : undefined}>
-                    <style>{`* { transition: none !important; animation: none !important; }`}</style>
+                    <style>{`#export-freeze-frame, #export-freeze-frame * { transition: none !important; animation: none !important; }`}</style>
                     {element}
                 </div>
             );

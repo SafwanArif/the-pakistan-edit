@@ -69,7 +69,7 @@ export const countVisibleChars = (text: string): number => {
 export const replacePakistanWithFlag = (raw: string): string =>
     raw ? raw.replace(PAKISTAN_WORD_RE, "🇵🇰") : raw;
 
-export interface OcrCopyEvaluation {
+interface OcrCopyEvaluation {
     titleVisible: string;
     subVisible: string;
     titleLines: string[];
@@ -163,7 +163,7 @@ export const formatOutroTagBar = (raw: string): string =>
         .map((part) => part.toLocaleUpperCase())
         .join(" • ");
 
-export interface OutroCopyEvaluation {
+interface OutroCopyEvaluation {
     isDefaultPlaceholder: boolean;
     paragraphs: string[];
     paragraphCount: number;

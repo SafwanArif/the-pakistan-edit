@@ -30,7 +30,7 @@ export interface SubtitleTrayState {
 }
 
 export type SubtitleTrayAction =
-    | { type: "SYNC_SESSION"; nextSessionKey: string; videoUrl: string; subtitles: SubtitleSegment[] | undefined }
+    | { type: "SYNC_SESSION"; nextSessionKey: string; subtitles: SubtitleSegment[] | undefined }
     | { type: "SET_PANEL"; panel: SubtitleSubPanel }
     | { type: "TOGGLE_PANEL"; panel: Exclude<SubtitleSubPanel, null> }
     | { type: "OPEN_FILLER_REVIEW" }
@@ -107,16 +107,16 @@ export function subtitleTrayReducer(state: SubtitleTrayState, action: SubtitleTr
     switch (action.type) {
         case "SYNC_SESSION": {
             if (state.sessionKey !== action.nextSessionKey) {
-                const scopeMediaKey = (k: string) => {
+                const trackTargetKey = (k: string) => {
                     const parts = k.split("::");
-                    return parts.length >= 4 ? parts.slice(0, 2).join("::") : (parts[0] ?? "");
+                    return parts.length >= 4 ? `${parts[0]}::${parts[1]}::${parts[3]}` : (parts[0] ?? "");
                 };
-                const isVideoSwitch = scopeMediaKey(state.sessionKey) !== scopeMediaKey(action.nextSessionKey);
+                const isDifferentTrackOrMedia = trackTargetKey(state.sessionKey) !== trackTargetKey(action.nextSessionKey);
                 return {
                     ...state,
                     sessionKey: action.nextSessionKey,
                     trackedCleanupSubs: action.subtitles,
-                    undoStack: !isVideoSwitch && state.trackedCleanupSubs?.length
+                    undoStack: !isDifferentTrackOrMedia && state.trackedCleanupSubs?.length
                         ? [{ subtitles: state.trackedCleanupSubs, skippedIds: [], reviewIdx: 0 }]
                         : [],
                     rowSplitHistory: {},

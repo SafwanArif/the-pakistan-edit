@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useEffect } from "react";
-import { clamp, type Draft, type PostMode } from "@/types/news";
+import type { Draft, PostMode } from "@/types/carousel";
+import { clamp } from "@/utils/primitives";
+import { DraftResolver } from "../utils/carouselDataAccessors";
 import { useEditorialState } from "../hooks/useEditorialState";
 import { useExportController } from "../hooks/useExportController";
 import { DraftForm } from "./DraftForm";
@@ -82,7 +84,11 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
                 <FocalToolkit activeDraft={activeDraft} updateDraft={updateDraft} currentStep={safeStep} setStep={setCurrentStep} undo={undo} redo={redo} canUndo={canUndo} canRedo={canRedo} />
             </main>
 
-            <SelectionPopover postMode="carousel" carouselDraft={activeDraft} onCarouselChange={updateDraft} />
+            <SelectionPopover
+                onUpdateField={(fieldId: string, newVal: string) => {
+                    updateDraft(DraftResolver.set(fieldId, newVal, activeDraft));
+                }}
+            />
         </>
     );
 }

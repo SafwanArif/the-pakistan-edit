@@ -2,6 +2,8 @@
 
 import React, { useId, useMemo, useRef, useState } from "react";
 import { ChecklistRow } from "./ChecklistRow";
+import { handleTabKeyDown } from "../utils/domUtils";
+import { useNativePopover } from "./EditorialTools";
 import {
     type VideoDraft,
     DEFAULT_OUTRO_CTA,
@@ -251,7 +253,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
         {
             id: "kinetic-motion",
             category: "psychology",
-            label: "2026/2027 Kinetic Editorial Motion",
+            label: "Kinetic Editorial Motion",
             detail: draft.enableMotion !== false && (draft.motionWordmark !== false || draft.motionText !== false)
                 ? "Wordmark, headline & slash motion active"
                 : "Static motion disabled",
@@ -309,18 +311,13 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
     }, [items]);
     const tabItems = grouped.byTab[activeTab].items;
 
-    const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
-        let nextIdx = idx;
-        if (e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_META.length;
-        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TAB_META.length) % TAB_META.length;
-        else if (e.key === "Home") nextIdx = 0;
-        else if (e.key === "End") nextIdx = TAB_META.length - 1;
-        else return;
-        e.preventDefault();
-        const nextTab = TAB_META[nextIdx];
-        if (!nextTab) return;
-        setActiveTab(nextTab.id);
-        tabRefs.current[nextIdx]?.focus();
+    const onTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+        handleTabKeyDown(e, idx, TAB_META.length, (nextIdx) => {
+            const nextTab = TAB_META[nextIdx];
+            if (!nextTab) return;
+            setActiveTab(nextTab.id);
+            tabRefs.current[nextIdx]?.focus();
+        });
     };
 
     return (
@@ -356,7 +353,7 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = React.memo(({
                             aria-controls={`${uid}-panel-${tab.id}`}
                             tabIndex={selected ? 0 : -1}
                             onClick={() => setActiveTab(tab.id)}
-                            onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                            onKeyDown={(e) => onTabKeyDown(e, idx)}
                             className="tpe-mode-btn tpe-checklist-tab tpe-tabular-nums"
                             data-active={selected}
                         >
@@ -403,8 +400,7 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
     onChange,
     variant,
 }) => {
-    const popoverId = useId();
-    const [isOpen, setIsOpen] = useState(false);
+    const pop = useNativePopover();
     const items = useMemo(() => getMasterChecklistItems(draft), [draft]);
     const passed = items.filter((item) => item.passed).length;
 
@@ -412,28 +408,30 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = Rea
         <div className="tpe-rel">
             <button
                 type="button"
-                popoverTarget={popoverId}
-                aria-expanded={isOpen}
+                popoverTarget={pop.popoverId}
+                aria-expanded={pop.open}
                 aria-haspopup="dialog"
                 aria-label={`Video standards checklist: ${passed} of ${items.length} checks passed`}
+                style={pop.triggerStyle}
                 className="tpe-mode-btn tpe-checklist-trigger"
                 data-variant={variant}
-                data-active={isOpen || passed === items.length}
+                data-active={pop.open || passed === items.length}
                 title={`Video standards checklist (${passed}/${items.length})`}
             >
                 <span aria-hidden="true" className="tpe-checklist-trigger-icon">📋</span>
                 <span className="tpe-tabular-nums">{passed}/{items.length}</span>
             </button>
             <div
-                id={popoverId}
+                id={pop.popoverId}
                 popover="auto"
                 role="dialog"
                 aria-label="Video Standards Checklist"
                 data-anchor-pos="bottom-start"
+                style={pop.popoverStyle}
                 className="tpe-popover-surface tpe-checklist-popover"
-                onToggle={(e) => setIsOpen(e.newState === "open")}
+                onToggle={pop.onToggle}
             >
-                {isOpen && <MasterChecklistBody draft={draft} items={items} popoverId={popoverId} onChange={onChange} />}
+                {pop.open && <MasterChecklistBody draft={draft} items={items} popoverId={pop.popoverId} onChange={onChange} />}
             </div>
         </div>
     );

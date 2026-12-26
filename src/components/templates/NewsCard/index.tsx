@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
-import { clamp, getSlideCount, resolveHeadingScrim, type Draft } from "@/types/news";
+import { getSlideCount, resolveHeadingScrim, type Draft } from "@/types/carousel";
+import { clamp } from "@/utils/primitives";
 import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
-import { getEffectiveSlideAsset } from "@/app/admin/utils/dataAccessors";
+import { getEffectiveSlideAsset } from "@/app/admin/utils/carouselDataAccessors";
 import { AssetLayer } from "./AssetLayer";
 import { HighlightedText } from "./HighlightedText";
 import { TPEVectorLogo } from "../TPEVectorLogo";
@@ -122,9 +123,9 @@ export const NewsCard: React.FC<NewsCardProps> = ({ draft, step = 1, platform = 
                         {heading && (
                             <div className="tpe-news-h3-container tpe-flex-row">
                                 <div aria-hidden="true" className="tpe-news-h3-bar" />
-                                <h3 dir="auto" className="tpe-news-h3">
+                                <div dir="auto" className="tpe-news-h3">
                                     <HighlightedText text={heading} />
-                                </h3>
+                                </div>
                             </div>
                         )}
                         <div dir="auto" className="tpe-news-content">

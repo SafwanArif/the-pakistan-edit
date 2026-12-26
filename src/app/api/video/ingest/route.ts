@@ -422,7 +422,10 @@ const pruneCacheDir = async (keepFilename: string): Promise<void> => {
             ...staleTemps.map((p) => fs.promises.unlink(p).catch(() => {})),
             ...evictable.map((stale) => unlinkMediaWithSidecars(stale.name)),
             ...sidecarFiles
-                .filter((s) => !keptMediaNames.has(s.name.slice(0, -s.suffix.length)))
+                .filter((s) => {
+                    const base = s.name.slice(0, -s.suffix.length);
+                    return !keptMediaNames.has(base) && !isMediaPinned(base);
+                })
                 .map((s) => fs.promises.unlink(path.join(CACHE_DIR, s.name)).catch(() => {})),
         ]);
     } catch { /* non-fatal cache pruning */ }
@@ -449,9 +452,9 @@ const parseByteRange = (rangeHeader: string, totalSize: number): { start: number
     return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && end < totalSize ? { start, end } : null;
 };
 
-const resolveMediaFile = async (request: Request): Promise<{ filePath: string; totalSize: number; contentType: string } | NextResponse> => {
+const resolveMediaFile = async (request: Request): Promise<{ filePath: string; totalSize: number; contentType: string } | Response> => {
     const id = extractIngestMediaId(request.url) || "";
-    if (!SAFE_MEDIA_ID_RE.test(id)) return NextResponse.json({ error: "Invalid video id" }, { status: 400 });
+    if (!SAFE_MEDIA_ID_RE.test(id)) return jsonNoStore({ error: "Invalid video id" }, 400);
     const url = new URL(request.url);
     const basePath = path.join(CACHE_DIR, path.basename(id));
     if (url.searchParams.get("track") === "audio") {
@@ -462,7 +465,7 @@ const resolveMediaFile = async (request: Request): Promise<{ filePath: string; t
         if (proxy) return { filePath: proxy.path, totalSize: proxy.size, contentType: "video/mp4" };
     }
     const stat = await fs.promises.stat(basePath).catch(() => null);
-    return stat?.isFile() ? { filePath: basePath, totalSize: stat.size, contentType: "video/mp4" } : NextResponse.json({ error: "Video not found" }, { status: 404 });
+    return stat?.isFile() ? { filePath: basePath, totalSize: stat.size, contentType: "video/mp4" } : jsonNoStore({ error: "Video not found" }, 404);
 };
 
 const finalizeIngestedMedia = async (
@@ -475,7 +478,8 @@ const finalizeIngestedMedia = async (
         if (signal?.aborted) throw new Error("Video ingest aborted");
         const mediaUrl = `/api/video/ingest?id=${encodeURIComponent(mediaName)}`;
         const frameIndexUrl = await persistFrameIndexSidecar(mediaName, mediaUrl, metadata.frameIndex);
-        if (!signal?.aborted) void pruneCacheDir(mediaName);
+        if (signal?.aborted) throw new Error("Video ingest aborted");
+        void pruneCacheDir(mediaName);
         return { url: mediaUrl, fps: metadata.fps, duration: metadata.duration, frameIndexUrl: frameIndexUrl || "", mediaInfo: metadata.mediaInfo };
     } finally {
         unpin();
@@ -577,6 +581,8 @@ const serveFrameIndexRequest = async (request: Request, frameIndexName: string, 
 };
 
 const serveWaveformRequest = async (request: Request, mediaId: string): Promise<Response> => {
+    const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
+    if (blocked) return blocked;
     if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
     const unpin = pinCachedMedia([mediaId]);
     try {
@@ -608,7 +614,10 @@ const serveWaveformRequest = async (request: Request, mediaId: string): Promise<
                 await fs.promises.unlink(tmpPath).catch(() => {});
             }
         }
-        return NextResponse.json({ peaks: peaks ?? [] }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+        return NextResponse.json(
+            { peaks: peaks ?? [] },
+            { headers: { "Cache-Control": peaks?.length ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
+        );
     } catch (error) {
         return handleRouteError(request, error, "WAVEFORM_EXTRACT_ERROR", "Waveform extraction failed");
     } finally {
@@ -617,6 +626,8 @@ const serveWaveformRequest = async (request: Request, mediaId: string): Promise<
 };
 
 const serveCropDetectRequest = async (request: Request, mediaId: string): Promise<Response> => {
+    const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
+    if (blocked) return blocked;
     if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
     const unpin = pinCachedMedia([mediaId]);
     try {
@@ -627,7 +638,7 @@ const serveCropDetectRequest = async (request: Request, mediaId: string): Promis
         const detectedCrop = await detectBlackBars(mp4Path, durationSec, mediaInfo.width, mediaInfo.height, request.signal);
         return NextResponse.json(
             { detectedCrop: detectedCrop ?? null },
-            { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } }
+            { headers: { "Cache-Control": detectedCrop ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
         );
     } catch (error) {
         return handleRouteError(request, error, "CROPDETECT_ERROR", "Black-bar detection failed");
@@ -671,7 +682,7 @@ export async function HEAD(request: Request) {
     const frameIndexName = new URL(request.url).searchParams.get("frameIndex") || "";
     if (frameIndexName) return serveFrameIndexRequest(request, frameIndexName, true);
     const resolved = await resolveMediaFile(request);
-    if (resolved instanceof NextResponse) return resolved;
+    if (resolved instanceof Response) return resolved;
     const etag = formatMediaEtag(resolved.filePath, resolved.totalSize);
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
         return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
@@ -693,7 +704,7 @@ export async function GET(request: Request) {
     if (proxyId) return servePreviewProxyRequest(request, proxyId);
 
     const resolved = await resolveMediaFile(request);
-    if (resolved instanceof NextResponse) return resolved;
+    if (resolved instanceof Response) return resolved;
     const { filePath, totalSize, contentType } = resolved;
     const etag = formatMediaEtag(filePath, totalSize);
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
@@ -715,7 +726,7 @@ export async function GET(request: Request) {
 export async function DELETE(request: Request) {
     if (process.env.VERCEL === "1") return new Response(null, { status: 204 });
     const id = extractIngestMediaId(request.url) || "";
-    if (!SAFE_MEDIA_ID_RE.test(id)) return NextResponse.json({ error: "Invalid video id" }, { status: 400 });
+    if (!SAFE_MEDIA_ID_RE.test(id)) return jsonNoStore({ error: "Invalid video id" }, 400);
     await requestMediaDelete(id, unlinkMediaWithSidecars);
     return new Response(null, { status: 204 });
 }

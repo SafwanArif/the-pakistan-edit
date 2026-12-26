@@ -38,17 +38,17 @@ const resolveMetadataBase = (): URL => {
 export const metadata: Metadata = {
   metadataBase: resolveMetadataBase(),
   title: "TPE | Institutional Engine",
-  description: "The Pakistan Edit Institutional Content Engine v2027",
+  description: "The Pakistan Edit Institutional Content Engine",
   openGraph: {
     title: "The Pakistan Edit",
-    description: "Institutional Content Engine v2027",
+    description: "Institutional Content Engine",
     images: ['/apple-icon.png'],
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
     title: "The Pakistan Edit",
-    description: "Institutional Content Engine v2027",
+    description: "Institutional Content Engine",
     images: ['/apple-icon.png'],
   },
   robots: { index: false, follow: false },

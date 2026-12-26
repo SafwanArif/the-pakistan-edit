@@ -1,11 +1,11 @@
 "use client";
 
 import React from "react";
-import type { Draft, PostMode } from "@/types/news";
+import type { Draft, PostMode } from "@/types/carousel";
 import { EDITORIAL_STEPS } from "@/config/editorial";
 import { useAssetManager } from "../hooks/useAssetManager";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
-import { DraftResolver } from "../utils/dataAccessors";
+import { DraftResolver } from "../utils/carouselDataAccessors";
 import { UnifiedAssetToolbar } from "./UnifiedAssetToolbar";
 import { EditorialField } from "./EditorialField";
 import { CommandRibbonMenu } from "./CommandRibbonMenu";
@@ -27,7 +27,7 @@ export const DraftForm: React.FC<DraftFormProps> = ({
     draft, onChange, onSubmit, step, setStep, onReset, isExporting = false, mode, onModeChange,
 }) => {
     const { resolving, resolve, ingestFile, clearAsset } = useAssetManager(draft, onChange);
-    const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
+    const { focusedField, setFocusedField, handleHeaderKeyDown, handleToolsBlurCapture } = useElasticFieldFocus();
 
     const handleUpload = (file: File) => ingestFile(file, step);
     const handleLink = (url: string) => resolve(url, step);
@@ -55,7 +55,7 @@ export const DraftForm: React.FC<DraftFormProps> = ({
 
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
-            <div ref={headerRowRef} className="tpe-header-row" data-focused-field={activeFocusedField || undefined}>
+            <div className="tpe-header-row" data-focused-field={activeFocusedField || undefined} onKeyDown={handleHeaderKeyDown}>
                 <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} />
 
                 <div className="tpe-step-cluster">

@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Image from "next/image";
 import {
     clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput,
     rationalFromFloat, rationalToFloat, stepFrame, stepSubFrame, type SourceFrameIndex,
 } from "@/types/news";
 import { useBufferedInput } from "../hooks/useBufferedInput";
+import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
+import { setTextFast } from "../utils/domUtils";
+import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 
 type NudgeSpec = readonly [label: string, kind: 'frame' | 'subframe', delta: number, title: string];
 
@@ -48,6 +51,8 @@ interface ClipOffsetTrimmerProps {
     sourceFrameIndex?: SourceFrameIndex;
     currentMediaTime: number;
     getLiveMediaTime?: () => number;
+    liveClock?: LivePlaybackClock;
+    isPlaying?: boolean;
     isCardActive?: boolean;
     onSetOffset: (sceneIdx: number, nextOffset?: number, snapToStart?: boolean) => void;
     onSetSceneDuration?: (sceneIdx: number, nextDuration: number, snapToEnd?: boolean) => void;
@@ -56,8 +61,16 @@ interface ClipOffsetTrimmerProps {
 /** Unified precision clip START / END point trimmer (mirrors Fade IN / OUT control). */
 export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     sceneIdx, mode, clipStartOffset, mediaStart, sceneDuration, clipDuration = 0, maxDuration = 600,
-    frameStepSec = 1 / 30, sourceFrameIndex, currentMediaTime, getLiveMediaTime, isCardActive = false, onSetOffset, onSetSceneDuration,
+    frameStepSec = 1 / 30, sourceFrameIndex, currentMediaTime, getLiveMediaTime, liveClock, isPlaying = false, isCardActive = false, onSetOffset, onSetSceneDuration,
 }) => {
+    const startSetSpanRef = useRef<HTMLSpanElement>(null);
+    const endSetSpanRef = useRef<HTMLSpanElement>(null);
+    useLiveClockEffect(isPlaying, liveClock, () => {
+        const liveMedia = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
+        const formatted = formatTimecode(liveMedia);
+        setTextFast(startSetSpanRef.current, `🎯 ${CLIP_META[mode].startCta} (${formatted})`);
+        setTextFast(endSetSpanRef.current, `🎯 SET END (${formatted})`);
+    });
     const [side, setSide] = useState<'start' | 'end'>('start');
     const isStart = side === 'start';
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
@@ -215,7 +228,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                                         onSetOffset(sceneIdx, Number.isFinite(liveT) ? liveT : 0, true);
                                     }}
                                 >
-                                    🎯 {CLIP_META[mode].startCta} ({formatTimecode(currentMediaTime)})
+                                    <span ref={startSetSpanRef}>🎯 {CLIP_META[mode].startCta} ({formatTimecode(currentMediaTime)})</span>
                                 </button>
                                 <span className="tpe-hint" data-italic="true">Scrub monitor &amp; click Set</span>
                             </>
@@ -259,7 +272,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                                 onSetSceneDuration?.(sceneIdx, nextDur, true);
                             }}
                         >
-                            🎯 SET END ({formatTimecode(currentMediaTime)})
+                            <span ref={endSetSpanRef}>🎯 SET END ({formatTimecode(currentMediaTime)})</span>
                         </button>
                         {canFitNow ? (
                             <button

@@ -104,7 +104,7 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         const sub1 = [{ id: "1", start: 0, end: 2, text: "Um hello world" }];
         const sub2 = [{ id: "2", start: 0, end: 2, text: "Fresh run" }];
         let st = createInitialSubtitleTrayState("v1::1", sub1);
-        st = subtitleTrayReducer(st, { type: "SYNC_SESSION", nextSessionKey: "v1::2", videoUrl: "v1", subtitles: sub2 });
+        st = subtitleTrayReducer(st, { type: "SYNC_SESSION", nextSessionKey: "v1::2", subtitles: sub2 });
         expect(st.undoStack).toHaveLength(1);
         expect(st.undoStack[0]!.subtitles).toEqual(sub1);
 
@@ -123,6 +123,26 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         expect(st.undoStack).toHaveLength(2);
         st = subtitleTrayReducer(st, { type: "UNDO_CLEANUP" });
         expect(st.trackedCleanupSubs).toEqual(sub2);
+
+        // B22: switching primary <-> secondary must NOT push CC 1 cues onto CC 2's undoStack
+        const cc1 = [{ id: "c1", start: 0, end: 2, text: "Primary line" }];
+        const cc2 = [{ id: "c2", start: 0, end: 2, text: "Secondary line" }];
+        let stTrack = createInitialSubtitleTrayState("master::/v.mp4::1::primary", cc1);
+        stTrack = subtitleTrayReducer(stTrack, {
+            type: "SYNC_SESSION",
+            nextSessionKey: "master::/v.mp4::1::secondary",
+            subtitles: cc2,
+        });
+        expect(stTrack.undoStack).toHaveLength(0);
+        // Same-track generation bump still preserves undo history
+        const cc2Fresh = [{ id: "c2b", start: 0, end: 2, text: "Secondary rerun" }];
+        stTrack = subtitleTrayReducer(stTrack, {
+            type: "SYNC_SESSION",
+            nextSessionKey: "master::/v.mp4::2::secondary",
+            subtitles: cc2Fresh,
+        });
+        expect(stTrack.undoStack).toHaveLength(1);
+        expect(stTrack.undoStack[0]!.subtitles).toEqual(cc2);
     });
 
     it("sanitizeHydratedDraft coerces malformed fields, m4aAudioRemuxer rejects unsupported FourCC, and consumeNdjsonStream catches bad JSON", async () => {

@@ -1,32 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { applyUrduDefaultsIfTransitioned, computeUncoveredSubtitleWindows, createAdjacentSubtitle, createDefaultVideoDraft, createSecondarySubtitleTrackFromPrimary, evaluateWordmarkWipe, getOutroSheenTime, getPrimarySubtitleTrack, getSceneBoundaries, getSecondarySubtitleTrack, getSubtitleTranslationVerticalLayout, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, mergeGapSubtitles, normalizeTranscribeLanguageMode, rechunkWhisperTranscript, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_COLOR_OPTIONS, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
+import { applyUrduDefaultsIfTransitioned, createAdjacentSubtitle, createDefaultVideoDraft, createSecondarySubtitleTrackFromPrimary, evaluateWordmarkWipe, getOutroSheenTime, getPrimarySubtitleTrack, getSceneBoundaries, getSecondarySubtitleTrack, getSubtitleTranslationVerticalLayout, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, normalizeTranscribeLanguageMode, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_COLOR_OPTIONS, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
+import { computeUncoveredSubtitleWindows, rechunkWhisperTranscript } from "@/lib/server/whisperRechunk";
 import { resolveBoundaryCut } from "../../components/templates/VideoCard/avSyncHelpers";
 import { getNextCutMediaTarget, shouldUseStandbyDeck } from "../../components/templates/VideoCard/dualDeckHelpers";
 import {
     addSecondaryTrackForScope,
-    buildSrtContent,
-    buildTimelineSrtContent,
-    collectSourceSrtExports,
-    collectTimelineSrtExports,
+    getSubtitleHorizontalMargins,
+    getSubtitleOffsetBounds,
+    getSubtitleOffsetY,
+    getSubtitleVerticalLayout,
+    hasSecondaryTrackForScope,
+    removeSecondaryTrackForScope,
+    shouldShowSceneSubtitles,
+    swapSubtitleTrackPositions,
+} from "../subtitleLayout";
+import {
     findSubtitleAtMediaTime,
     getActiveSubtitleTimelineTimes,
     getMediaSubtitleTimelineTime,
     getSceneSubtitles,
-    getSubtitleHorizontalMargins,
-    getSubtitleOffsetBounds,
-    getSubtitleOffsetY,
+    projectSubtitlesToTimeline,
+    resolveSceneSubtitleOwner,
+} from "../subtitleTimeline";
+import {
+    buildSrtContent,
+    buildTimelineSrtContent,
+    collectSourceSrtExports,
+    collectTimelineSrtExports,
     getSubtitleTrackPresence,
-    getSubtitleVerticalLayout,
-    hasSecondaryTrackForScope,
     MAX_SRT_BYTES,
     MAX_SRT_CUES,
     parseSrtContent,
-    projectSubtitlesToTimeline,
-    removeSecondaryTrackForScope,
-    resolveSceneSubtitleOwner,
-    shouldShowSceneSubtitles,
-    swapSubtitleTrackPositions,
-} from "../subtitleTimeline";
+} from "../subtitleSrt";
 import { normalizeHydratedVideoDraft } from "../../app/admin/utils/videoIngestHelpers";
 import { buildAssSubtitles } from "../../lib/server/ffmpegFilters";
 
@@ -112,7 +117,7 @@ describe("unified subtitle projection & O(log N) lookup", () => {
 
             const regDraft = makeDraft({ subtitleFont: fontId, subtitleFontSize: 48, subtitleBold: false });
             const regAss = buildAssSubtitles(regDraft, regDraft.scenes, getSceneBoundaries(regDraft.scenes), 1080, 1920, false, true, 30);
-            const expectedRegSize = Math.round(48 * SUBTITLE_FONT_OPTIONS[fontId].assRegularScale);
+            const expectedRegSize = Math.round(48 * SUBTITLE_FONT_OPTIONS[fontId].assScale);
             const fontOpt = SUBTITLE_FONT_OPTIONS[fontId];
             const expectedRegName = "assRegularName" in fontOpt ? fontOpt.assRegularName : fontOpt.assName;
             expect(regAss).toContain(`Style: Default,${expectedRegName},${expectedRegSize},`);
@@ -938,28 +943,6 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             { start: 45.373, end: 60 },
         ]);
         expect(computeUncoveredSubtitleWindows([], 0)).toEqual([]);
-
-        const existing: SubtitleSegment[] = [
-            { id: "sub-1", start: 0, end: 5, text: "Opening English line" },
-            { id: "sub-2", start: 12, end: 16, text: "Second English line" },
-        ];
-        const incoming: SubtitleSegment[] = [
-            { id: "sub-1", start: 6, end: 9, text: "پاکستان زندہ باد" }, // colliding ID, clean gap -> preserved with unique ID
-            { id: "covered", start: 1, end: 4, text: "Should drop" }, // fully covered -> dropped
-            { id: "edge", start: 10.5, end: 13, text: "Urdu partial" }, // overlaps start of sub-2 -> trimmed to [10.5, 12]
-        ];
-        const merged = mergeGapSubtitles(existing, incoming);
-        expect(merged.map((s) => s.text)).toEqual([
-            "Opening English line",
-            "پاکستان زندہ باد",
-            "Urdu partial",
-            "Second English line",
-        ]);
-        expect(merged[0]).toEqual(existing[0]);
-        expect(merged[3]).toEqual(existing[1]);
-        expect(merged[2]!.start).toBe(10.5);
-        expect(merged[2]!.end).toBe(12);
-        expect(new Set(merged.map((s) => s.id)).size).toBe(4);
     });
 
     it("applies clean English/Urdu track defaults, seam-anchored attached translations, and 1:1 ASS export parity", () => {

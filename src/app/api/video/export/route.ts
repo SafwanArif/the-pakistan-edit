@@ -13,7 +13,7 @@ import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import {
     assertDiskHeadroom, CACHE_DIR, computeExportVbvCeiling, createFfmpegProgressListener, createFileWebStream,
     createNdjsonResponse, fileExists, getFilterComplexScriptFlag, getWorkerThreadCount, guardLocalMediaRoute,
-    handleRouteError, HttpRouteError, jsonNoStore, pinCachedMedia, probeMediaFile, resolveCachedVideoPath, SAFE_EXPORT_ID_RE,
+    handleRouteError, HttpRouteError, jsonNoStore, probeMediaFile, resolveAndPinCachedVideo, SAFE_EXPORT_ID_RE,
     spawnExec, sweepStaleExportFiles, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { buildAssSubtitles, buildAudioFadeFilters, buildBroadcastAudioMasterFilter, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
@@ -28,6 +28,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const MAX_EXPORT_UPLOAD_BYTES = 550 * 1024 * 1024;
+const MAX_DRAFT_JSON_BYTES = 10 * 1024 * 1024;
+const MAX_ASSET_BLOB_BYTES = 25 * 1024 * 1024;
 const MAX_TIMELINE_EXPORT_SEC = 600;
 const LOOP_EPSILON_SEC = 0.05;
 const DEMUX_HEADROOM_SEC = 0.05;
@@ -84,6 +86,10 @@ export async function POST(request: Request) {
     const wantsNdjson = Boolean(request.headers.get("accept")?.includes("application/x-ndjson"));
     let streamedCleanupOwned = false;
     const tempFiles: string[] = [];
+    const releasePins: Array<() => void> = [];
+    const releaseAllPins = () => {
+        while (releasePins.length) releasePins.pop()?.();
+    };
     let tempSeq = 0;
     const uid = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
     void sweepStaleExportFiles();
@@ -110,6 +116,20 @@ export async function POST(request: Request) {
         try { formData = await request.formData(); } catch { return badRequest("Invalid multipart export form data"); }
         const draftRaw = formData.get("draft");
         if (typeof draftRaw !== "string") return badRequest("Missing draft payload");
+        if (draftRaw.length > MAX_DRAFT_JSON_BYTES) return jsonNoStore({ error: "Draft payload exceeds 10MB limit" }, 413);
+
+        let totalFormBytes = draftRaw.length;
+        for (const [key, val] of formData.entries()) {
+            if (val instanceof Blob) {
+                totalFormBytes += val.size;
+                if (!key.startsWith("sceneMedia_") && val.size > MAX_ASSET_BLOB_BYTES) {
+                    return jsonNoStore({ error: `Asset ${key} exceeds 25MB limit` }, 413);
+                }
+                if (totalFormBytes > MAX_EXPORT_UPLOAD_BYTES) {
+                    return jsonNoStore({ error: "Export payload exceeds 550MB upload limit" }, 413);
+                }
+            }
+        }
 
         let draft: VideoDraft;
         try { draft = JSON.parse(draftRaw) as VideoDraft; } catch { return badRequest("Invalid draft JSON payload"); }
@@ -128,62 +148,75 @@ export async function POST(request: Request) {
         const scenes = materializeVisibleExportScenes(rawScenes);
         const expectedSceneCount = scenes.length;
 
-        const masterPath = await resolveCachedVideoPath(draft.videoUrl);
-        if (!masterPath) return badRequest("Master video must be uploaded to the studio first.");
+        const pinnedMaster = await resolveAndPinCachedVideo(draft.videoUrl);
+        if (!pinnedMaster) return badRequest("Master video must be uploaded to the studio first.");
+        releasePins.push(pinnedMaster.unpin);
+        const masterPath = pinnedMaster.path;
 
-        const rawOverlayMap = formData.get("overlayMap");
-        let parsedOverlayMap: number[] | null = null;
-        if (typeof rawOverlayMap === "string" && rawOverlayMap.trim()) {
+        const pinnedScenePathsByUrl = new Map<string, string>();
+        for (let i = 0; i < scenes.length; i++) {
+            const s = scenes[i]!;
+            const rawCustomBlob = formData.get(`sceneMedia_${i}`);
+            const hasUploadBlob = rawCustomBlob instanceof Blob && rawCustomBlob.size > 0;
+            if (hasUploadBlob || s.mediaType === "image") continue;
+            const effMedia = resolveEffectiveSceneMedia(scenes, s);
+            if (!effMedia.mediaUrl?.startsWith("/api/video/ingest") || effMedia.mediaUrl === draft.videoUrl) continue;
+            if (pinnedScenePathsByUrl.has(effMedia.mediaUrl)) continue;
+            const pinnedScene = await resolveAndPinCachedVideo(effMedia.mediaUrl);
+            if (!pinnedScene) {
+                return badRequest(`Custom scene video for scene ${i + 1} is missing from studio cache — please re-upload or relink it.`);
+            }
+            releasePins.push(pinnedScene.unpin);
+            pinnedScenePathsByUrl.set(effMedia.mediaUrl, pinnedScene.path);
+        }
+
+        const parseOverlayFieldMap = (
+            fieldName: string,
+            blobPrefix: string,
+            allowNegative: boolean,
+            required: boolean
+        ): { ok: true; blobs: Blob[]; keyIdx: number[] } | { ok: false; error: string } => {
+            const raw = formData.get(fieldName);
+            if (typeof raw !== "string" || !raw.trim()) {
+                return required ? { ok: false, error: `Missing or invalid ${fieldName} payload` } : { ok: true, blobs: [], keyIdx: [] };
+            }
+            let parsed: number[] | null = null;
             try {
-                const arr = JSON.parse(rawOverlayMap) as unknown;
-                if (Array.isArray(arr) && arr.length === expectedSceneCount && arr.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0)) {
-                    parsedOverlayMap = arr as number[];
+                const arr = JSON.parse(raw) as unknown;
+                const minVal = allowNegative ? -1 : 0;
+                if (Array.isArray(arr) && arr.length === expectedSceneCount && arr.every((n) => typeof n === "number" && Number.isInteger(n) && n >= minVal)) {
+                    parsed = arr as number[];
                 }
             } catch { /* handled below */ }
-        }
-        if (!parsedOverlayMap) return badRequest("Missing or invalid overlayMap payload");
+            if (!parsed) return { ok: false, error: `${required ? "Missing or invalid" : "Invalid"} ${fieldName} payload` };
 
-        const uniqueOverlayBlobs: Blob[] = [];
-        const localIdxByClientIdx = new Map<number, number>();
-        const sceneOverlayKeyIdx: number[] = [];
-        for (const uIdx of parsedOverlayMap) {
-            let localIdx = localIdxByClientIdx.get(uIdx);
-            if (localIdx === undefined) {
-                const ovBlob = formData.get(`overlay_u${uIdx}`);
-                if (!(ovBlob instanceof Blob) || ovBlob.size === 0) return badRequest(`Missing overlay_u${uIdx}`);
-                localIdx = uniqueOverlayBlobs.length;
-                uniqueOverlayBlobs.push(ovBlob);
-                localIdxByClientIdx.set(uIdx, localIdx);
+            const blobs: Blob[] = [];
+            const localByClient = new Map<number, number>();
+            const keyIdx: number[] = [];
+            for (const uIdx of parsed) {
+                if (uIdx < 0) { keyIdx.push(-1); continue; }
+                let local = localByClient.get(uIdx);
+                if (local === undefined) {
+                    const blob = formData.get(`${blobPrefix}${uIdx}`);
+                    if (!(blob instanceof Blob) || blob.size === 0) return { ok: false, error: `Missing ${blobPrefix}${uIdx}` };
+                    local = blobs.length;
+                    blobs.push(blob);
+                    localByClient.set(uIdx, local);
+                }
+                keyIdx.push(local);
             }
-            sceneOverlayKeyIdx.push(localIdx);
-        }
+            return { ok: true, blobs, keyIdx };
+        };
 
-        const uniqueHeadingBlobs: Blob[] = [];
-        const localHeadingByClientIdx = new Map<number, number>();
-        const sceneHeadingKeyIdx: number[] = [];
-        const rawHeadingMap = formData.get("headingOverlayMap");
-        if (typeof rawHeadingMap === "string" && rawHeadingMap.trim()) {
-            let parsedHeadingMap: number[] | null = null;
-            try {
-                const arr = JSON.parse(rawHeadingMap) as unknown;
-                if (Array.isArray(arr) && arr.length === expectedSceneCount && arr.every((n) => typeof n === "number" && Number.isInteger(n) && n >= -1)) {
-                    parsedHeadingMap = arr as number[];
-                }
-            } catch { /* handled below */ }
-            if (!parsedHeadingMap) return badRequest("Invalid headingOverlayMap payload");
-            for (const hIdx of parsedHeadingMap) {
-                if (hIdx < 0) { sceneHeadingKeyIdx.push(-1); continue; }
-                let localH = localHeadingByClientIdx.get(hIdx);
-                if (localH === undefined) {
-                    const hBlob = formData.get(`headingOverlay_u${hIdx}`);
-                    if (!(hBlob instanceof Blob) || hBlob.size === 0) return badRequest(`Missing headingOverlay_u${hIdx}`);
-                    localH = uniqueHeadingBlobs.length;
-                    uniqueHeadingBlobs.push(hBlob);
-                    localHeadingByClientIdx.set(hIdx, localH);
-                }
-                sceneHeadingKeyIdx.push(localH);
-            }
-        }
+        const overlayParsed = parseOverlayFieldMap("overlayMap", "overlay_u", false, true);
+        if (!overlayParsed.ok) return badRequest(overlayParsed.error);
+        const uniqueOverlayBlobs = overlayParsed.blobs;
+        const sceneOverlayKeyIdx = overlayParsed.keyIdx;
+
+        const headingParsed = parseOverlayFieldMap("headingOverlayMap", "headingOverlay_u", true, false);
+        if (!headingParsed.ok) return badRequest(headingParsed.error);
+        const uniqueHeadingBlobs = headingParsed.blobs;
+        const sceneHeadingKeyIdx = headingParsed.keyIdx;
 
         let motionManifest: ExportMotionManifest = {};
         const manifestRaw = formData.get("motionManifest");
@@ -195,8 +228,6 @@ export async function POST(request: Request) {
             signal: AbortSignal,
             onProgress?: (evt: { stage: string; percent: number; speed?: string; etaSec?: number }) => void
         ): Promise<{ outPath: string; exportId: string; sizeBytes: number }> => {
-            const releasePins: Array<() => void> = [pinCachedMedia([masterPath])];
-            try {
             await fs.promises.mkdir(CACHE_DIR, { recursive: true });
             await assertDiskHeadroom();
             onProgress?.({ stage: "PREPARING TIMELINE & MOTION GRAPHICS...", percent: 20 });
@@ -283,43 +314,30 @@ export async function POST(request: Request) {
                 uniqueOverlayBlobs.map((ovBlob) => ovBlob.arrayBuffer().then((ab) => writeTempBuffer(Buffer.from(ab), ".png")))
             );
 
-            // Attach & scale each unique overlay PNG once, splitting only when shared across multiple scenes
-            const overlayRefCounts = new Array<number>(uniqueOverlayPaths.length).fill(0);
-            for (const u of sceneOverlayKeyIdx) overlayRefCounts[u] = (overlayRefCounts[u] ?? 0) + 1;
-            for (let u = 0; u < uniqueOverlayPaths.length; u++) {
-                const count = overlayRefCounts[u] ?? 0;
-                if (count <= 0) continue;
-                const ovInIdx = inputIdx++;
-                args.push("-i", uniqueOverlayPaths[u]!);
-                if (count === 1) {
-                    filters.push(`[${ovInIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba[ov_u${u}_0]`);
-                } else {
-                    const splitOuts = Array.from({ length: count }, (_, k) => `[ov_u${u}_${k}]`).join("");
-                    filters.push(`[${ovInIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba,split=${count}${splitOuts}`);
+            const attachOverlayBlobs = (paths: string[], keyIdx: number[], prefix: string): (string | undefined)[] => {
+                const refCounts = new Array<number>(paths.length).fill(0);
+                for (const u of keyIdx) if (u >= 0) refCounts[u] = (refCounts[u] ?? 0) + 1;
+                for (let u = 0; u < paths.length; u++) {
+                    const count = refCounts[u] ?? 0;
+                    if (count <= 0) continue;
+                    const inIdx = inputIdx++;
+                    args.push("-i", paths[u]!);
+                    if (count === 1) {
+                        filters.push(`[${inIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba[${prefix}_u${u}_0]`);
+                    } else {
+                        const splitOuts = Array.from({ length: count }, (_, k) => `[${prefix}_u${u}_${k}]`).join("");
+                        filters.push(`[${inIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba,split=${count}${splitOuts}`);
+                    }
                 }
-            }
-            const overlayUseCursor = new Array<number>(uniqueOverlayPaths.length).fill(0);
-            const sceneOverlayLabels = sceneOverlayKeyIdx.map((u) => `ov_u${u}_${overlayUseCursor[u]!++}`);
+                const useCursor = new Array<number>(paths.length).fill(0);
+                return keyIdx.map((u) => (u >= 0 ? `${prefix}_u${u}_${useCursor[u]!++}` : undefined));
+            };
 
+            const sceneOverlayLabels = attachOverlayBlobs(uniqueOverlayPaths, sceneOverlayKeyIdx, "ov") as string[];
             const uniqueHeadingPaths = await Promise.all(
                 uniqueHeadingBlobs.map((hBlob) => hBlob.arrayBuffer().then((ab) => writeTempBuffer(Buffer.from(ab), ".png")))
             );
-            const headingRefCounts = new Array<number>(uniqueHeadingPaths.length).fill(0);
-            for (const h of sceneHeadingKeyIdx) if (h >= 0) headingRefCounts[h] = (headingRefCounts[h] ?? 0) + 1;
-            for (let u = 0; u < uniqueHeadingPaths.length; u++) {
-                const count = headingRefCounts[u] ?? 0;
-                if (count <= 0) continue;
-                const hdInIdx = inputIdx++;
-                args.push("-i", uniqueHeadingPaths[u]!);
-                if (count === 1) {
-                    filters.push(`[${hdInIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba[hd_u${u}_0]`);
-                } else {
-                    const splitOuts = Array.from({ length: count }, (_, k) => `[hd_u${u}_${k}]`).join("");
-                    filters.push(`[${hdInIdx}:v]scale=${W}:${H}:flags=${OV_SCALE_FLAGS},format=rgba,split=${count}${splitOuts}`);
-                }
-            }
-            const headingUseCursor = new Array<number>(uniqueHeadingPaths.length).fill(0);
-            const sceneHeadingOverlayLabels = sceneHeadingKeyIdx.map((u) => (u >= 0 ? `hd_u${u}_${headingUseCursor[u]!++}` : undefined));
+            const sceneHeadingOverlayLabels = attachOverlayBlobs(uniqueHeadingPaths, sceneHeadingKeyIdx, "hd");
 
             for (let i = 0; i < quantizedScenes.length; i++) {
                 const s = quantizedScenes[i]!;
@@ -333,8 +351,9 @@ export async function POST(request: Request) {
                 const customMediaBlob = rawCustomBlob instanceof Blob && rawCustomBlob.size > 0 ? rawCustomBlob : null;
                 const isImage = customMediaBlob !== null && (s.mediaType === "image" || customMediaBlob.type.startsWith("image/"));
                 const effMedia = resolveEffectiveSceneMedia(quantizedScenes, s);
-                const cachedSceneVideo = !customMediaBlob && s.mediaType !== "image" ? await resolveCachedVideoPath(effMedia.mediaUrl) : null;
-                if (cachedSceneVideo) releasePins.push(pinCachedMedia([cachedSceneVideo]));
+                const cachedSceneVideo = !customMediaBlob && s.mediaType !== "image" && effMedia.mediaUrl
+                    ? (pinnedScenePathsByUrl.get(effMedia.mediaUrl) ?? null)
+                    : null;
 
                 let srcPath = masterPath;
                 let srcInfo = masterInfo;
@@ -403,8 +422,15 @@ export async function POST(request: Request) {
                                 throw new Error(`Scene ${i + 1} loop span is too short for its ${dur.toFixed(1)}s duration.`);
                             }
                             customLoopVideoSource = `v_loop_src_${i}`;
+                            let remainingFrames = sceneFrames;
                             const vPads = passes.map((p, k) => {
-                                filters.push(`[${p.input}:V]setpts=PTS-STARTPTS,fps=fps=${fpsRatio}:round=near,trim=duration=${p.dur.toFixed(6)},setpts=PTS-STARTPTS[vt_${i}_${k}]`);
+                                const isLast = k === passes.length - 1;
+                                const minNeededAfter = passes.length - 1 - k;
+                                const passFrames = isLast
+                                    ? Math.max(1, remainingFrames)
+                                    : Math.max(1, Math.min(remainingFrames - minNeededAfter, Math.round((p.dur / dur) * sceneFrames)));
+                                remainingFrames -= passFrames;
+                                filters.push(`[${p.input}:V]setpts=PTS-STARTPTS,fps=fps=${fpsRatio}:round=near,tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame=${passFrames},setpts=PTS-STARTPTS[vt_${i}_${k}]`);
                                 return `[vt_${i}_${k}]`;
                             });
                             filters.push(`${vPads.join("")}concat=n=${passes.length}:v=1:a=0[${customLoopVideoSource}]`);
@@ -544,7 +570,9 @@ export async function POST(request: Request) {
 
             const totalExportDuration = Math.max(0.1, mainDuration + outroDur);
 
-            const assContent = buildAssSubtitles(exportDraft, quantizedScenes, bounds, W, H, is45, is916, masterInfo.duration);
+            const assContent = quantizedScenes.length > 0 && mainFrames > 0
+                ? buildAssSubtitles(exportDraft, quantizedScenes, bounds, W, H, is45, is916, masterInfo.duration)
+                : "";
             if (assContent) {
                 const assPath = path.join(CACHE_DIR, `subs-${uid}.ass`);
                 tempFiles.push(assPath);
@@ -628,9 +656,6 @@ export async function POST(request: Request) {
             const stat = await fs.promises.stat(outPath);
             if (signal.aborted) throw new Error("Export aborted");
             return { outPath, exportId, sizeBytes: stat.size };
-            } finally {
-                for (const release of releasePins) release();
-            }
         };
 
         const detachOutputFromCleanup = (pathToKeep: string) => {
@@ -659,6 +684,7 @@ export async function POST(request: Request) {
                         send({ error: msg });
                     }
                 } finally {
+                    releaseAllPins();
                     await cleanupTemps();
                 }
             });
@@ -674,6 +700,9 @@ export async function POST(request: Request) {
     } catch (error) {
         return handleRouteError(request, error, "VIDEO_EXPORT_ERROR", "FFmpeg export failed");
     } finally {
-        if (!streamedCleanupOwned) await cleanupTemps();
+        if (!streamedCleanupOwned) {
+            releaseAllPins();
+            await cleanupTemps();
+        }
     }
 }

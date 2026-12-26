@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDefaultVideoDraft } from "@/types/news";
-import { VideoDraftResolver } from "@/app/admin/utils/dataAccessors";
+import { makeSceneFilterCtx } from "@/test/fixtures";
+import { VideoDraftResolver } from "@/app/admin/utils/videoDataAccessors";
 import { buildGlobalMotionFilters, buildOutroMotionFilters, buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
 import { insertTextAtCursor, wrapSelectionWithSyntax } from "@/app/admin/utils/domUtils";
 import { GET as exportGet, POST as exportPost } from "@/app/api/video/export/route";
@@ -39,26 +40,13 @@ describe("Round 5 regression tests", () => {
         const draft = createDefaultVideoDraft();
         draft.enableMotion = true;
 
-        const baseCtx = {
-            scenes: draft.scenes,
-            draft,
-            start: 0,
-            duration: 4,
+        const baseCtx = makeSceneFilterCtx(draft, {
             width: 1080,
             height: 1920,
-            targetFps: 30,
             is45: false,
-            isImage: false,
             srcWidth: 1080,
             srcHeight: 1920,
-            srcHasAudio: true,
-            mediaIdx: 0,
-            overlayLabel: "ov_u0_0",
-            customLoopVideoSource: null,
-            customLoopAudioSource: null,
-            loopTrim: "",
-            aLoopTrim: "",
-        };
+        });
 
         const scene0 = buildSceneFilterStages({ ...baseCtx, index: 0 });
         expect(scene0.filters.some((f) => f.includes("fade=t=in:st=0:d=0.22:alpha=1"))).toBe(false);

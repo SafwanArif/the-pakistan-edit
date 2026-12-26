@@ -10,11 +10,11 @@ import {
     type VideoDraft,
     type VideoFraming,
 } from "@/types/news";
-
-const LEGACY_DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
 import { sanitizeHydratedKeyframes } from "@/utils/videoKeyframes";
 import { isSafeMediaUrl } from "./domUtils";
 import { postFormDataNdjson } from "./ndjsonStream";
+
+const LEGACY_DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
 
 /** Clears clip-specific state (subtitles, keyframes, star cues, master clipStartOffsets, probe metadata) when loading a new video. */
 export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => {
@@ -179,10 +179,15 @@ export const normalizeHydratedVideoDraft = (
     baseDraft: VideoDraft = createDefaultVideoDraft()
 ): VideoDraft => {
     const { zoom: legacyZoom, posX: legacyPosX, posY: legacyPosY, ...restSaved } = savedDraft;
+    const rawRatio = savedDraft.aspectRatio === "1:1" ? "16:9" : savedDraft.aspectRatio;
+    const validRatio: VideoAspectRatio = rawRatio === "4:5" || rawRatio === "9:16" || rawRatio === "16:9"
+        ? rawRatio
+        : baseDraft.aspectRatio;
     const draft: VideoDraft = {
         ...baseDraft,
         ...restSaved,
-        aspectRatio: savedDraft.aspectRatio === "1:1" ? "16:9" : (savedDraft.aspectRatio ?? baseDraft.aspectRatio),
+        videoUrl: typeof restSaved.videoUrl === "string" ? restSaved.videoUrl : "",
+        aspectRatio: validRatio,
     };
     if (draft.videoUrl && !isSafeMediaUrl(draft.videoUrl, true)) {
         draft.videoUrl = "";
@@ -197,7 +202,9 @@ export const normalizeHydratedVideoDraft = (
     }
     const defaultFramingByRatio: Partial<Record<VideoAspectRatio, VideoFraming>> = {
         ...baseDraft.defaultFramingByRatio,
-        ...savedDraft.defaultFramingByRatio,
+        ...(savedDraft.defaultFramingByRatio && typeof savedDraft.defaultFramingByRatio === "object" && !Array.isArray(savedDraft.defaultFramingByRatio)
+            ? savedDraft.defaultFramingByRatio
+            : {}),
     };
     const hasLegacyFraming = legacyZoom !== undefined || legacyPosX !== undefined || legacyPosY !== undefined;
     if (!savedDraft.defaultFramingByRatio?.[draft.aspectRatio] && hasLegacyFraming) {
@@ -209,20 +216,31 @@ export const normalizeHydratedVideoDraft = (
         };
     }
     draft.defaultFramingByRatio = defaultFramingByRatio;
-    draft.sourceFrameLogUrl = normalizeFrameLogUrl(draft.sourceFrameLogUrl);
-    if (!Array.isArray(draft.scenes) || draft.scenes.length === 0) {
+    draft.sourceFrameLogUrl = typeof draft.sourceFrameLogUrl === "string" ? normalizeFrameLogUrl(draft.sourceFrameLogUrl) : undefined;
+    const validSceneRecords = Array.isArray(draft.scenes)
+        ? draft.scenes.filter((s): s is NonNullable<typeof s> => Boolean(s) && typeof s === "object" && !Array.isArray(s)).map((s) => ({
+            ...s,
+            id: typeof s.id === "string" && s.id.trim() ? s.id : "",
+            title: typeof s.title === "string" ? s.title : "",
+            duration: typeof s.duration === "number" && Number.isFinite(s.duration) && s.duration > 0 ? s.duration : 4,
+        }))
+        : [];
+    if (validSceneRecords.length === 0) {
         draft.scenes = baseDraft.scenes;
     } else {
-        const unique = ensureUniqueSceneIds(draft.scenes).map((s) => {
-            const unsafeUrl = Boolean(s.mediaUrl && (s.mediaUrl.startsWith("blob:") || !isSafeMediaUrl(s.mediaUrl, true)));
-            const copy = unsafeUrl ? { ...s, mediaUrl: undefined, mediaName: undefined, mediaType: "video" as const } : { ...s };
+        const unique = ensureUniqueSceneIds(validSceneRecords).map((s) => {
+            const rawMediaUrl = typeof s.mediaUrl === "string" ? s.mediaUrl : undefined;
+            const unsafeUrl = Boolean(rawMediaUrl && (rawMediaUrl.startsWith("blob:") || !isSafeMediaUrl(rawMediaUrl, true)));
+            const copy = unsafeUrl
+                ? { ...s, mediaUrl: undefined, mediaName: undefined, mediaType: "video" as const }
+                : { ...s, ...(rawMediaUrl === undefined ? { mediaUrl: undefined } : {}) };
             if (Array.isArray(copy.subtitles)) copy.subtitles = sanitizeSubtitleList(copy.subtitles);
             if (Array.isArray(copy.secondarySubtitles)) copy.secondarySubtitles = sanitizeSubtitleList(copy.secondarySubtitles);
             return copy;
         });
         const sceneIds = new Set(unique.map((s) => s.id));
         draft.scenes = unique.map((s) => {
-            if (s.hookSourceSceneId && !sceneIds.has(s.hookSourceSceneId)) {
+            if (s.hookSourceSceneId !== undefined && (typeof s.hookSourceSceneId !== "string" || !sceneIds.has(s.hookSourceSceneId))) {
                 const copy = { ...s };
                 delete copy.hookSourceSceneId;
                 return copy;
@@ -236,12 +254,13 @@ export const normalizeHydratedVideoDraft = (
         }
     }
     draft.keyframes = sanitizeHydratedKeyframes(draft.keyframes, draft.aspectRatio);
-    draft.starCues = Array.isArray(draft.starCues) && draft.starCues.length
-        ? draft.starCues.toSorted((a, b) => a.time - b.time)
-        : undefined;
-    draft.sheenCues = Array.isArray(draft.sheenCues) && draft.sheenCues.length
-        ? draft.sheenCues.toSorted((a, b) => a.time - b.time)
-        : undefined;
+    const sanitizeCues = (cues: VideoDraft["starCues"]) => {
+        if (!Array.isArray(cues)) return undefined;
+        const valid = cues.filter((c) => Boolean(c) && typeof c === "object" && !Array.isArray(c) && typeof c.time === "number" && Number.isFinite(c.time));
+        return valid.length ? valid.toSorted((a, b) => a.time - b.time) : undefined;
+    };
+    draft.starCues = sanitizeCues(draft.starCues);
+    draft.sheenCues = sanitizeCues(draft.sheenCues);
     if (Array.isArray(draft.subtitles)) {
         draft.subtitles = sanitizeSubtitleList(draft.subtitles);
     }

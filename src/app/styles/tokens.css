@@ -100,8 +100,6 @@
 
   --z-toolbar: 100;
   --z-system: 1000;
-  --z-overlay: 2000;
-  --z-modal: 3000;
 }
 
 @media (prefers-contrast: more) {

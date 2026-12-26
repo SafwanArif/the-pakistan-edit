@@ -182,6 +182,9 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
         || !deepEqual(prev.subtitleOffsetYByRatio, next.subtitleOffsetYByRatio)) {
         return "Subtitle style updated";
     }
+    if (!deepEqual(prev.subtitleTranslation, next.subtitleTranslation)) {
+        return "Translation style updated";
+    }
     if (!deepEqual(prev.secondarySubtitles, next.secondarySubtitles)) {
         if (!prev.secondarySubtitles && next.secondarySubtitles) return "CC 2 added";
         if (prev.secondarySubtitles && !next.secondarySubtitles) return "CC 2 removed";
@@ -311,60 +314,49 @@ const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[]
     });
 };
 
+const revertIdList = <T extends { id: string }>(
+    curList: readonly T[] | undefined,
+    prevList: readonly T[] | undefined,
+    nextList: readonly T[] | undefined,
+    sortFn: (items: T[]) => T[],
+    earlyEmptyPrevReturn = false
+): T[] | undefined => {
+    const pList = prevList ?? [];
+    const nList = nextList ?? [];
+    if (deepEqual(pList, nList)) return curList ? [...curList] : undefined;
+    if (earlyEmptyPrevReturn && (pList.length === 0 || nList.length === 0)) return prevList ? [...prevList] : undefined;
+
+    const prevById = new Map(pList.map((item) => [item.id, item]));
+    const nextById = new Map(nList.map((item) => [item.id, item]));
+    const addedIds = new Set(nList.filter((item) => !prevById.has(item.id)).map((item) => item.id));
+
+    const out: T[] = (curList ?? [])
+        .filter((item) => !addedIds.has(item.id))
+        .map((curItem) => {
+            const p = prevById.get(curItem.id);
+            const n = nextById.get(curItem.id);
+            return p && n && !deepEqual(p, n) ? p : curItem;
+        });
+
+    for (const p of pList) {
+        if (!nextById.has(p.id) && !out.some((item) => item.id === p.id)) out.push(p);
+    }
+    return sortFn(out);
+};
+
 const revertKeyframeList = (
     curKfs: readonly VideoKeyframe[] | undefined,
     prevKfs: readonly VideoKeyframe[] | undefined,
     nextKfs: readonly VideoKeyframe[] | undefined
-): VideoKeyframe[] | undefined => {
-    const pList = prevKfs ?? [];
-    const nList = nextKfs ?? [];
-    if (deepEqual(pList, nList)) return curKfs ? [...curKfs] : undefined;
-
-    const prevById = new Map(pList.map((k) => [k.id, k]));
-    const nextById = new Map(nList.map((k) => [k.id, k]));
-    const addedIds = new Set(nList.filter((k) => !prevById.has(k.id)).map((k) => k.id));
-
-    const out: VideoKeyframe[] = (curKfs ?? [])
-        .filter((k) => !addedIds.has(k.id))
-        .map((ck) => {
-            const pk = prevById.get(ck.id);
-            const nk = nextById.get(ck.id);
-            return pk && nk && !deepEqual(pk, nk) ? pk : ck;
-        });
-
-    for (const pk of pList) {
-        if (!nextById.has(pk.id) && !out.some((k) => k.id === pk.id)) out.push(pk);
-    }
-    return [...ensureSortedKeyframes(out)];
-};
+): VideoKeyframe[] | undefined =>
+    revertIdList(curKfs, prevKfs, nextKfs, (items) => [...ensureSortedKeyframes(items)], false);
 
 const revertSubtitleList = (
     curSubs: readonly SubtitleSegment[] | undefined,
     prevSubs: readonly SubtitleSegment[] | undefined,
     nextSubs: readonly SubtitleSegment[] | undefined
-): SubtitleSegment[] | undefined => {
-    const pList = prevSubs ?? [];
-    const nList = nextSubs ?? [];
-    if (deepEqual(pList, nList)) return curSubs ? [...curSubs] : undefined;
-    if (pList.length === 0 || nList.length === 0) return prevSubs ? [...prevSubs] : undefined;
-
-    const prevById = new Map(pList.map((s) => [s.id, s]));
-    const nextById = new Map(nList.map((s) => [s.id, s]));
-    const addedIds = new Set(nList.filter((s) => !prevById.has(s.id)).map((s) => s.id));
-
-    const out: SubtitleSegment[] = (curSubs ?? [])
-        .filter((s) => !addedIds.has(s.id))
-        .map((cs) => {
-            const ps = prevById.get(cs.id);
-            const ns = nextById.get(cs.id);
-            return ps && ns && !deepEqual(ps, ns) ? ps : cs;
-        });
-
-    for (const ps of pList) {
-        if (!nextById.has(ps.id) && !out.some((s) => s.id === ps.id)) out.push(ps);
-    }
-    return out.toSorted((a, b) => a.start - b.start);
-};
+): SubtitleSegment[] | undefined =>
+    revertIdList(curSubs, prevSubs, nextSubs, (items) => items.toSorted((a, b) => a.start - b.start), true);
 
 const SECONDARY_TRACK_SCALAR_KEY_MAP = {
     enabled: true, position: true, fontSize: true, font: true, backdrop: true, color: true,
@@ -372,12 +364,13 @@ const SECONDARY_TRACK_SCALAR_KEY_MAP = {
 } satisfies Record<keyof Omit<SecondarySubtitleTrack, "subtitles" | "offsetYByRatio">, true>;
 const SECONDARY_TRACK_SCALAR_KEYS = Object.keys(SECONDARY_TRACK_SCALAR_KEY_MAP) as (keyof typeof SECONDARY_TRACK_SCALAR_KEY_MAP)[];
 
-const revertRatioNumberMap = (
-    curMap: Partial<Record<VideoAspectRatio, number>> | undefined,
-    prevMap: Partial<Record<VideoAspectRatio, number>> | undefined,
-    nextMap: Partial<Record<VideoAspectRatio, number>> | undefined
-): Partial<Record<VideoAspectRatio, number>> | undefined => {
-    const merged = { ...curMap };
+const revertRatioMap = <V>(
+    curMap: Partial<Record<VideoAspectRatio, V>> | undefined,
+    prevMap: Partial<Record<VideoAspectRatio, V>> | undefined,
+    nextMap: Partial<Record<VideoAspectRatio, V>> | undefined,
+    omitWhenEmpty = true
+): Partial<Record<VideoAspectRatio, V>> | undefined => {
+    const merged: Partial<Record<VideoAspectRatio, V>> = { ...curMap };
     for (const r of RATIOS) {
         if (!deepEqual(prevMap?.[r], nextMap?.[r])) {
             const prevVal = prevMap?.[r];
@@ -385,7 +378,7 @@ const revertRatioNumberMap = (
             else merged[r] = prevVal;
         }
     }
-    return Object.keys(merged).length ? merged : undefined;
+    return omitWhenEmpty && !Object.keys(merged).length ? undefined : merged;
 };
 
 const revertSecondaryTrack = (
@@ -407,7 +400,7 @@ const revertSecondaryTrack = (
         }
     }
     if (!deepEqual(prevSec.offsetYByRatio, nextSec.offsetYByRatio)) {
-        const nextOff = revertRatioNumberMap(curSec.offsetYByRatio, prevSec.offsetYByRatio, nextSec.offsetYByRatio);
+        const nextOff = revertRatioMap(curSec.offsetYByRatio, prevSec.offsetYByRatio, nextSec.offsetYByRatio);
         if (nextOff) patched.offsetYByRatio = nextOff;
         else delete patched.offsetYByRatio;
     }
@@ -430,35 +423,19 @@ export const revertSingleHistoryEdit = (current: VideoDraft, prevSnap: VideoDraf
     }
 
     if (!deepEqual(prevSnap.defaultFramingByRatio, nextSnap.defaultFramingByRatio)) {
-        const merged = { ...current.defaultFramingByRatio };
-        for (const r of RATIOS) {
-            if (!deepEqual(prevSnap.defaultFramingByRatio?.[r], nextSnap.defaultFramingByRatio?.[r])) {
-                const prevVal = prevSnap.defaultFramingByRatio?.[r];
-                if (prevVal === undefined) delete merged[r];
-                else merged[r] = prevVal;
-            }
-        }
-        next.defaultFramingByRatio = merged;
+        next.defaultFramingByRatio = revertRatioMap(current.defaultFramingByRatio, prevSnap.defaultFramingByRatio, nextSnap.defaultFramingByRatio, false);
     }
 
     if (!deepEqual(prevSnap.headingPresets, nextSnap.headingPresets)) {
-        const merged = { ...current.headingPresets };
-        for (const r of RATIOS) {
-            if (!deepEqual(prevSnap.headingPresets?.[r], nextSnap.headingPresets?.[r])) {
-                const prevVal = prevSnap.headingPresets?.[r];
-                if (prevVal === undefined) delete merged[r];
-                else merged[r] = prevVal;
-            }
-        }
-        next.headingPresets = merged;
+        next.headingPresets = revertRatioMap(current.headingPresets, prevSnap.headingPresets, nextSnap.headingPresets, false);
     }
 
     if (!deepEqual(prevSnap.headingOffsetYByRatio, nextSnap.headingOffsetYByRatio)) {
-        next.headingOffsetYByRatio = revertRatioNumberMap(current.headingOffsetYByRatio, prevSnap.headingOffsetYByRatio, nextSnap.headingOffsetYByRatio);
+        next.headingOffsetYByRatio = revertRatioMap(current.headingOffsetYByRatio, prevSnap.headingOffsetYByRatio, nextSnap.headingOffsetYByRatio);
     }
 
     if (!deepEqual(prevSnap.subtitleOffsetYByRatio, nextSnap.subtitleOffsetYByRatio)) {
-        next.subtitleOffsetYByRatio = revertRatioNumberMap(current.subtitleOffsetYByRatio, prevSnap.subtitleOffsetYByRatio, nextSnap.subtitleOffsetYByRatio);
+        next.subtitleOffsetYByRatio = revertRatioMap(current.subtitleOffsetYByRatio, prevSnap.subtitleOffsetYByRatio, nextSnap.subtitleOffsetYByRatio);
     }
 
     if (!deepEqual(prevSnap.scenes || [], nextSnap.scenes || [])) {

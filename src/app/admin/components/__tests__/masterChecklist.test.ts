@@ -1,14 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultVideoDraft, type VideoDraft } from "@/types/news";
+import { makeVideoDraft as makeDraft } from "@/test/fixtures";
 import { getMasterChecklistItems } from "../MasterChecklistPopover";
 import { getSceneCheckItems, getOutroCheckItems } from "../SceneChecklistPopover";
 import { normalizeEditorialPrefix } from "../EditorialTools";
 import { countVisibleChars, evaluateOcrCopyRules, evaluateOutroCopyRules, formatOutroTagBar, replacePakistanWithFlag, stripEditorialMarkup } from "../../utils/textUtils";
-
-const makeDraft = (overrides: Partial<VideoDraft> = {}): VideoDraft => ({
-    ...createDefaultVideoDraft(),
-    ...overrides,
-});
 
 describe("getMasterChecklistItems", () => {
     it("scores Whisper Subtitles card from 0/2 (red) through 2/2 (green) without penalizing No Backdrop", () => {

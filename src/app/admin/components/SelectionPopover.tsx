@@ -1,10 +1,9 @@
 "use client";
 
 import React, { useLayoutEffect, useRef } from "react";
-import { type Draft, type VideoDraft, type PostMode, clamp } from "@/types/news";
+import { clamp } from "@/utils/primitives";
 import { useEditorialSelection } from "../hooks/useEditorialSelection";
 import { useMediaQuery } from "../hooks/useMediaQuery";
-import { DraftResolver, VideoDraftResolver } from "../utils/dataAccessors";
 import { FormatButton } from "./EditorialTools";
 
 const BOLD_EFFECT_STYLE: React.CSSProperties = { fontWeight: 800 };
@@ -22,26 +21,11 @@ const FORMAT_BUTTONS = [
 ] as const;
 
 interface SelectionPopoverProps {
-    postMode: PostMode;
-    carouselDraft?: Draft;
-    onCarouselChange?: (d: Draft) => void;
-    videoDraft?: VideoDraft;
-    onVideoChange?: (d: VideoDraft) => void;
-    activeSceneTime?: number;
+    onUpdateField: (fieldId: string, newVal: string) => void;
 }
 
-/**
- * 2027 Institutional Standard: SelectionPopover
- * Detached UI element isolated from 120Hz playback ticks via React.memo + discrete activeSceneTime.
- */
-export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
-    postMode,
-    carouselDraft,
-    onCarouselChange,
-    videoDraft,
-    onVideoChange,
-    activeSceneTime = 0,
-}) => {
+/** Detached formatting toolbar isolated from 120Hz playback ticks via React.memo. */
+export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({ onUpdateField }) => {
     const { selection } = useEditorialSelection();
     const isMobile = useMediaQuery("(max-width: 900px)");
     const popoverRef = useRef<HTMLDivElement>(null);
@@ -57,19 +41,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
 
     if (!isVisible || !selection) return null;
 
-    const isVideo = postMode === 'video' || selection.fieldId.startsWith('video-');
-    const handleUpdate = (newVal: string) => {
-        if (isVideo) {
-            if (videoDraft && onVideoChange) {
-                onVideoChange(VideoDraftResolver.set(selection.fieldId, newVal, videoDraft, activeSceneTime));
-            }
-        } else if (carouselDraft && onCarouselChange) {
-            onCarouselChange(DraftResolver.set(selection.fieldId, newVal, carouselDraft));
-        }
-    };
-    const val = isVideo
-        ? (videoDraft ? VideoDraftResolver.get(selection.fieldId, videoDraft, activeSceneTime) : "")
-        : (carouselDraft ? (DraftResolver.get(selection.fieldId, carouselDraft) as string) : "");
+    const handleUpdate = (newVal: string) => onUpdateField(selection.fieldId, newVal);
 
     const inCommandRibbon = selection.ribbonBottom !== null;
     const flipBelow = inCommandRibbon || selection.y < 64;
@@ -100,7 +72,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({
                     syntaxOpen={btn.syntax}
                     syntaxClose={btn.syntax}
                     fieldId={selection.fieldId}
-                    value={val}
                     onUpdate={handleUpdate}
                     color={btn.color}
                     effectStyle={btn.effectStyle}

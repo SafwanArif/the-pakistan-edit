@@ -2,7 +2,7 @@
 
 import React from "react";
 import Image from "next/image";
-import { clamp } from "@/types/news";
+import { clamp } from "@/utils/primitives";
 
 type CSSVarStyle = React.CSSProperties & Record<`--${string}`, string | number>;
 

@@ -4,15 +4,14 @@ import { useCallback, useState, useRef, useEffect, useEffectEvent, useLayoutEffe
 import {
     type VideoDraft,
     type VideoAspectRatio,
-    CROP_DETECT_VERSION,
-    LONG_GOP_PROXY_THRESHOLD_SEC,
     createDefaultVideoDraft,
     calculatePsychologyPacedScenes,
     getSceneRoleLabel,
     type SourceFrameIndex,
     type SourceMediaInfo,
 } from "@/types/news";
-import { extractIngestMediaId, revokeBlobUrl } from "@/utils/idUtils";
+import { runVideoDraftSidecarHydration } from "../utils/videoDraftHydration";
+import { revokeBlobUrl } from "@/utils/idUtils";
 import { del, get, set } from "idb-keyval";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";
 import { useVideoPlaybackClock } from "./useVideoPlaybackClock";
@@ -35,26 +34,11 @@ import {
 } from "../utils/videoProjectFile";
 
 import {
-    VIDEO_HISTORY_LIMIT,
     createInitialVideoHistory,
-    describeVideoDraftDiff,
     pushVideoHistoryEntry,
     revertSingleHistoryEdit,
-    toVideoHistorySnapshot,
-    type VideoHistoryEntry,
     type VideoHistoryState,
 } from "../utils/videoHistory";
-
-export {
-    VIDEO_HISTORY_LIMIT,
-    createInitialVideoHistory,
-    describeVideoDraftDiff,
-    pushVideoHistoryEntry,
-    revertSingleHistoryEdit,
-    toVideoHistorySnapshot,
-    type VideoHistoryEntry,
-    type VideoHistoryState,
-};
 
 const validDuration = (d?: number | null): number | undefined =>
     typeof d === "number" && Number.isFinite(d) && d > 0 ? d : undefined;
@@ -122,11 +106,12 @@ export const useVideoDraftState = () => {
     const [historyState, setHistoryState] = useState<VideoHistoryState>(() => createInitialVideoHistory(createDefaultVideoDraft(), 0));
     const [hasPendingHistoryEdit, setHasPendingHistoryEdit] = useState(false);
     const [pendingRelinks, setPendingRelinks] = useState<PendingMediaRelink[]>([]);
+    const [projectSessionId, setProjectSessionId] = useState(0);
 
     const companionAudioUrlRef = useRef<string | undefined>(undefined);
     const ingestAbortRef = useRef<AbortController | null>(null);
     const loadProjectAbortRef = useRef<AbortController | null>(null);
-    const relinkAbortRef = useRef<AbortController | null>(null);
+    const relinkAbortsRef = useRef<Map<string, AbortController>>(new Map());
     const loadGenRef = useRef(0);
     const activeUploadJobsRef = useRef(0);
     const trackedSessionUrlsRef = useRef<Set<string>>(new Set());
@@ -171,12 +156,18 @@ export const useVideoDraftState = () => {
         collectDraftMediaUrls(draft, trackedSessionUrlsRef.current);
     }, []);
 
-    const pruneUnreferencedSessionMedia = useCallback((extraRetained?: Iterable<string>, liveDraftOverride?: VideoDraft) => {
+    const abortAllRelinks = useCallback(() => {
+        for (const ac of relinkAbortsRef.current.values()) ac.abort();
+        relinkAbortsRef.current.clear();
+    }, []);
+
+    const pruneUnreferencedSessionMedia = useCallback((extraRetained?: Iterable<string>, liveDraftOverride?: VideoDraft, preserveServerCache = false) => {
         const live = new Set<string>(extraRetained);
         collectDraftMediaUrls(liveDraftOverride ?? videoDraftRef.current, live);
         for (const entry of historyRef.current.entries) collectDraftMediaUrls(entry.snapshot, live);
         for (const url of Array.from(trackedSessionUrlsRef.current)) {
             if (live.has(url)) continue;
+            if (preserveServerCache && url.startsWith("/api/video/ingest")) continue;
             trackedSessionUrlsRef.current.delete(url);
             if (url.startsWith("blob:") || url.startsWith("/api/video/ingest")) releaseVideoSource(url);
         }
@@ -201,15 +192,11 @@ export const useVideoDraftState = () => {
         if (next === videoDraftRef.current) return;
         trackDraftMediaUrls(next);
         videoDraftRef.current = next;
-        setVideoDraft((curr) => {
-            const applied = updater(curr);
-            videoDraftRef.current = applied;
-            return applied;
-        });
+        setVideoDraft(next);
         if (persist) saveOpsRef.current.scheduleDraftSave(next);
     }, [trackDraftMediaUrls]);
 
-    const resetHistory = useCallback((draft: VideoDraft) => {
+    const resetHistory = useCallback((draft: VideoDraft, options?: { preserveServerCache?: boolean }) => {
         clearHistoryTimer();
         trackDraftMediaUrls(draft);
         const next = createInitialVideoHistory(draft, 0);
@@ -217,7 +204,7 @@ export const useVideoDraftState = () => {
         historyRef.current = next;
         setHasPendingHistoryEdit(false);
         setHistoryState(next);
-        pruneUnreferencedSessionMedia(undefined, draft);
+        pruneUnreferencedSessionMedia(undefined, draft, Boolean(options?.preserveServerCache));
     }, [clearHistoryTimer, pruneUnreferencedSessionMedia, trackDraftMediaUrls]);
 
     const flushHistorySnapshot = useCallback((draft: VideoDraft, label?: string) => {
@@ -306,7 +293,7 @@ export const useVideoDraftState = () => {
         clearHistoryTimer();
         ingestAbortRef.current?.abort();
         loadProjectAbortRef.current?.abort();
-        relinkAbortRef.current?.abort();
+        abortAllRelinks();
         revokeBlobUrl(companionAudioUrlRef.current);
         companionAudioUrlRef.current = undefined;
         const allBlobUrls = new Set<string>(trackedSessionUrlsRef.current);
@@ -314,7 +301,7 @@ export const useVideoDraftState = () => {
         for (const entry of historyRef.current.entries) collectDraftMediaUrls(entry.snapshot, allBlobUrls);
         for (const url of allBlobUrls) if (url.startsWith("blob:")) revokeBlobUrl(url);
         trackedSessionUrlsRef.current.clear();
-    }, [clearHistoryTimer]);
+    }, [abortAllRelinks, clearHistoryTimer]);
 
     const updateVideoDraft = useCallback((newDraft: VideoDraft) => {
         const masterChanged = newDraft.videoUrl !== videoDraftRef.current.videoUrl;
@@ -418,11 +405,6 @@ export const useVideoDraftState = () => {
                 revokeBlobUrl(audioUrl);
                 return;
             }
-            const base = preserveProjectState ? videoDraftRef.current : resetClipBoundFields(videoDraftRef.current);
-            const clipDuration = validDuration(meta?.duration) ?? validDuration(inspected?.durationSec) ?? validDuration(base.videoDuration) ?? 60;
-            const ratio = preserveProjectState
-                ? base.aspectRatio
-                : (meta?.aspectRatio ?? inferAspectRatioFromDimensions(inspected?.mediaInfo.width, inspected?.mediaInfo.height) ?? base.aspectRatio);
             try {
                 await set(STORAGE_KEYS.VIDEO_BLOB, blob);
             } catch (quotaErr) {
@@ -433,19 +415,24 @@ export const useVideoDraftState = () => {
                 revokeBlobUrl(audioUrl);
                 return;
             }
+            const latestBase = preserveProjectState ? videoDraftRef.current : resetClipBoundFields(videoDraftRef.current);
+            const latestClipDuration = validDuration(meta?.duration) ?? validDuration(inspected?.durationSec) ?? validDuration(latestBase.videoDuration) ?? 60;
+            const latestRatio = preserveProjectState
+                ? latestBase.aspectRatio
+                : (meta?.aspectRatio ?? inferAspectRatioFromDimensions(inspected?.mediaInfo.width, inspected?.mediaInfo.height) ?? latestBase.aspectRatio);
             replaceCompanionAudioUrl(audioUrl);
             const nextDraft: VideoDraft = {
-                ...base,
+                ...latestBase,
                 videoUrl: fallbackUrl,
                 videoName: displayName,
-                videoDuration: clipDuration,
+                videoDuration: latestClipDuration,
                 sourceFps: inspected?.mediaInfo.exactFps,
                 sourceKeyframeTimes: inspected?.keyframeTimes.length ? inspected.keyframeTimes : undefined,
                 sourceMediaInfo: inspected?.mediaInfo,
-                aspectRatio: ratio,
-                scenes: preserveProjectState && base.scenes?.length
-                    ? base.scenes
-                    : calculatePsychologyPacedScenes(clipDuration, base.scenes),
+                aspectRatio: latestRatio,
+                scenes: preserveProjectState && latestBase.scenes?.length
+                    ? latestBase.scenes
+                    : calculatePsychologyPacedScenes(latestClipDuration, latestBase.scenes),
             };
             updatePendingRelinks((prev) => prev.filter((r) => r.scope !== "master"));
             void commitDraft(nextDraft);
@@ -485,17 +472,17 @@ export const useVideoDraftState = () => {
             }
             if (isStaleUpload()) return;
 
+            const sourceFrameIndex = upload.frameIndexUrl
+                ? await fetchSourceFrameIndex(upload.frameIndexUrl, controller.signal)
+                : undefined;
+            if (isStaleUpload()) return;
+
             const current = preserveProjectState ? videoDraftRef.current : resetClipBoundFields(videoDraftRef.current);
             const nextRatio = preserveProjectState ? current.aspectRatio : (meta?.aspectRatio ?? current.aspectRatio);
             const clipDuration = validDuration(meta?.duration) ?? validDuration(current.videoDuration) ?? 60;
             const nextScenes = preserveProjectState && current.scenes?.length
                 ? current.scenes
                 : calculatePsychologyPacedScenes(clipDuration, current.scenes);
-
-            const sourceFrameIndex = upload.frameIndexUrl
-                ? await fetchSourceFrameIndex(upload.frameIndexUrl, controller.signal)
-                : undefined;
-            if (isStaleUpload()) return;
 
             replaceCompanionAudioUrl(undefined);
 
@@ -633,156 +620,25 @@ export const useVideoDraftState = () => {
             runResetHistory(draft);
             setIsMounted(true);
 
-            // Rehydrate transient codec/keyframe metadata and `.m4a` companion audio rail from IDB blob with a single `moov` read
-            const needsAudioRail = Boolean(savedBlob && hydratedUrl?.startsWith("blob:"));
-            const needsInspection = Boolean(savedBlob && (!draft.sourceKeyframeTimes?.length || !draft.sourceMediaInfo));
-            if (savedBlob && (needsAudioRail || needsInspection)) {
-                void (async () => {
-                    const inspected = await inspectVideoBlob(savedBlob).catch(() => null);
-                    if (cancelled) return;
-                    if (needsInspection && inspected) {
-                        runPatchDraftAtomically((curr) => {
-                            if (curr.videoUrl !== hydratedUrl) return curr;
-                            return {
-                                ...curr,
-                                sourceFps: curr.sourceFps ?? inspected.mediaInfo.exactFps,
-                                sourceKeyframeTimes: curr.sourceKeyframeTimes?.length
-                                    ? curr.sourceKeyframeTimes
-                                    : (inspected.keyframeTimes.length ? inspected.keyframeTimes : undefined),
-                                sourceMediaInfo: curr.sourceMediaInfo ? { ...inspected.mediaInfo, ...curr.sourceMediaInfo } : inspected.mediaInfo,
-                            };
-                        });
-                    }
-                    if (needsAudioRail && inspected?.mediaInfo.hasAudio !== false) {
-                        const audioUrl = await runCreateCompanionAudio(savedBlob, inspected?.locatedMoov).catch(() => undefined);
-                        if (!audioUrl) return;
-                        if (cancelled || videoDraftRef.current.videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
-                        runReplaceCompanionAudio(audioUrl);
-                    }
-                })();
-            }
-
-            // Lazily rehydrate sourceFrameIndex (and backfill audioPeaks on older cached clips) without bloating IndexedDB
-            if (draft.sourceFrameLogUrl && !draft.sourceFrameIndex) {
-                const frameUrl = draft.sourceFrameLogUrl;
-                void fetchSourceFrameIndex(frameUrl, ac.signal).then(async (idx) => {
-                    if (cancelled || !idx) return;
-                    runPatchDraftAtomically((curr) => (curr.sourceFrameLogUrl === frameUrl ? { ...curr, sourceFrameIndex: idx } : curr));
-                    if (!idx.audioPeaks?.length && draft.videoUrl?.startsWith("/api/video/ingest")) {
-                        const mediaId = URL.canParse(draft.videoUrl, "http://localhost")
-                            ? new URL(draft.videoUrl, "http://localhost").searchParams.get("id")
-                            : null;
-                        if (!mediaId) return;
-                        try {
-                            const res = await fetch(`/api/video/ingest?waveform=${encodeURIComponent(mediaId)}`, { signal: ac.signal });
-                            if (!res.ok || cancelled) return;
-                            const body = await res.json() as { peaks?: number[] };
-                            const peaks = Array.isArray(body.peaks) && body.peaks.length ? body.peaks : undefined;
-                            if (!peaks) return;
-                            runPatchDraftAtomically((curr) => (
-                                curr.sourceFrameLogUrl === frameUrl && curr.sourceFrameIndex
-                                    ? { ...curr, sourceFrameIndex: { ...curr.sourceFrameIndex, audioPeaks: peaks } }
-                                    : curr
-                            ));
-                        } catch { /* non-fatal waveform backfill */ }
-                    }
-                }).catch(() => {});
-            }
-
-            // Lazily check once per detection version for baked-in black bars on previously cached clips
-            if (draft.videoUrl?.startsWith("/api/video/ingest") && draft.sourceMediaInfo && draft.sourceMediaInfo.cropDetectVersion !== CROP_DETECT_VERSION && !draft.sourceMediaInfo.detectedCrop) {
-                const mediaId = extractIngestMediaId(draft.videoUrl);
-                if (mediaId) {
-                    void (async () => {
-                        try {
-                            const res = await fetch(`/api/video/ingest?cropdetect=${encodeURIComponent(mediaId)}&v=${CROP_DETECT_VERSION}`, { signal: ac.signal });
-                            if (!res.ok || cancelled) return;
-                            const body = await res.json() as { detectedCrop?: SourceMediaInfo["detectedCrop"] | null };
-                            if (cancelled) return;
-                            runPatchDraftAtomically((curr) => {
-                                if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.cropDetectVersion === CROP_DETECT_VERSION) return curr;
-                                return {
-                                    ...curr,
-                                    sourceMediaInfo: {
-                                        ...curr.sourceMediaInfo,
-                                        cropDetectVersion: CROP_DETECT_VERSION,
-                                        detectedCrop: body.detectedCrop ?? undefined,
-                                    },
-                                };
-                            }, true);
-                        } catch { /* non-fatal lazy black-bar probe */ }
-                    })();
-                }
-            }
-
-            // Lazily build 1s-GOP fast-scrub preview proxy for previously cached long-GOP master clips
-            if (draft.videoUrl?.startsWith("/api/video/ingest") && draft.sourceMediaInfo && (draft.sourceMediaInfo.maxGopSec ?? 0) > LONG_GOP_PROXY_THRESHOLD_SEC && !draft.sourceMediaInfo.hasPreviewProxy) {
-                const mediaId = extractIngestMediaId(draft.videoUrl);
-                if (mediaId) {
-                    void (async () => {
-                        try {
-                            const res = await fetch(`/api/video/ingest?proxy=${encodeURIComponent(mediaId)}`, { signal: ac.signal });
-                            if (!res.ok || cancelled) return;
-                            const body = await res.json() as { hasPreviewProxy?: boolean };
-                            if (cancelled || !body.hasPreviewProxy) return;
-                            runPatchDraftAtomically((curr) => {
-                                if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.hasPreviewProxy) return curr;
-                                return {
-                                    ...curr,
-                                    sourceMediaInfo: { ...curr.sourceMediaInfo, hasPreviewProxy: true },
-                                };
-                            }, true);
-                        } catch { /* non-fatal lazy preview proxy backfill */ }
-                    })();
-                }
-            }
-
-            // Validate that persisted local server videos still exist on disk (self-heals wiped `.next/cache`)
-            if (draft.videoUrl?.startsWith("/api/video/ingest")) {
-                const cachedUrl = draft.videoUrl;
-                void fetch(cachedUrl, { method: "HEAD", signal: ac.signal }).then((res) => {
-                    if (cancelled || res.status !== 404 || videoDraftRef.current.videoUrl !== cachedUrl) return;
-                    runPatchDraftAtomically((curr) => (
-                        curr.videoUrl !== cachedUrl
-                            ? curr
-                            : {
-                                ...curr, videoUrl: "", videoName: "",
-                                sourceFrameLogUrl: undefined, sourceFrameIndex: undefined,
-                                sourceMediaInfo: undefined, sourceFps: undefined, sourceKeyframeTimes: undefined,
-                            }
-                    ), true);
-                    runSyncHistoryVideoClear(cachedUrl);
-                }).catch(() => {});
-            }
-            for (const sc of draft.scenes || []) {
-                if (!sc.mediaUrl?.startsWith("/api/video/ingest")) continue;
-                const scId = sc.id;
-                const scUrl = sc.mediaUrl;
-                void fetch(scUrl, { method: "HEAD", signal: ac.signal }).then((res) => {
-                    if (cancelled || res.status !== 404) return;
-                    runPatchDraftAtomically((curr) => {
-                        const scenes = curr.scenes || [];
-                        if (!scenes.some((s) => s.id === scId && s.mediaUrl === scUrl)) return curr;
-                        return {
-                            ...curr,
-                            scenes: scenes.map((s) => {
-                                if (s.id !== scId || s.mediaUrl !== scUrl) return s;
-                                const copy = { ...s };
-                                delete copy.mediaUrl;
-                                return copy;
-                            }),
-                        };
-                    }, true);
-                    runSyncHistorySceneMediaClear(scId, scUrl);
-                }).catch(() => {});
-            }
-
-            if (pendingMigrationBlob && !migrationStartedRef.current) {
-                const canIngest = await canUseServerIngest();
-                if (cancelled || hasUserMutatedRef.current || !canIngest || videoDraftRef.current.videoUrl !== hydratedUrl) return;
-                migrationStartedRef.current = true;
-                void runIngestVideoBlob(pendingMigrationBlob, draft.videoName, { preserveScenes: true, isBackgroundMigration: true });
-            }
+            runVideoDraftSidecarHydration({
+                draft,
+                hydratedUrl,
+                savedBlob,
+                pendingMigrationBlob,
+                signal: ac.signal,
+                isCancelled: () => cancelled,
+                hasUserMutated: () => hasUserMutatedRef.current,
+                getLiveDraft: () => videoDraftRef.current,
+                fetchSourceFrameIndex,
+                patchDraftAtomically: runPatchDraftAtomically,
+                createCompanionAudio: runCreateCompanionAudio,
+                replaceCompanionAudio: runReplaceCompanionAudio,
+                syncHistoryVideoClear: runSyncHistoryVideoClear,
+                syncHistorySceneMediaClear: runSyncHistorySceneMediaClear,
+                shouldStartMigration: () => !migrationStartedRef.current,
+                markMigrationStarted: () => { migrationStartedRef.current = true; },
+                ingestVideoBlob: runIngestVideoBlob,
+            });
         };
         void init();
         return () => { cancelled = true; ac.abort(); };
@@ -798,7 +654,9 @@ export const useVideoDraftState = () => {
 
     const clearVideo = async () => {
         loadProjectAbortRef.current?.abort();
-        relinkAbortRef.current?.abort();
+        loadGenRef.current += 1;
+        abortAllRelinks();
+        setProjectSessionId((n) => n + 1);
         const current = releaseDraftMedia();
         updatePendingRelinks([]);
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
@@ -817,7 +675,9 @@ export const useVideoDraftState = () => {
 
     const resetVideoDraft = async () => {
         loadProjectAbortRef.current?.abort();
-        relinkAbortRef.current?.abort();
+        loadGenRef.current += 1;
+        abortAllRelinks();
+        setProjectSessionId((n) => n + 1);
         releaseDraftMedia();
         updatePendingRelinks([]);
         const freshDraft = createDefaultVideoDraft();
@@ -837,11 +697,12 @@ export const useVideoDraftState = () => {
             return { ok: false, error: "Project .tpe.json file exceeds 10 MB limit." };
         }
         loadProjectAbortRef.current?.abort();
-        relinkAbortRef.current?.abort();
+        abortAllRelinks();
         const ac = new AbortController();
         loadProjectAbortRef.current = ac;
         const myGen = ++loadGenRef.current;
 
+        try {
         const raw = await file.text().catch(() => "");
         if (ac.signal.aborted || myGen !== loadGenRef.current) return { ok: false, error: "Load cancelled." };
         const parsed = parseVideoProjectFile(raw);
@@ -938,22 +799,28 @@ export const useVideoDraftState = () => {
         replaceCompanionAudioUrl(undefined);
 
         hasUserMutatedRef.current = true;
+        setProjectSessionId((n) => n + 1);
         const saved = commitDraft(nextDraft, true);
-        resetHistory(nextDraft);
+        resetHistory(nextDraft, { preserveServerCache: true });
         await saved;
+        if (ac.signal.aborted || myGen !== loadGenRef.current) return { ok: false, error: "Load cancelled." };
         await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
+        if (ac.signal.aborted || myGen !== loadGenRef.current) return { ok: false, error: "Load cancelled." };
         updatePendingRelinks(relinks);
 
         if (nextDraft.videoUrl?.startsWith("/api/video/ingest") && nextDraft.sourceFrameLogUrl && !nextDraft.sourceFrameIndex) {
             const loadedUrl = nextDraft.videoUrl;
             const frameLogUrl = nextDraft.sourceFrameLogUrl;
             void fetchSourceFrameIndex(frameLogUrl, ac.signal).then((idx) => {
-                if (!idx || ac.signal.aborted || videoDraftRef.current.videoUrl !== loadedUrl) return;
+                if (!idx || ac.signal.aborted || myGen !== loadGenRef.current || videoDraftRef.current.videoUrl !== loadedUrl) return;
                 patchDraftAtomically((curr) => (curr.videoUrl === loadedUrl ? { ...curr, sourceFrameIndex: idx } : curr));
             }).catch(() => {});
         }
         return { ok: true };
-    }, [abortInFlightIngest, cancelDraftSave, commitDraft, patchDraftAtomically, replaceCompanionAudioUrl, resetHistory, resetPlaybackState, updatePendingRelinks]);
+        } finally {
+            if (loadProjectAbortRef.current === ac) loadProjectAbortRef.current = null;
+        }
+    }, [abortAllRelinks, abortInFlightIngest, cancelDraftSave, commitDraft, patchDraftAtomically, replaceCompanionAudioUrl, resetHistory, resetPlaybackState, updatePendingRelinks]);
 
     /** Relinks a Master or custom-scene media file onto an already-loaded project without wiping scenes, keyframes, or subtitles. */
     const relinkProjectMedia = async (relink: PendingMediaRelink, file: File): Promise<void> => {
@@ -967,9 +834,9 @@ export const useVideoDraftState = () => {
         const sceneId = relink.sceneId;
         if (!sceneId) return;
 
-        relinkAbortRef.current?.abort();
+        relinkAbortsRef.current.get(sceneId)?.abort();
         const ac = new AbortController();
-        relinkAbortRef.current = ac;
+        relinkAbortsRef.current.set(sceneId, ac);
 
         const patchScenePreserveAll = (patch: { mediaUrl: string; mediaName: string; mediaType: "video" | "image"; mediaDuration?: number; mediaWidth?: number; mediaHeight?: number }): boolean => {
             if (ac.signal.aborted) return false;
@@ -986,13 +853,34 @@ export const useVideoDraftState = () => {
         };
 
         if (relink.mediaType === "image" || file.type.startsWith("image/")) {
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Invalid image data")));
-                reader.onerror = () => reject(new Error("Failed to read image file"));
-                reader.readAsDataURL(file);
-            });
-            patchScenePreserveAll({ mediaUrl: dataUrl, mediaName: file.name, mediaType: "image" });
+            try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    const onAbort = () => {
+                        try { reader.abort(); } catch { /* ignore */ }
+                        reject(new DOMException("Aborted", "AbortError"));
+                    };
+                    if (ac.signal.aborted) { onAbort(); return; }
+                    ac.signal.addEventListener("abort", onAbort, { once: true });
+                    reader.onload = () => {
+                        ac.signal.removeEventListener("abort", onAbort);
+                        if (typeof reader.result === "string") resolve(reader.result);
+                        else reject(new Error("Invalid image data"));
+                    };
+                    reader.onerror = () => {
+                        ac.signal.removeEventListener("abort", onAbort);
+                        reject(new Error("Failed to read image file"));
+                    };
+                    reader.readAsDataURL(file);
+                });
+                if (!ac.signal.aborted) patchScenePreserveAll({ mediaUrl: dataUrl, mediaName: file.name, mediaType: "image" });
+            } catch (err) {
+                if (!ac.signal.aborted && !(err instanceof DOMException && err.name === "AbortError")) {
+                    console.error("SCENE_IMAGE_RELINK_ERROR:", err);
+                }
+            } finally {
+                if (relinkAbortsRef.current.get(sceneId) === ac) relinkAbortsRef.current.delete(sceneId);
+            }
             return;
         }
 
@@ -1046,7 +934,7 @@ export const useVideoDraftState = () => {
             await commitSceneBlobFallback();
         } finally {
             if (uploadedServerUrl) deleteServerCachedVideo(uploadedServerUrl);
-            if (relinkAbortRef.current === ac) relinkAbortRef.current = null;
+            if (relinkAbortsRef.current.get(sceneId) === ac) relinkAbortsRef.current.delete(sceneId);
             endUploadJob();
         }
     };
@@ -1073,6 +961,7 @@ export const useVideoDraftState = () => {
         loadVideoProject,
         relinkProjectMedia,
         pendingRelinks,
+        projectSessionId,
         dismissPendingRelinks,
         isOptimisingVideo,
         ingestStatus,

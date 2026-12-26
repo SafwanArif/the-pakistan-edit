@@ -1,8 +1,8 @@
 "use client";
 
 import React from "react";
-import { type Draft } from "@/types/news";
-import { DraftResolver } from "../utils/dataAccessors";
+import type { Draft } from "@/types/carousel";
+import { DraftResolver } from "../utils/carouselDataAccessors";
 import { EmojiToolbar } from "./EditorialTools";
 
 interface EditorialFieldProps {

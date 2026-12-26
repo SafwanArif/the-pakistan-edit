@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
 
 interface AmbientBlurStackProps {
     direction: 'top' | 'bottom';
@@ -72,6 +72,18 @@ export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = React.memo(({
 }) => {
     const dirStyles = DIRECTION_STYLES[direction];
     const safeTranslateY = Number.isFinite(translateY) ? translateY : 0;
+
+    useEffect(() => {
+        const els = [farRef.current, midRef.current, nearRef.current];
+        return () => {
+            for (const c of els) {
+                if (c && !c.isConnected) {
+                    c.width = 0;
+                    c.height = 0;
+                }
+            }
+        };
+    }, [farRef, midRef, nearRef]);
 
     return (
         <div

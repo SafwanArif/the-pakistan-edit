@@ -1,11 +1,11 @@
 import {
     createDefaultVideoDraft,
-    downloadBlob,
     getSceneRoleLabel,
     getVideoExportBaseName,
     type TimelineScene,
     type VideoDraft,
 } from "@/types/news";
+import { downloadBlob } from "@/utils/downloadBlob";
 import { isSafeMediaUrl } from "./domUtils";
 import { getAnchorKeyword } from "./textUtils";
 import { normalizeHydratedVideoDraft, toPersistableDraft } from "./videoIngestHelpers";
@@ -42,16 +42,21 @@ export interface PendingMediaRelink {
 }
 
 const stripTransientBlobUrls = (draft: VideoDraft): VideoDraft => {
-    const isBlobMaster = Boolean(draft.videoUrl?.startsWith("blob:"));
-    const cleanScenes: TimelineScene[] | undefined = draft.scenes?.map((sc) => {
-        if (!sc.mediaUrl?.startsWith("blob:")) return sc;
-        const copy = { ...sc };
-        delete copy.mediaUrl;
-        return copy;
-    });
+    const rawVideoUrl = typeof draft.videoUrl === "string" ? draft.videoUrl : "";
+    const isBlobMaster = rawVideoUrl.startsWith("blob:");
+    const cleanScenes: TimelineScene[] | undefined = Array.isArray(draft.scenes)
+        ? draft.scenes
+            .filter((sc): sc is TimelineScene => isPlainRecord(sc))
+            .map((sc) => {
+                if (typeof sc.mediaUrl !== "string" || !sc.mediaUrl.startsWith("blob:")) return sc;
+                const copy = { ...sc };
+                delete copy.mediaUrl;
+                return copy;
+            })
+        : undefined;
     return {
         ...draft,
-        videoUrl: isBlobMaster ? "" : draft.videoUrl,
+        videoUrl: isBlobMaster ? "" : rawVideoUrl,
         ...(isBlobMaster ? {
             sourceFrameLogUrl: undefined,
             sourceFrameIndex: undefined,
@@ -174,13 +179,17 @@ export const parseVideoProjectFile = (
         return { ok: false, error: "Project file is missing the draft timeline state." };
     }
 
-    const preCleaned = stripTransientBlobUrls(parsed.draft as unknown as VideoDraft);
-    const draft = normalizeHydratedVideoDraft(preCleaned, createDefaultVideoDraft());
-    const manifestEntries = Array.isArray(parsed.mediaManifest)
-        ? parsed.mediaManifest.map(sanitizeManifestEntry).filter((x): x is VideoProjectMediaRef => x !== null)
-        : [];
-    const mediaManifest = manifestEntries.length ? manifestEntries : buildVideoProjectMediaManifest(draft);
-    const savedAt = typeof parsed.savedAt === "string" && parsed.savedAt.trim() ? parsed.savedAt : undefined;
+    try {
+        const preCleaned = stripTransientBlobUrls(parsed.draft as unknown as VideoDraft);
+        const draft = normalizeHydratedVideoDraft(preCleaned, createDefaultVideoDraft());
+        const manifestEntries = Array.isArray(parsed.mediaManifest)
+            ? parsed.mediaManifest.map(sanitizeManifestEntry).filter((x): x is VideoProjectMediaRef => x !== null)
+            : [];
+        const mediaManifest = manifestEntries.length ? manifestEntries : buildVideoProjectMediaManifest(draft);
+        const savedAt = typeof parsed.savedAt === "string" && parsed.savedAt.trim() ? parsed.savedAt : undefined;
 
-    return { ok: true, draft, mediaManifest, ...(savedAt ? { savedAt } : {}) };
+        return { ok: true, draft, mediaManifest, ...(savedAt ? { savedAt } : {}) };
+    } catch {
+        return { ok: false, error: "Invalid or corrupted draft data in project file." };
+    }
 };

@@ -39,45 +39,33 @@ export function useWhisperTranscribe(
     const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
     const [generation, setGeneration] = useState(0);
 
-    const [activeRunTarget, setActiveRunTarget] = useState<{ sceneId: string | null; url: string } | null>(null);
-    const abortRef = useRef<AbortController | null>(null);
-    const latestRef = useLatestRef({ draft, onChange, isTranscribing });
-
-    const liveTargetUrl = activeRunTarget
-        ? (activeRunTarget.sceneId
-            ? (draft.scenes || []).find((s) => s.id === activeRunTarget.sceneId)?.mediaUrl ?? ""
-            : draft.videoUrl)
-        : null;
-    const isTargetStale = activeRunTarget !== null && liveTargetUrl !== activeRunTarget.url;
-
-    if (isTargetStale) {
-        setActiveRunTarget(null);
-        setIsTranscribing(false);
-        setProgress(null);
-        setElapsedSec(0);
-        setErrorMsg(null);
-        setNoticeMsg(null);
-    }
+    const activeRunRef = useRef<{ controller: AbortController; sceneId: string | null; url: string } | null>(null);
+    const latestRef = useLatestRef({ draft, onChange });
 
     const resetRunState = () => {
-        abortRef.current?.abort();
-        abortRef.current = null;
-        setActiveRunTarget(null);
+        const active = activeRunRef.current;
+        activeRunRef.current = null;
+        active?.controller.abort();
         setIsTranscribing(false);
         setProgress(null);
         setElapsedSec(0);
     };
 
     useEffect(() => {
-        if (isTargetStale) {
-            abortRef.current?.abort();
-            abortRef.current = null;
+        const active = activeRunRef.current;
+        if (!active || active.controller.signal.aborted) return;
+        const liveUrl = active.sceneId
+            ? (draft.scenes || []).find((s) => s.id === active.sceneId)?.mediaUrl ?? ""
+            : draft.videoUrl;
+        if (liveUrl !== active.url) {
+            active.controller.abort();
         }
-    }, [isTargetStale]);
+    }, [draft.videoUrl, draft.scenes]);
 
     useEffect(() => () => {
-        abortRef.current?.abort();
-        abortRef.current = null;
+        const active = activeRunRef.current;
+        activeRunRef.current = null;
+        active?.controller.abort();
     }, []);
 
     useEffect(() => {
@@ -94,12 +82,12 @@ export function useWhisperTranscribe(
         targetSceneId?: string | null,
         options?: StartTranscribeOptions
     ) => {
-        const { draft: curDraft, isTranscribing: busy } = latestRef.current;
+        const { draft: curDraft } = latestRef.current;
         const scenes = curDraft.scenes || [];
         const targetSceneIdx = targetSceneId ? scenes.findIndex((s) => s.id === targetSceneId) : -1;
         const targetScene = targetSceneIdx >= 0 ? scenes[targetSceneIdx] : undefined;
         const requestedVideoUrl = targetScene ? targetScene.mediaUrl : curDraft.videoUrl;
-        if (!requestedVideoUrl || busy || abortRef.current) return;
+        if (!requestedVideoUrl || (activeRunRef.current && !activeRunRef.current.controller.signal.aborted)) return;
 
         const language: TranscribeLanguageMode = options?.language ?? "en";
         const excludeRanges = options?.excludeRanges?.length ? options.excludeRanges : undefined;
@@ -114,8 +102,7 @@ export function useWhisperTranscribe(
             : "";
 
         const controller = new AbortController();
-        abortRef.current = controller;
-        setActiveRunTarget({ sceneId: targetScene ? targetScene.id : null, url: requestedVideoUrl });
+        activeRunRef.current = { controller, sceneId: targetScene ? targetScene.id : null, url: requestedVideoUrl };
         setElapsedSec(0);
         setIsTranscribing(true);
         setProgress({ stage: `${scopePrefix}STARTING WHISPER ENGINE...`, percent: 2 });
@@ -209,7 +196,16 @@ export function useWhisperTranscribe(
                 if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
                 setErrorMsg(err instanceof Error ? err.message : "Transcription failed");
             } finally {
-                if (abortRef.current === controller) resetRunState();
+                if (!activeRunRef.current || activeRunRef.current.controller === controller) {
+                    activeRunRef.current = null;
+                    setIsTranscribing(false);
+                    setProgress(null);
+                    setElapsedSec(0);
+                    if (controller.signal.aborted) {
+                        setErrorMsg(null);
+                        setNoticeMsg(null);
+                    }
+                }
             }
         })();
     };

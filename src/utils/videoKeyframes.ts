@@ -1,8 +1,11 @@
 import { getSplitPrePostThreshold, type RationalFps } from "./mediaClock";
-import { is45LetterboxZoom, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoKeyframe, type VideoKeyframeState } from "../types/news";
+import type { VideoAspectRatio, VideoDraft, VideoFraming, VideoKeyframe, VideoKeyframeState } from "../types/news";
+import { is45LetterboxZoom } from "./videoFraming";
 import { generateShortId } from "./idUtils";
-import { clamp, finiteOr } from "./sceneTimeline";
-import { downloadBlob, getVideoExportBaseName } from "./subtitleTimeline";
+import { clamp, finiteOr } from "./primitives";
+import { clampSortedKeyframePreTimes } from "./sceneRipple";
+import { downloadBlob } from "./downloadBlob";
+import { getVideoExportBaseName } from "./subtitleSrt";
 import { ensureSortedKeyframes, interpolateKeyframe, snapTimelineToNativeFrame } from "./videoTimeline";
 
 /** Shared playhead proximity tolerance (seconds) for keyframe parking when FPS is omitted. */
@@ -110,14 +113,7 @@ export const updateKeyframeTime = (
     const postClamped = curr.easing === "snap" && curr.pre?.time !== undefined && Number.isFinite(curr.pre.time) ? Math.max(curr.pre.time, clamped) : clamped;
     keyframes[opts.existingIndex] = { ...curr, time: postClamped };
     keyframes.sort((a, b) => a.time - b.time);
-    for (let i = 0; i < keyframes.length; i++) {
-        const k = keyframes[i]!;
-        if (k.easing === "snap" && k.pre?.time !== undefined && Number.isFinite(k.pre.time)) {
-            const minPre = i > 0 ? keyframes[i - 1]!.time : 0;
-            const boundedPre = clamp(k.pre.time, Math.min(minPre, k.time), k.time);
-            if (boundedPre !== k.pre.time) keyframes[i] = { ...k, pre: { ...k.pre, time: boundedPre } };
-        }
-    }
+    clampSortedKeyframePreTimes(keyframes);
     return { keyframes, seekTime: postClamped };
 };
 

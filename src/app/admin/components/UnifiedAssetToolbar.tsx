@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { type Draft } from "@/types/news";
-import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
+import type { Draft } from "@/types/carousel";
+import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { AssetPopoverTray, ImageCreditToolbar, SocialIconBar, SourcePrefixToolbar } from "./EditorialTools";
 

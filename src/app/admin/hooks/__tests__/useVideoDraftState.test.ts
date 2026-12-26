@@ -4,12 +4,12 @@ import {
     VIDEO_HISTORY_LIMIT,
     createInitialVideoHistory,
     describeVideoDraftDiff,
-    mergeTransientClipData,
     pushVideoHistoryEntry,
     revertSingleHistoryEdit,
     toVideoHistorySnapshot,
     type VideoHistoryState,
-} from "../useVideoDraftState";
+} from "../../utils/videoHistory";
+import { mergeTransientClipData } from "../useVideoDraftState";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getVideoHeadingPreset } from "@/types/news";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as ingestPost } from "@/app/api/video/ingest/route";

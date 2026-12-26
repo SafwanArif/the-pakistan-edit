@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useId, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { getNativeFrameInfo, stepTimelineToNativeFrame, type VideoDraft, type VideoKeyframe } from "@/types/news";
 import { downloadKeyframesJsonFile, parseKeyframesJson } from "@/utils/videoKeyframes";
+import { hidePopover, useNativePopover } from "./EditorialTools";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
 const SNAP_MODE_OPTIONS = [
@@ -64,15 +65,11 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     onImportKeyframes,
     onFramingSliderChange,
 }) => {
-    const deleteMenuId = useId();
     const deleteMenuRef = useRef<HTMLDivElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const [isDeleteMenuOpen, setIsDeleteMenuOpen] = useState(false);
+    const deleteMenu = useNativePopover();
     const [importStatus, setImportStatus] = useState<{ error?: string; notice?: string } | null>(null);
-    if (!isParked && isDeleteMenuOpen) setIsDeleteMenuOpen(false);
-    const hideDeleteMenu = () => {
-        try { deleteMenuRef.current?.hidePopover(); } catch { /* popover already closed */ }
-    };
+    const hideDeleteMenu = () => hidePopover(deleteMenuRef.current);
 
     const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const input = e.currentTarget;
@@ -102,7 +99,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
             accept=".json,application/json"
             tabIndex={-1}
             aria-hidden="true"
-            style={{ display: "none" }}
+            hidden
             onChange={handleImportFile}
         />
     );
@@ -251,10 +248,11 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
             <div className="tpe-kf-del-anchor">
                 <button
                     type="button"
-                    popoverTarget={deleteMenuId}
-                    aria-expanded={isDeleteMenuOpen}
+                    popoverTarget={deleteMenu.popoverId}
+                    aria-expanded={deleteMenu.open}
                     aria-label="Delete keyframe options"
                     aria-haspopup="menu"
+                    style={deleteMenu.triggerStyle}
                     className="tpe-kf-del-trigger"
                     title="Delete keyframe options"
                 >
@@ -262,12 +260,13 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                 </button>
                 <div
                     ref={deleteMenuRef}
-                    id={deleteMenuId}
+                    id={deleteMenu.popoverId}
                     popover="auto"
                     role="menu"
                     aria-label="Delete keyframe actions"
-                    onToggle={(e) => setIsDeleteMenuOpen(e.newState === "open")}
+                    onToggle={deleteMenu.onToggle}
                     data-anchor-pos="top-start"
+                    style={deleteMenu.popoverStyle}
                     className="tpe-popover-surface tpe-flex-col tpe-kf-del-menu"
                 >
                     <button
@@ -311,7 +310,7 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     <button
                         type="button"
                         role="menuitem"
-                        popoverTarget={deleteMenuId}
+                        popoverTarget={deleteMenu.popoverId}
                         popoverTargetAction="hide"
                         className="tpe-mode-btn tpe-kf-del-item"
                     >

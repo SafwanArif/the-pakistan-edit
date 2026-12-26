@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import {
     classifyVideoResolutionTier, createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries,
-    getVideoGradePresetId, hasLowResVideoClip, interpolateKeyframe, resolveVideoGrade, resolveVideoSharpen,
-    switchVideoAspectRatio,
+    getVideoGradePresetId, hasLowResVideoClip, hasTranslationsInSubtitles, hasUrduScriptInSubtitles,
+    interpolateKeyframe, resolveVideoGrade, resolveVideoSharpen, switchVideoAspectRatio,
 } from "@/types/news";
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
@@ -717,10 +717,10 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         // All-silent clip must still produce a single fallback window rather than empty array
         expect(buildSpeechChunksFromSilence([{ start: 0, end: 45 }], 45)).toEqual([{ start: 0, end: 45 }]);
 
-        // Continuous audio with subdivideLongSpans splits into balanced <= 20s windows for multi-language AUTO re-detection
-        const autoChunks = buildSpeechChunksFromSilence([], 70, { maxChunkSec: 20, subdivideLongSpans: true });
-        expect(autoChunks).toHaveLength(4);
-        for (const ch of autoChunks) expect(ch.end - ch.start).toBeLessThanOrEqual(20.01);
+        // Continuous audio stays bounded in a single <=28s window without redundant subdivision flag
+        const autoChunks = buildSpeechChunksFromSilence([], 24, { maxChunkSec: 20 });
+        expect(autoChunks).toHaveLength(1);
+        expect(autoChunks[0]).toEqual({ start: 0, end: 24 });
 
         // Language flags avoid non-ASCII Windows argv prompts while keeping -l ur clean
         expect(buildWhisperLanguageFlags("en")).toEqual(["-l", "en"]);
@@ -1095,5 +1095,53 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(stage916).toContain("h='max(1920,ceil(1920.0000*");
         expect(stage916).toContain(":eval=frame:flags=lanczos,crop=1080:1920:x='max(0,(max(1080,ceil(3413.3333*");
         expect(stage916).not.toMatch(/crop=1080:1920:[^,\n]*\b(iw|ih)\b/);
+    });
+
+    it("B24, B25 & B27: pre-crop sharpen classification, pre-normalized loop tpad, dual-speaker ASS reset, and hidden custom-scene styling isolation", () => {
+        // B24: 4K video cropped down to 1080p height must classify sharpen/denoise from pre-crop native 3840x2160
+        const cropped4k = createDefaultVideoDraft();
+        cropped4k.gradeSharpenMode = "auto";
+        const stageCropped4k = buildSceneFilterStages(makeSceneFilterCtx(cropped4k, {
+            srcWidth: 3840,
+            srcHeight: 2160,
+            srcCrop: { x: 0, y: 540, width: 3840, height: 1080 },
+            is45: true,
+            width: 1080,
+            height: 1350,
+            duration: 4,
+        })).filters.join("\n");
+        expect(stageCropped4k).not.toContain("cas=");
+        expect(stageCropped4k).not.toContain("hqdn3d=");
+
+        // B25: videoInputPreNormalizedFps adds safety tpad before exact frame trim
+        const loopStage = buildSceneFilterStages(makeSceneFilterCtx(createDefaultVideoDraft(), {
+            videoInputPreNormalizedFps: true,
+            frameCount: 120,
+            duration: 4,
+        })).filters.join("\n");
+        expect(loopStage).toContain("tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame=120");
+
+        // B27: dual-speaker ASS line 2 resets with \r after Urdu line 1
+        const dualDraft = createDefaultVideoDraft();
+        dualDraft.subtitleFont = "plus-jakarta";
+        dualDraft.subtitles = [{ id: "d1", start: 0, end: 3, text: "- پاکستان زندہ باد\n- English reply" }];
+        const dualScenes = [{ id: "s1", title: "Hook", duration: 4 }];
+        const ass = buildAssSubtitles(dualDraft, dualScenes, getSceneBoundaries(dualScenes), 1080, 1350, true, false, 10);
+        expect(ass).toMatch(/\\N\{\\r[^}]*\}- English reply/);
+
+        // B27: hidden unlinked custom Urdu/translated scene does not contaminate Master track checks, while linked hidden scene does
+        const hiddenUnlinked = [
+            { id: "s0", title: "Hook", duration: 4, hidden: true, mediaType: "video" as const, mediaUrl: "/h.mp4", subtitles: [{ id: "u1", start: 0, end: 2, text: "اردو", translation: "Urdu" }] },
+            { id: "s1", title: "Story", duration: 6 },
+        ];
+        expect(hasUrduScriptInSubtitles([], hiddenUnlinked, "primary")).toBe(false);
+        expect(hasTranslationsInSubtitles([], hiddenUnlinked, "primary")).toBe(false);
+
+        const hiddenLinked = [
+            hiddenUnlinked[0]!,
+            { id: "s1", title: "ReHook", duration: 4, hookSourceSceneId: "s0" },
+        ];
+        expect(hasUrduScriptInSubtitles([], hiddenLinked, "primary")).toBe(true);
+        expect(hasTranslationsInSubtitles([], hiddenLinked, "primary")).toBe(true);
     });
 });

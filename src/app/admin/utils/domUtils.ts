@@ -180,8 +180,36 @@ export const isSafeMediaUrl = (raw: string, allowDataOrBlob = false): boolean =>
         return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
     }
     if (allowDataOrBlob) {
-        if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed)) return true;
+        if (/^data:image\/(?:png|jpe?g|webp|avif|gif|apng|bmp|x-icon|vnd\.microsoft\.icon|heic|heif);base64,/i.test(trimmed)) return true;
         if (/^blob:https?:\/\/\S+$/i.test(trimmed)) return true;
     }
     return false;
+};
+
+const TOP_LAYER_OPEN_SELECTOR = "dialog[open], [popover]:not([popover='manual']):popover-open";
+/** Returns true when a modal `<dialog>` or non-manual top-layer popover is currently open (guarded for older engines). */
+export const hasOpenTopLayer = (): boolean => {
+    try {
+        return Boolean(document.querySelector(TOP_LAYER_OPEN_SELECTOR));
+    } catch {
+        return Boolean(document.querySelector("dialog[open]"));
+    }
+};
+
+/** Shared WAI-ARIA roving-tabindex keyboard handler for horizontal `role="tablist"` controls. */
+export const handleTabKeyDown = (
+    e: { key: string; preventDefault: () => void },
+    idx: number,
+    count: number,
+    onSelect: (nextIdx: number) => void
+): void => {
+    if (count <= 0) return;
+    let nextIdx = idx;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % count;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + count) % count;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = count - 1;
+    else return;
+    e.preventDefault();
+    onSelect(nextIdx);
 };

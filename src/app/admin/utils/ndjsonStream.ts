@@ -1,3 +1,12 @@
+const parseNdjsonLine = <T>(trimmed: string): T | null => {
+    if (!trimmed) return null;
+    try {
+        return JSON.parse(trimmed) as T;
+    } catch {
+        throw new Error(`Malformed telemetry event from server: ${trimmed.slice(0, 120)}`);
+    }
+};
+
 /**
  * Streams an `application/x-ndjson` Fetch Response line-by-line with UTF-8 chunk buffering,
  * trailing-line flush, and immediate `AbortSignal` reader cancellation.
@@ -7,21 +16,19 @@ export async function consumeNdjsonStream<T>(
     onEvent: (event: T) => void,
     signal?: AbortSignal
 ): Promise<void> {
-    if (!response.body || signal?.aborted) return;
+    if (!response.body) return;
+    if (signal?.aborted) {
+        void response.body.cancel().catch(() => {});
+        return;
+    }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
 
     const emitLine = (line: string) => {
-        const trimmed = line.trim();
-        if (!trimmed || signal?.aborted) return;
-        let parsed: T;
-        try {
-            parsed = JSON.parse(trimmed) as T;
-        } catch {
-            throw new Error(`Malformed telemetry event from server: ${trimmed.slice(0, 120)}`);
-        }
-        onEvent(parsed);
+        if (signal?.aborted) return;
+        const parsed = parseNdjsonLine<T>(line.trim());
+        if (parsed !== null) onEvent(parsed);
     };
 
     const onAbort = () => { void reader.cancel().catch(() => {}); };

@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import { get, set } from "idb-keyval";
-import type { PostMode } from "@/types/news";
+import type { PostMode } from "@/types/carousel";
 import { STORAGE_KEYS } from "./utils/storageKeys";
 
 const CarouselStudio = dynamic(() => import("./components/CarouselStudio"), { ssr: false });

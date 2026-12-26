@@ -1,4 +1,5 @@
 import type { SourceFrameIndex, TimelineScene, VideoDraft } from "../types/news";
+import { clamp as clampNum } from "./primitives";
 
 export interface RationalFps {
     num: number;
@@ -44,9 +45,6 @@ const CANONICAL_RATES: readonly RationalFps[] = [
 const DEFAULT_RATIONAL_FPS: RationalFps = { num: 30, den: 1 };
 const FRAME_EPSILON = 1e-4;
 const SUB_FRAME_EPSILON = 5e-4;
-
-const clampNum = (val: number, min: number, max: number): number =>
-    Number.isNaN(val) ? min : Math.min(Math.max(val, min), max);
 
 const gcd = (a: number, b: number): number => {
     let x = Math.abs(Math.round(a));

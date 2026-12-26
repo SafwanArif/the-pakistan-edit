@@ -19,6 +19,7 @@ import {
     is45LetterboxZoom,
     isSharedReHookScene,
     mediaTimeToTimelineTime,
+    resolveEffectiveHeadingScene,
     resolveSceneHeadingTiming,
     type VideoFraming,
 } from "@/types/news";
@@ -391,7 +392,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     headingOut.translateY = 0;
                     headingOut.visible = false;
                 } else {
-                    const hTiming = resolveSceneHeadingTiming(liveScene);
+                    const hTiming = resolveSceneHeadingTiming(sp ? resolveEffectiveHeadingScene(o.draft.scenes, sp.idx) : liveScene);
                     evaluateHeadingPresenceInto(hTiming, sp ? liveT - sp.start : 0, headingOut);
                 }
                 const visStr = headingOut.visible ? "visible" : "hidden";

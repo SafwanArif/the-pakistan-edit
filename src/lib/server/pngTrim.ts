@@ -4,17 +4,21 @@ export const SAFE_FLAG_CODE_RE = /^[0-9a-f]{4,6}(?:-[0-9a-f]{4,6}){1,7}$/;
 export const FLAG_CACHE_DIR_NAME = "tpe-flags-160";
 
 const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const MAX_FLAG_PNG_BYTES = 262_144;
+export const MAX_FLAG_PNG_BYTES = 262_144;
 const MAX_DIMENSION = 1024;
+const IEND_CHUNK = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
 
-/** Verifies an 8-byte PNG header signature and enforces a 256KB ceiling on proxied flag sprites. */
-export const isValidPngBuffer = (buf: Uint8Array): boolean => {
-    if (buf.byteLength <= PNG_SIG.byteLength || buf.byteLength > MAX_FLAG_PNG_BYTES) return false;
+const hasPngSignature = (buf: Uint8Array): boolean => {
+    if (buf.byteLength < PNG_SIG.byteLength) return false;
     for (let i = 0; i < PNG_SIG.byteLength; i++) {
         if (buf[i] !== PNG_SIG[i]) return false;
     }
     return true;
 };
+
+/** Verifies an 8-byte PNG header signature and enforces a 256KB ceiling on proxied flag sprites. */
+export const isValidPngBuffer = (buf: Uint8Array): boolean =>
+    buf.byteLength > PNG_SIG.byteLength && buf.byteLength <= MAX_FLAG_PNG_BYTES && hasPngSignature(buf);
 
 interface ParsedPngChunks {
     width: number;
@@ -40,10 +44,7 @@ const paethPredictor = (a: number, b: number, c: number): number => {
 };
 
 const parsePngChunks = (buf: Buffer): ParsedPngChunks | null => {
-    if (buf.byteLength < PNG_SIG.byteLength) return null;
-    for (let i = 0; i < PNG_SIG.byteLength; i++) {
-        if (buf[i] !== PNG_SIG[i]) return null;
-    }
+    if (!hasPngSignature(buf)) return null;
 
     let ihdr: Buffer | null = null;
     let plte: Buffer | null = null;
@@ -177,7 +178,7 @@ const makePngChunk = (type: string, data: Uint8Array): Buffer => {
     const chunk = Buffer.allocUnsafe(12 + data.byteLength);
     chunk.writeUInt32BE(data.byteLength, 0);
     chunk.write(type, 4, 4, "ascii");
-    Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(chunk, 8);
+    chunk.set(data, 8);
     chunk.writeUInt32BE(zlib.crc32(chunk.subarray(4, 8 + data.byteLength)) >>> 0, 8 + data.byteLength);
     return chunk;
 };
@@ -202,13 +203,12 @@ const encodeRgbaPng = (
 
     const cropStride = cropW * 4;
     const raw = Buffer.allocUnsafe((cropStride + 1) * cropH);
-    const rgbaBuf = Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength);
 
     for (let y = 0; y < cropH; y++) {
         const dstRow = y * (cropStride + 1);
         raw[dstRow] = 0;
         const srcStart = ((minY + y) * srcWidth + minX) * 4;
-        rgbaBuf.copy(raw, dstRow + 1, srcStart, srcStart + cropStride);
+        raw.set(rgba.subarray(srcStart, srcStart + cropStride), dstRow + 1);
     }
 
     const compressed = zlib.deflateSync(raw, { level: 6 });
@@ -217,7 +217,7 @@ const encodeRgbaPng = (
         makePngChunk("IHDR", ihdr),
         ...ancillaryColorChunks.map((c) => makePngChunk(c.type, c.data)),
         makePngChunk("IDAT", compressed),
-        makePngChunk("IEND", Buffer.alloc(0)),
+        IEND_CHUNK,
     ]);
 };
 

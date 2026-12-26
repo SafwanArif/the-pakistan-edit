@@ -176,4 +176,43 @@ describe("videoProjectFile lightweight serializer & validator", () => {
         expect(sceneRef?.sceneId).toBe("angle-custom-9");
         expect(sceneRef?.name).toBe("angle.mp4");
     });
+
+    it("B34: sanitizes malformed .tpe.json shapes without throwing uncaught TypeErrors", () => {
+        const raw = JSON.stringify({
+            format: VIDEO_PROJECT_FORMAT,
+            version: VIDEO_PROJECT_VERSION,
+            savedAt: new Date().toISOString(),
+            mediaManifest: [null, { scope: "scene" }, 42],
+            draft: {
+                aspectRatio: "21:9",
+                videoUrl: 42,
+                scenes: "bad",
+                starCues: [null, { id: "ok", time: 1.5 }, { id: "bad", time: "x" }],
+            },
+        });
+        const parsed = parseVideoProjectFile(raw);
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.draft.aspectRatio).toBe(createDefaultVideoDraft().aspectRatio);
+        expect(parsed.draft.videoUrl).toBe("");
+        expect(parsed.draft.scenes.length).toBeGreaterThan(0);
+        expect(parsed.draft.starCues).toEqual([{ id: "ok", time: 1.5 }]);
+
+        const rawArrayScenes = JSON.stringify({
+            format: VIDEO_PROJECT_FORMAT,
+            version: VIDEO_PROJECT_VERSION,
+            draft: {
+                aspectRatio: "9:16",
+                videoUrl: "",
+                scenes: [null, { id: "s1", title: 123, duration: -5, mediaUrl: 99, hookSourceSceneId: 7 }],
+            },
+        });
+        const parsed2 = parseVideoProjectFile(rawArrayScenes);
+        expect(parsed2.ok).toBe(true);
+        if (!parsed2.ok) return;
+        expect(parsed2.draft.scenes).toHaveLength(1);
+        expect(parsed2.draft.scenes[0]?.title).toBe("");
+        expect(parsed2.draft.scenes[0]?.mediaUrl).toBeUndefined();
+        expect(parsed2.draft.scenes[0]?.hookSourceSceneId).toBeUndefined();
+    });
 });

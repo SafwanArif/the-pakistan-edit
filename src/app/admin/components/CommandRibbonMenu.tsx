@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
-import type { PostMode } from "@/types/news";
+import React, { useEffect, useRef, useState } from "react";
+import type { PostMode } from "@/types/carousel";
 import { CarouselIcon, VideoIcon } from "@/components/icons/TPEIcons";
 import { TPEVectorLogo, type LogoMotionConfig } from "@/components/templates/TPEVectorLogo";
-import { hidePopover } from "./EditorialTools";
+import { handleTabKeyDown } from "../utils/domUtils";
+import { hidePopover, useNativePopover } from "./EditorialTools";
 
 export interface CommandHistoryItem {
     id: string;
@@ -63,15 +64,18 @@ const formatHistoryTime = (timestamp: number): string => {
 
 /** Brand logo trigger and native top-layer popover menu for studio mode switching, project file save/load, formatting glossary, draft reset, and edit History. */
 export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({ mode, onModeChange, onReset, disabled = false, history, project }) => {
-    const menuId = useId();
     const menuRef = useRef<HTMLDivElement>(null);
     const projectFileInputRef = useRef<HTMLInputElement>(null);
     const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-    const [isOpen, setIsOpen] = useState(false);
     const [confirmReset, setConfirmReset] = useState(false);
     const [activeTab, setActiveTab] = useState<"menu" | "history">("menu");
     const [animationNonce, setAnimationNonce] = useState(0);
     const [isLoadingProject, setIsLoadingProject] = useState(false);
+    const pop = useNativePopover((open) => {
+        if (open && activeTab === "history") history?.onOpenHistory?.();
+        if (!open) setConfirmReset(false);
+    });
+    const isOpen = pop.open;
 
     useEffect(() => {
         if (disabled) hidePopover(menuRef.current);
@@ -87,20 +91,15 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
         void Promise.resolve(onReset()).catch((err) => console.error("RESET_DRAFT_ERROR:", err));
     };
 
-    const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    const onTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
         const tabs: readonly ("menu" | "history")[] = ["menu", "history"];
-        let nextIdx = idx;
-        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
-        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
-        else if (e.key === "Home") nextIdx = 0;
-        else if (e.key === "End") nextIdx = tabs.length - 1;
-        else return;
-        e.preventDefault();
-        const nextTab = tabs[nextIdx];
-        if (!nextTab) return;
-        if (nextTab === "history") history?.onOpenHistory?.();
-        setActiveTab(nextTab);
-        tabRefs.current[nextIdx]?.focus();
+        handleTabKeyDown(e, idx, tabs.length, (nextIdx) => {
+            const nextTab = tabs[nextIdx];
+            if (!nextTab) return;
+            if (nextTab === "history") history?.onOpenHistory?.();
+            setActiveTab(nextTab);
+            tabRefs.current[nextIdx]?.focus();
+        });
     };
 
     const effectiveOpen = isOpen && !disabled;
@@ -117,7 +116,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                     type="file"
                     accept=".json,.tpe.json,application/json"
                     aria-label="Load saved Video Studio project file"
-                    style={{ display: "none" }}
+                    hidden
                     onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = "";
@@ -130,12 +129,13 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
             <button
                 type="button"
                 disabled={disabled}
-                popoverTarget={menuId}
+                popoverTarget={pop.popoverId}
                 aria-label={triggerLabel}
                 aria-expanded={effectiveOpen}
                 aria-haspopup={history ? "dialog" : "menu"}
                 title={triggerLabel}
-                className="tpe-logo-wrapper tpe-ribbon-trigger"
+                style={pop.triggerStyle}
+                className="tpe-logo-wrapper"
                 onClick={() => { if (!disabled) setAnimationNonce((n) => n + 1); }}
             >
                 <TPEVectorLogo scale={0.9} showWordmark={false} motionConfig={logoMotionConfig} />
@@ -143,19 +143,15 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
 
             <div
                 ref={menuRef}
-                id={menuId}
+                id={pop.popoverId}
                 popover="auto"
-                role={history ? "dialog" : "menu"}
+                role="dialog"
                 aria-label={history ? "Mode, history, and draft options" : "Mode and draft options"}
                 data-anchor-pos="bottom-start"
                 data-tab={resolvedTab}
+                style={pop.popoverStyle}
                 className="tpe-popover-surface tpe-flex-col tpe-ribbon-menu-tray"
-                onToggle={(e) => {
-                    const open = e.newState === "open";
-                    setIsOpen(open);
-                    if (open && activeTab === "history") history?.onOpenHistory?.();
-                    if (!open) setConfirmReset(false);
-                }}
+                onToggle={pop.onToggle}
             >
                 {isOpen && (
                     <>
@@ -170,7 +166,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                     data-active={resolvedTab === "menu"}
                                     className="tpe-mode-btn tpe-ribbon-tab-btn"
                                     onClick={() => setActiveTab("menu")}
-                                    onKeyDown={(e) => handleTabKeyDown(e, 0)}
+                                    onKeyDown={(e) => onTabKeyDown(e, 0)}
                                 >
                                     MENU
                                 </button>
@@ -186,7 +182,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                         history.onOpenHistory?.();
                                         setActiveTab("history");
                                     }}
-                                    onKeyDown={(e) => handleTabKeyDown(e, 1)}
+                                    onKeyDown={(e) => onTabKeyDown(e, 1)}
                                 >
                                     HISTORY ({editCount})
                                 </button>
@@ -268,9 +264,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                         <button
                                             key={opt.id}
                                             type="button"
-                                            role={history ? "button" : "menuitemradio"}
-                                            aria-checked={history ? undefined : active}
-                                            aria-pressed={history ? active : undefined}
+                                            aria-pressed={active}
                                             data-active={active}
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title={opt.title}
@@ -291,7 +285,6 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                         <div className="tpe-kicker tpe-glossary-header" data-tone="accent">PROJECT FILE</div>
                                         <button
                                             type="button"
-                                            role={history ? "button" : "menuitem"}
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title="Save lightweight .tpe.json Video project (scenes, keyframes, subtitles, Outro) — Ctrl+S"
                                             onClick={() => {
@@ -303,7 +296,6 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                         </button>
                                         <button
                                             type="button"
-                                            role={history ? "button" : "menuitem"}
                                             disabled={isLoadingProject}
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title="Load a saved lightweight .tpe.json Video project"
@@ -330,7 +322,6 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                         <div role="separator" className="tpe-ribbon-sep" />
                                         <button
                                             type="button"
-                                            role={history ? "button" : "menuitem"}
                                             className="tpe-mode-btn tpe-ribbon-menu-reset"
                                             data-confirm={confirmReset}
                                             onClick={handleReset}

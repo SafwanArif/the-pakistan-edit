@@ -1,6 +1,5 @@
 import type { SceneMediaSpan, SourceFrameIndex, VideoDraft, VideoKeyframe } from "../types/news";
 import {
-    quantizeToFrame,
     rationalFromFloat,
     rationalToFloat,
     resolveRationalFps,
@@ -242,10 +241,6 @@ export const formatCentisecondTimecode = (seconds: number): string => formatScal
 /** Formats seconds as high-precision `MM:SS.ssss` for frame-level keyframe editing. */
 export const formatPreciseTimecode = (seconds: number): string => formatScaledTimecode(seconds, 10_000, 4);
 
-/** Snaps a timestamp to the nearest source PTS (for VFR clips) or exact rational frame grid (for CFR clips). */
-export const snapTimeToSourceFrame = (time: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number =>
-    quantizeToFrame(Math.max(0, finiteOr(time, 0)), rationalFromFloat(fps, 30), sourceFrameIndex);
-
 /** Moves from an exact manual time to the adjacent source frame in the requested direction. */
 export const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number =>
     stepFrame(Math.max(0, finiteOr(time, 0)), deltaFrames, rationalFromFloat(fps, 30), sourceFrameIndex);
@@ -282,15 +277,6 @@ const stepMediaClock = (
         fps: exactFpsFloat,
         isVfr,
     };
-};
-
-/** Steps a source-clip media timestamp by `deltaFrames` aligned to the exact native PTS/FPS grid. */
-export const stepMediaTimeToNativeFrame = (
-    mediaTime: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex
-): number => {
-    const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
-    const safeDelta = Number.isFinite(deltaFrames) ? Math.trunc(deltaFrames) : 0;
-    return stepMediaClock(Math.max(0, finiteOr(mediaTime, 0)), safeDelta, safeFps, sourceFrameIndex).mediaTime;
 };
 
 const stepMasterSceneFrame = (

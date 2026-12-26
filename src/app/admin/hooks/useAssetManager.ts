@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import type { Draft } from "@/types/news";
+import type { Draft } from "@/types/carousel";
 import { revokeBlobUrl } from "@/utils/idUtils";
-import { DraftResolver } from "../utils/dataAccessors";
+import { DraftResolver } from "../utils/carouselDataAccessors";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useLatestRef } from "./useTimelinePrimitives";
 
@@ -32,12 +32,14 @@ const loadImageDimensions = (src: string, mountSignal: AbortSignal): Promise<{ w
     if (mountSignal.aborted) return Promise.resolve(null);
     return new Promise((resolveImg) => {
         const img = new Image();
-        const combined = AbortSignal.any([mountSignal, AbortSignal.timeout(ASSET_DIM_TIMEOUT_MS)]);
+        const localAc = new AbortController();
+        const combined = AbortSignal.any([mountSignal, localAc.signal, AbortSignal.timeout(ASSET_DIM_TIMEOUT_MS)]);
         let settled = false;
         const done = (dims: { w: number; h: number } | null) => {
             if (settled) return;
             settled = true;
             if (!dims) img.src = "";
+            localAc.abort();
             resolveImg(dims);
         };
         img.addEventListener("load", () => done({ w: img.naturalWidth || img.width || 1080, h: img.naturalHeight || img.height || 1350 }), { once: true, signal: combined });

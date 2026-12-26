@@ -1,22 +1,21 @@
 "use client";
 
-import React, { useEffect, useReducer, useRef, useState } from "react";
+import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
-    type SecondarySubtitleTrack, type SubtitleBackdropId, type SubtitleColorId, type SubtitleFontId,
-    type SubtitleGrowDirection, type SubtitlePosition, type SubtitleSegment, type SubtitleTrackId, type SubtitleTranslationStyle, type VideoAspectRatio, type VideoDraft,
-    SUBTITLE_BACKDROP_OPTIONS, SUBTITLE_COLOR_OPTIONS, SUBTITLE_FONT_OPTIONS, SUBTITLE_TRANSLATION_GAP_BOUNDS, TRANSCRIBE_LANGUAGE_OPTIONS, addSecondaryTrackForScope, applyUrduDefaultsIfTransitioned, clamp,
-    createAdjacentSubtitle, createSecondarySubtitleTrackFromPrimary, downloadSourceSrtFile, downloadSrtFile,
-    getActiveSceneAtTime, getDefaultSubtitleGrow, getMediaSubtitleTimelineTime, getPrimarySubtitleTrack, getSceneRoleLabel, getSecondarySubtitleTrack, getSubtitleOffsetBounds,
-    getSubtitleOffsetY, hasSecondaryTrackForScope, hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, removeSecondaryTrackForScope, resolveSceneSubtitleOwner, resolveSubtitleFontSize,
+    type SecondarySubtitleTrack, type SubtitleSegment, type SubtitleTrackId, type VideoDraft,
+    TRANSCRIBE_LANGUAGE_OPTIONS, addSecondaryTrackForScope, applyUrduDefaultsIfTransitioned, clamp,
+    createAdjacentSubtitle, createSecondarySubtitleTrackFromPrimary,
+    getActiveSceneAtTime, getMediaSubtitleTimelineTime, getPrimarySubtitleTrack, getSceneRoleLabel, getSecondarySubtitleTrack,
+    hasSecondaryTrackForScope, hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, removeSecondaryTrackForScope, resolveSceneSubtitleOwner,
     round2, scanSubtitleFillers, splitCueToDualSpeaker, swapSubtitleTrackPositions, type FillerSuggestion, type TranscribeLanguageMode,
 } from "@/types/news";
 import { generateShortId } from "@/utils/idUtils";
-import { EyeIcon, EyeOffIcon, SearchIcon, TrashIcon } from "@/components/icons/TPEIcons";
+import { SearchIcon, TrashIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 import { hidePopover, useNativePopover } from "./EditorialTools";
-import { ScrubPillSlider } from "./ScrubPillSlider";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
+import { SubtitleStyleDeck, type SubtitleStylePatch } from "./SubtitleStyleDeck";
 import { SubtitleRowList } from "./SubtitleRowList";
 import { SubtitleCleanupCard } from "./SubtitleCleanupCard";
 import {
@@ -36,10 +35,6 @@ export {
     type SubtitleUndoEntry,
 };
 
-const POSITION_OPTIONS = [['bottom', 'LOW'], ['middle', 'MID'], ['high', 'HIGH']] as const;
-const SUBTITLE_FONT_ENTRIES = Object.entries(SUBTITLE_FONT_OPTIONS) as [SubtitleFontId, { label: string }][];
-const SUBTITLE_BACKDROP_ENTRIES = Object.entries(SUBTITLE_BACKDROP_OPTIONS) as [SubtitleBackdropId, { label: string }][];
-const SUBTITLE_COLOR_ENTRIES = Object.entries(SUBTITLE_COLOR_OPTIONS) as [SubtitleColorId, { label: string; cssColor: string }][];
 const EMPTY_SUBTITLES: SubtitleSegment[] = [];
 
 const applyTrackLanguageStyle = (
@@ -69,24 +64,12 @@ const applyTrackLanguageStyle = (
     return { ...targetDraft, subtitleFont: nextFont, subtitleColor: "green", subtitleBold: true };
 };
 
-type TrackStylePatch = {
-    enabled?: boolean;
-    position?: SubtitlePosition;
-    offsetYByRatio?: Partial<Record<VideoAspectRatio, number>> | undefined;
-    fontSize?: number;
-    font?: SubtitleFontId;
-    backdrop?: SubtitleBackdropId;
-    color?: SubtitleColorId;
-    bold?: boolean;
-    grow?: SubtitleGrowDirection;
-    speakerColor?: boolean;
-    ignoreSafeZone?: boolean;
-    translation?: SubtitleTranslationStyle;
-};
+type TrackStylePatch = SubtitleStylePatch;
 
 interface SubtitleEditorTrayProps {
     draft: VideoDraft;
     activeDisplayTime?: number;
+    isVisible?: boolean;
     onChange: (d: VideoDraft) => void;
     seekTo: (time: number) => void;
     transcribe: WhisperTranscribeController;
@@ -94,7 +77,7 @@ interface SubtitleEditorTrayProps {
 
 /** Inline speech-to-text subtitle generator and live per-line editor (supports dual CC 1 & CC 2 tracks and custom angle clips). */
 export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
-    draft, activeDisplayTime, onChange, seekTo, transcribe,
+    draft, activeDisplayTime, isVisible = true, onChange, seekTo, transcribe,
 }) => {
     const scenes = draft.scenes || [];
     const customVideoEntries = scenes
@@ -163,7 +146,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
 
     const scopeMediaUrl = activeCustomScene ? (activeCustomScene.mediaUrl ?? "") : draft.videoUrl;
     const scopeLabel = activeCustomEntry
-        ? `${String(activeCustomEntry.idx + 1).padStart(2, "0")}. ${getSceneRoleLabel(scenes, activeCustomEntry.idx)}`
+        ? getSceneRoleLabel(scenes, activeCustomEntry.idx)
         : "MASTER";
     const nextSessionKey = `${activeCustomScene ? activeCustomScene.id : "master"}::${scopeMediaUrl}::${transcribe.generation}::${activeTrack}`;
     const [state, dispatch] = useReducer(
@@ -171,27 +154,31 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
         { sessionKey: nextSessionKey, subtitles },
         ({ sessionKey, subtitles: initialSubs }) => createInitialSubtitleTrayState(sessionKey, initialSubs)
     );
-    if (state.sessionKey !== nextSessionKey || state.trackedCleanupSubs !== subtitles) {
-        dispatch({ type: "SYNC_SESSION", nextSessionKey, videoUrl: scopeMediaUrl, subtitles });
+    const hasPendingCleanupState = state.undoStack.length > 0
+        || Object.keys(state.rowSplitHistory).length > 0
+        || state.importError !== null;
+    if (state.sessionKey !== nextSessionKey || (state.trackedCleanupSubs !== subtitles && hasPendingCleanupState)) {
+        dispatch({ type: "SYNC_SESSION", nextSessionKey, subtitles });
     }
     const {
         activeSubPanel, reviewIdx, skippedIds, undoStack, rowSplitHistory,
         deletedNotice, cleanupEdit, focusRowId, searchOpen, searchQuery,
         searchMatchIdx, searchScrollNonce, copiedTranscript, importError, importNotice,
     } = state;
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
     const srtInputRef = useRef<HTMLInputElement | null>(null);
     const srtPop = useNativePopover();
     const srtMenuRef = useRef<HTMLDivElement>(null);
-    useEffect(() => () => { if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current); }, []);
+    useEffect(() => {
+        if (!copiedTranscript) return;
+        const id = setTimeout(() => dispatch({ type: "SET_COPIED", copied: false }), 1200);
+        return () => clearTimeout(id);
+    }, [copiedTranscript]);
     const copyTextToClipboard = (text: string) => {
         try {
             void navigator.clipboard?.writeText(text)
                 ?.then(() => {
                     dispatch({ type: "SET_COPIED", copied: true });
-                    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-                    copyTimerRef.current = setTimeout(() => dispatch({ type: "SET_COPIED", copied: false }), 1200);
                 })
                 ?.catch(() => {});
         } catch { /* clipboard unavailable on insecure LAN origins */ }
@@ -347,10 +334,8 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     };
     const alteredRowIds = new Set(Object.keys(rowSplitHistory));
     const showSubtitles = trackData.enabled;
-    const speakerColorOn = trackData.speakerColor;
-    const safeZoneOn = !trackData.ignoreSafeZone;
 
-    const allFillerSuggestions = scanSubtitleFillers(subtitles);
+    const allFillerSuggestions = useMemo(() => (isVisible ? scanSubtitleFillers(subtitles) : []), [isVisible, subtitles]);
     const pendingSuggestions = allFillerSuggestions.filter((s) => !skippedIds.includes(s.segmentId));
     const effectiveSubPanel: SubtitleSubPanel = activeSubPanel === 'cleanup' && pendingSuggestions.length === 0 ? null : activeSubPanel;
     const isReviewingFillers = effectiveSubPanel === 'cleanup';
@@ -563,11 +548,6 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
         patchActiveSubtitles(nextSubs);
     };
 
-    const ccSize = resolveSubtitleFontSize({ aspectRatio: draft.aspectRatio, subtitleFontSize: trackData.fontSize });
-    const handleFontSizeChange = (v: number) => {
-        if (v !== ccSize) patchActiveStyle({ fontSize: v });
-    };
-
     const closeSearch = () => dispatch({ type: "CLOSE_SEARCH" });
 
     const scheduleFocus = useSafeRaf();
@@ -595,16 +575,6 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     };
 
     const ratio = draft.aspectRatio;
-    const activeGrow = trackData.grow ?? getDefaultSubtitleGrow(ratio);
-    const subOffsetBounds = getSubtitleOffsetBounds(ratio, trackData.position);
-    const subOffsetY = getSubtitleOffsetY(trackData.offsetYByRatio, ratio, trackData.position);
-    const setSubOffsetY = (nextOffset: number) => {
-        const clamped = Math.round(clamp(nextOffset, subOffsetBounds.min, subOffsetBounds.max));
-        const nextMap = { ...trackData.offsetYByRatio };
-        if (clamped === 0) delete nextMap[ratio];
-        else nextMap[ratio] = clamped;
-        patchActiveStyle({ offsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined });
-    };
     const masterTotalCount = (draft.subtitles?.length ?? 0) + (draft.secondarySubtitles?.subtitles?.length ?? 0);
 
     return (
@@ -615,7 +585,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                 accept=".srt,text/plain"
                 tabIndex={-1}
                 aria-hidden="true"
-                style={{ display: "none" }}
+                hidden
                 onChange={handleImportSrtFile}
             />
             {customVideoEntries.length > 0 && (
@@ -634,7 +604,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                         </button>
                         {customVideoEntries.map(({ scene, idx }) => {
                             const count = (scene.subtitles?.length ?? 0) + (scene.secondarySubtitles?.length ?? 0);
-                            const label = `${String(idx + 1).padStart(2, "0")}. ${getSceneRoleLabel(scenes, idx)}${scene.hidden ? " (HIDDEN)" : ""}`;
+                            const label = `${getSceneRoleLabel(scenes, idx)}${scene.hidden ? " (HIDDEN)" : ""}`;
                             const selected = activeCustomScene?.id === scene.id;
                             return (
                                 <button
@@ -654,7 +624,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                     </div>
                 </div>
             )}
-            <div className="tpe-flex-row tpe-sub-track-bar" role="tablist" aria-label="Subtitle tracks">
+            <div className="tpe-flex-row tpe-sub-track-bar" aria-label="Subtitle tracks">
                 {(() => {
                     const canClearActiveTrack = subtitles.length > 0;
                     const canDeleteCc2Track = activeTrack === "secondary" && hasSecondaryTrack && subtitles.length === 0;
@@ -675,7 +645,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                             ) : showRightTrackAction ? (
                                 <span aria-hidden="true" className="tpe-sub-track-spacer" />
                             ) : null}
-                            <div className="tpe-mode-cluster tpe-sub-cluster">
+                            <div className="tpe-mode-cluster tpe-sub-cluster" role="tablist" aria-label="Subtitle tracks">
                                 <button
                                     type="button"
                                     role="tab"
@@ -850,450 +820,23 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
             </div>
 
             {effectiveSubPanel === 'style' && subtitles.length > 0 && (
-                <div className="tpe-deck-surface tpe-flex-col tpe-sub-style-deck" role="region" aria-label="Subtitle style options">
-                    <div className="tpe-flex-row tpe-sub-band tpe-sub-placement-band">
-                        <div role="group" aria-label="Subtitle vertical position" className="tpe-mode-cluster tpe-sub-cluster tpe-sub-pos-cluster" title="Vertical anchor placement">
-                            {POSITION_OPTIONS.map(([pos, lbl]) => {
-                                const active = trackData.position === pos;
-                                return (
-                                    <button
-                                        key={pos}
-                                        type="button"
-                                        aria-pressed={active}
-                                        onClick={() => {
-                                            if (!active) {
-                                                const nextMap = { ...trackData.offsetYByRatio };
-                                                delete nextMap[ratio];
-                                                patchActiveStyle({
-                                                    position: pos,
-                                                    offsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined,
-                                                });
-                                            }
-                                        }}
-                                        className="tpe-mode-btn tpe-sub-pos-btn"
-                                        data-active={active}
-                                    >
-                                        {lbl}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                        <span aria-hidden="true" className="tpe-sub-vdiv" />
-                        <div className="tpe-flex-row tpe-sub-shift-group" role="group" aria-label={`Vertical caption offset for ${ratio}`}>
-                            <button
-                                type="button"
-                                className="tpe-crop-trim-step tpe-sub-step-btn"
-                                disabled={subOffsetY <= subOffsetBounds.min}
-                                aria-label="Move captions down"
-                                title="Move captions down 1px (Shift+Click: 10px)"
-                                onClick={(e) => setSubOffsetY(subOffsetY - (e.shiftKey ? 10 : 1))}
-                            >
-                                ↓
-                            </button>
-                            <ScrubPillSlider
-                                label="Y SHIFT"
-                                value={subOffsetY}
-                                min={subOffsetBounds.min}
-                                max={subOffsetBounds.max}
-                                step={1}
-                                unit="px"
-                                defaultValue={0}
-                                width="114px"
-                                height="24px"
-                                title={`Vertical offset from ${trackData.position.toUpperCase()} anchor for ${ratio} (+ up / - down, Alt+Click resets to 0px)`}
-                                onChange={setSubOffsetY}
-                            />
-                            <button
-                                type="button"
-                                className="tpe-crop-trim-step tpe-sub-step-btn"
-                                disabled={subOffsetY >= subOffsetBounds.max}
-                                aria-label="Move captions up"
-                                title="Move captions up 1px (Shift+Click: 10px)"
-                                onClick={(e) => setSubOffsetY(subOffsetY + (e.shiftKey ? 10 : 1))}
-                            >
-                                ↑
-                            </button>
-                            {subOffsetY !== 0 && (
-                                <button
-                                    type="button"
-                                    className="tpe-sub-reset-btn"
-                                    aria-label="Reset caption vertical shift to 0px"
-                                    title="Reset caption vertical shift to 0px"
-                                    onClick={() => setSubOffsetY(0)}
-                                >
-                                    ↺
-                                </button>
-                            )}
-                        </div>
-                    </div>
-
-                    <div className="tpe-flex-row tpe-sub-band tpe-sub-type-band">
-                        <select
-                            aria-label="Caption font family"
-                            title={scopedIsUrdu ? "Urdu track — English fonts disabled (switch between Noto Nastaliq Urdu & Noto Sans Arabic)" : "Caption font family"}
-                            value={scopedIsUrdu ? (isUrduFontId(trackData.font) ? trackData.font : "noto-nastaliq") : trackData.font}
-                            onChange={(e) => patchActiveStyle({ font: e.target.value as SubtitleFontId })}
-                            className="tpe-select tpe-sub-select"
-                        >
-                            {SUBTITLE_FONT_ENTRIES.map(([id, opt]) => {
-                                const disabled = scopedIsUrdu && !isUrduFontId(id);
-                                return (
-                                    <option key={id} value={id} disabled={disabled} className="tpe-sub-select-opt">
-                                        {opt.label}
-                                    </option>
-                                );
-                            })}
-                        </select>
-
-                        <select
-                            aria-label="Caption backdrop style"
-                            title="Caption backdrop style"
-                            value={trackData.backdrop}
-                            onChange={(e) => patchActiveStyle({ backdrop: e.target.value as SubtitleBackdropId })}
-                            className="tpe-select tpe-sub-select"
-                        >
-                            {SUBTITLE_BACKDROP_ENTRIES.map(([id, opt]) => (
-                                <option key={id} value={id} className="tpe-sub-select-opt">{opt.label}</option>
-                            ))}
-                        </select>
-
-                        <ScrubPillSlider
-                            label="SIZE"
-                            value={ccSize}
-                            min={18}
-                            max={56}
-                            unit="px"
-                            accentColor="var(--ui-accent)"
-                            width="90px"
-                            height="24px"
-                            title="Drag or click to set caption font size (18–56px)"
-                            onChange={handleFontSizeChange}
-                        />
-                    </div>
-
-                    <div className="tpe-flex-row tpe-sub-band tpe-sub-controls-band">
-                        <div className="tpe-flex-row tpe-sub-format-group">
-                            <button
-                                type="button"
-                                aria-pressed={trackData.bold}
-                                aria-label="Toggle bold captions"
-                                onClick={() => patchActiveStyle({ bold: !trackData.bold })}
-                                className="tpe-sub-bold-btn"
-                                data-active={trackData.bold}
-                                title={trackData.bold ? "Bold: ON (click for regular weight)" : "Bold: OFF (click for bold weight)"}
-                            >
-                                B
-                            </button>
-
-                            <div role="group" aria-label="Caption text colour" className="tpe-flex-row tpe-sub-swatches" title="Caption text colour (P. logo brand palette)">
-                                {SUBTITLE_COLOR_ENTRIES.map(([colorId, opt]) => {
-                                    const active = trackData.color === colorId;
-                                    return (
-                                        <button
-                                            key={colorId}
-                                            type="button"
-                                            aria-pressed={active}
-                                            aria-label={`${opt.label} captions`}
-                                            onClick={() => { if (!active) patchActiveStyle({ color: colorId }); }}
-                                            className="tpe-sub-swatch-btn"
-                                            data-active={active}
-                                            title={`${opt.label} caption text`}
-                                        >
-                                            <span aria-hidden="true" className="tpe-sub-swatch-dot" style={{ backgroundColor: opt.cssColor }} />
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        </div>
-
-                        <span aria-hidden="true" className="tpe-sub-vdiv" />
-
-                        <div className="tpe-flex-row tpe-sub-chip-group">
-                            <button
-                                type="button"
-                                aria-pressed={safeZoneOn}
-                                onClick={() => patchActiveStyle({ ignoreSafeZone: safeZoneOn ? true : undefined })}
-                                className="tpe-sub-chip"
-                                data-active={safeZoneOn}
-                                title="Respect platform right-rail safe zone (turn OFF for truly centered full-width captions in preview & export)"
-                            >
-                                SAFE
-                            </button>
-                            <button
-                                type="button"
-                                aria-pressed={activeGrow === "up"}
-                                onClick={() => patchActiveStyle({ grow: activeGrow === "up" ? "down" : "up" })}
-                                className="tpe-sub-chip"
-                                data-active={activeGrow === "up"}
-                                title={activeGrow === "up"
-                                    ? "Multi-line growth: UP (bottom line stays fixed, extra lines push upward)"
-                                    : "Multi-line growth: DOWN (top line stays fixed, extra lines drop downward)"}
-                            >
-                                {activeGrow === "up" ? "↑ UP" : "↓ DOWN"}
-                            </button>
-                            <button
-                                type="button"
-                                aria-pressed={speakerColorOn}
-                                onClick={() => patchActiveStyle({ speakerColor: !speakerColorOn })}
-                                className="tpe-sub-chip"
-                                data-active={speakerColorOn}
-                                title="Toggle Speaker 2 contrast accent colour"
-                            >
-                                S2
-                                {speakerColorOn && (
-                                    <span
-                                        aria-hidden="true"
-                                        className="tpe-sub-s2-dot"
-                                        style={{ backgroundColor: trackData.color === "gold" ? SUBTITLE_COLOR_OPTIONS.white.cssColor : SUBTITLE_COLOR_OPTIONS.gold.cssColor }}
-                                    />
-                                )}
-                            </button>
-                        </div>
-
-                        <span aria-hidden="true" className="tpe-sub-vdiv" />
-
-                        <div className="tpe-flex-row tpe-sub-chip-group">
-                            <button
-                                type="button"
-                                aria-pressed={showSubtitles}
-                                onClick={() => patchActiveStyle({ enabled: !showSubtitles })}
-                                className="tpe-sub-chip tpe-sub-vis-btn"
-                                data-active={showSubtitles}
-                                title={`Toggle ${activeTrack === "secondary" ? "CC 2" : "CC 1"} captions on/off`}
-                            >
-                                {showSubtitles ? <EyeIcon width={10} height={10} /> : <EyeOffIcon width={10} height={10} />}
-                                CC
-                            </button>
-                            <button
-                                type="button"
-                                popoverTarget={srtPop.popoverId}
-                                aria-expanded={srtPop.open}
-                                aria-haspopup="menu"
-                                style={srtPop.triggerStyle}
-                                className="tpe-sub-chip"
-                                data-active={srtPop.open || copiedTranscript || undefined}
-                                title="Copy transcript or export/import .SRT files"
-                            >
-                                {copiedTranscript ? "COPIED ✓" : "SRT ▾"}
-                            </button>
-                            <div
-                                ref={srtMenuRef}
-                                id={srtPop.popoverId}
-                                popover="auto"
-                                data-anchor-pos="top-end"
-                                role="menu"
-                                aria-label="Subtitle transcript and .SRT actions"
-                                style={srtPop.popoverStyle}
-                                onToggle={srtPop.onToggle}
-                                onClick={stopEventPropagation}
-                                className="tpe-popover-surface tpe-flex-col tpe-sub-srt-menu"
-                            >
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="tpe-mode-btn tpe-sub-srt-item"
-                                    onClick={() => copyTextToClipboard(subtitles.map((s) => s.text).join(" "))}
-                                >
-                                    Copy Transcript
-                                </button>
-                                {scopedHasTranslations && (
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className="tpe-mode-btn tpe-sub-srt-item"
-                                        onClick={() => copyTextToClipboard(subtitles.map((s) => s.translation?.trim()).filter(Boolean).join(" "))}
-                                    >
-                                        Copy Translation
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="tpe-mode-btn tpe-sub-srt-item"
-                                    onClick={() => { downloadSrtFile(draft, activeTrack); hidePopover(srtMenuRef.current); }}
-                                >
-                                    Export Timeline .SRT
-                                </button>
-                                {scopedHasTranslations && (
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className="tpe-mode-btn tpe-sub-srt-item"
-                                        onClick={() => { downloadSrtFile(draft, activeTrack, { translationOnly: true }); hidePopover(srtMenuRef.current); }}
-                                    >
-                                        Export Translation .SRT
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="tpe-mode-btn tpe-sub-srt-item"
-                                    onClick={() => { downloadSourceSrtFile(draft, activeTrack, activeCustomScene?.id ?? null); hidePopover(srtMenuRef.current); }}
-                                >
-                                    Export Source .SRT
-                                </button>
-                                {scopedHasTranslations && (
-                                    <button
-                                        type="button"
-                                        role="menuitem"
-                                        className="tpe-mode-btn tpe-sub-srt-item"
-                                        onClick={() => { downloadSourceSrtFile(draft, activeTrack, activeCustomScene?.id ?? null, { translationOnly: true }); hidePopover(srtMenuRef.current); }}
-                                    >
-                                        Export Translation Source .SRT
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    disabled={transcribe.isTranscribing}
-                                    className="tpe-mode-btn tpe-sub-srt-item"
-                                    onClick={() => { hidePopover(srtMenuRef.current); srtInputRef.current?.click(); }}
-                                >
-                                    Replace from .SRT…
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    {scopedHasTranslations && (() => {
-                        const trStyle = trackData.translation;
-                        const trSize = resolveSubtitleFontSize({ aspectRatio: ratio, subtitleFontSize: trStyle.fontSize });
-                        const rawTrOverrides: SubtitleTranslationStyle = (activeTrack === "secondary" ? draft.secondarySubtitles?.translation : draft.subtitleTranslation) ?? {};
-                        const patchTranslationStyle = (next: Partial<SubtitleTranslationStyle>) => {
-                            const merged: SubtitleTranslationStyle = { ...rawTrOverrides, ...next };
-                            patchActiveStyle({ translation: merged });
-                        };
-                        const setTrGap = (nextGap: number) => {
-                            const clamped = Math.round(clamp(nextGap, SUBTITLE_TRANSLATION_GAP_BOUNDS.min, SUBTITLE_TRANSLATION_GAP_BOUNDS.max));
-                            const next: SubtitleTranslationStyle = { ...rawTrOverrides };
-                            if (clamped === 0) delete next.gapPx;
-                            else next.gapPx = clamped;
-                            patchActiveStyle({ translation: Object.keys(next).length ? next : undefined });
-                        };
-                        return (
-                            <div className="tpe-flex-col tpe-sub-tr-section" role="group" aria-label="Attached translation style">
-                                <div className="tpe-flex-row tpe-sub-band tpe-sub-tr-band">
-                                    <span className="tpe-kicker">TRANSLATION</span>
-                                    <span aria-hidden="true" className="tpe-sub-vdiv" />
-                                    <div className="tpe-flex-row tpe-sub-shift-group">
-                                        <button
-                                            type="button"
-                                            className="tpe-crop-trim-step tpe-sub-step-btn"
-                                            disabled={trStyle.gapPx <= SUBTITLE_TRANSLATION_GAP_BOUNDS.min}
-                                            aria-label="Move translation closer to line above"
-                                            title="Move translation up 1px (Shift+Click: 10px)"
-                                            onClick={(e) => setTrGap(trStyle.gapPx - (e.shiftKey ? 10 : 1))}
-                                        >
-                                            ↑
-                                        </button>
-                                        <ScrubPillSlider
-                                            label="GAP"
-                                            value={trStyle.gapPx}
-                                            min={SUBTITLE_TRANSLATION_GAP_BOUNDS.min}
-                                            max={SUBTITLE_TRANSLATION_GAP_BOUNDS.max}
-                                            step={1}
-                                            unit="px"
-                                            defaultValue={0}
-                                            width="108px"
-                                            height="24px"
-                                            title="Vertical gap between main line and translation below (- tighter / + lower, Alt+Click resets to 0px)"
-                                            onChange={setTrGap}
-                                        />
-                                        <button
-                                            type="button"
-                                            className="tpe-crop-trim-step tpe-sub-step-btn"
-                                            disabled={trStyle.gapPx >= SUBTITLE_TRANSLATION_GAP_BOUNDS.max}
-                                            aria-label="Move translation further below line"
-                                            title="Move translation down 1px (Shift+Click: 10px)"
-                                            onClick={(e) => setTrGap(trStyle.gapPx + (e.shiftKey ? 10 : 1))}
-                                        >
-                                            ↓
-                                        </button>
-                                        {trStyle.gapPx !== 0 && (
-                                            <button
-                                                type="button"
-                                                className="tpe-sub-reset-btn"
-                                                aria-label="Reset translation gap to 0px"
-                                                title="Reset translation gap to 0px"
-                                                onClick={() => setTrGap(0)}
-                                            >
-                                                ↺
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                                <div className="tpe-flex-row tpe-sub-band tpe-sub-type-band">
-                                    <select
-                                        aria-label="Translation font family"
-                                        title="Translation font family"
-                                        value={trStyle.font}
-                                        onChange={(e) => patchTranslationStyle({ font: e.target.value as SubtitleFontId })}
-                                        className="tpe-select tpe-sub-select"
-                                    >
-                                        {SUBTITLE_FONT_ENTRIES.map(([id, opt]) => (
-                                            <option key={id} value={id} className="tpe-sub-select-opt">{opt.label}</option>
-                                        ))}
-                                    </select>
-                                    <select
-                                        aria-label="Translation backdrop style"
-                                        title="Translation backdrop style"
-                                        value={trStyle.backdrop}
-                                        onChange={(e) => patchTranslationStyle({ backdrop: e.target.value as SubtitleBackdropId })}
-                                        className="tpe-select tpe-sub-select"
-                                    >
-                                        {SUBTITLE_BACKDROP_ENTRIES.map(([id, opt]) => (
-                                            <option key={id} value={id} className="tpe-sub-select-opt">{opt.label}</option>
-                                        ))}
-                                    </select>
-                                    <ScrubPillSlider
-                                        label="SIZE"
-                                        value={trSize}
-                                        min={18}
-                                        max={56}
-                                        unit="px"
-                                        accentColor="var(--ui-accent)"
-                                        width="90px"
-                                        height="24px"
-                                        title="Drag or click to set translation font size (18–56px)"
-                                        onChange={(v) => { if (v !== trSize) patchTranslationStyle({ fontSize: v }); }}
-                                    />
-                                </div>
-                                <div className="tpe-flex-row tpe-sub-band tpe-sub-format-group">
-                                    <button
-                                        type="button"
-                                        aria-pressed={trStyle.bold}
-                                        aria-label="Toggle bold translation"
-                                        onClick={() => patchTranslationStyle({ bold: !trStyle.bold })}
-                                        className="tpe-sub-bold-btn"
-                                        data-active={trStyle.bold}
-                                        title={trStyle.bold ? "Bold: ON (click for regular weight)" : "Bold: OFF (click for bold weight)"}
-                                    >
-                                        B
-                                    </button>
-                                    <div role="group" aria-label="Translation text colour" className="tpe-flex-row tpe-sub-swatches" title="Translation text colour">
-                                        {SUBTITLE_COLOR_ENTRIES.map(([colorId, opt]) => {
-                                            const active = trStyle.color === colorId;
-                                            return (
-                                                <button
-                                                    key={colorId}
-                                                    type="button"
-                                                    aria-pressed={active}
-                                                    aria-label={`${opt.label} translation`}
-                                                    onClick={() => { if (!active) patchTranslationStyle({ color: colorId }); }}
-                                                    className="tpe-sub-swatch-btn"
-                                                    data-active={active}
-                                                    title={`${opt.label} translation text`}
-                                                >
-                                                    <span aria-hidden="true" className="tpe-sub-swatch-dot" style={{ backgroundColor: opt.cssColor }} />
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-                            </div>
-                        );
-                    })()}
-                </div>
+                <SubtitleStyleDeck
+                    draft={draft}
+                    ratio={ratio}
+                    activeTrack={activeTrack}
+                    activeCustomSceneId={activeCustomScene?.id ?? null}
+                    trackData={trackData}
+                    subtitles={subtitles}
+                    scopedIsUrdu={scopedIsUrdu}
+                    scopedHasTranslations={scopedHasTranslations}
+                    isTranscribing={transcribe.isTranscribing}
+                    copiedTranscript={copiedTranscript}
+                    srtPop={srtPop}
+                    srtMenuRef={srtMenuRef}
+                    srtInputRef={srtInputRef}
+                    onCopyText={copyTextToClipboard}
+                    onPatchStyle={patchActiveStyle}
+                />
             )}
 
             {transcribe.errorMsg && (

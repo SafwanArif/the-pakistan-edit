@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef } from "react";
-import { type Draft, type HeadingScrimMode, clamp, resolveHeadingScrim } from "@/types/news";
-import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
+import { resolveHeadingScrim, type Draft, type HeadingScrimMode } from "@/types/carousel";
+import { clamp } from "@/utils/primitives";
+import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
 import { FocalSlider } from "./FocalSlider";
 import { hidePopover, useNativePopover } from "./EditorialTools";
 import { UndoIcon, RedoIcon, FitWidthIcon, CoverGridIcon, FitHeightIcon } from "@/components/icons/TPEIcons";
@@ -164,7 +165,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                 role="dialog"
                 aria-label="Focal controls"
                 data-anchor-pos="bottom-center"
-                className="tpe-popover-surface tpe-flex-col tpe-glass-panel tpe-hud-container tpe-focal-hud-panel"
+                className="tpe-popover-surface tpe-flex-col tpe-hud-container tpe-focal-hud-panel"
                 style={hudPop.popoverStyle}
                 onToggle={hudPop.onToggle}
             >

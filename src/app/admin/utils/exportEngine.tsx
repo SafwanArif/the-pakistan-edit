@@ -1,5 +1,6 @@
 import JSZip from "jszip";
-import { type Draft, getSlideCount, downloadBlob } from "@/types/news";
+import { getSlideCount, type Draft } from "@/types/carousel";
+import { downloadBlob } from "@/utils/downloadBlob";
 import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
 import { NewsCard } from "@/components/templates/NewsCard/index";
 import { sanitize, getAnchorKeyword } from "./textUtils";

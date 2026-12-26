@@ -1,16 +1,16 @@
 "use client";
 
 import React, { useDeferredValue } from "react";
-import { type Draft } from "@/types/news";
+import type { Draft } from "@/types/carousel";
 import { NewsCard } from "@/components/templates/NewsCard/index";
 import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
 import { TikTokIcon, InstagramIcon, XIcon } from "@/components/icons/TPEIcons";
 import { useContainerScale } from "../hooks/useContainerScale";
 
 const PLATFORM_CONFIGS: { id: Platform; label: string; w: number; h: number; icon: React.ReactNode }[] = [
-    { id: "tiktok", label: "TikTok", w: OMNI_CONFIG.tiktok.width, h: OMNI_CONFIG.tiktok.height, icon: <TikTokIcon width={12} height={12} aria-hidden="true" /> },
-    { id: "instagram", label: "Instagram", w: OMNI_CONFIG.instagram.width, h: OMNI_CONFIG.instagram.height, icon: <InstagramIcon width={12} height={12} aria-hidden="true" /> },
-    { id: "square", label: "X / FB", w: OMNI_CONFIG.square.width, h: OMNI_CONFIG.square.height, icon: <XIcon width={12} height={12} aria-hidden="true" /> },
+    { id: "tiktok", label: "TikTok", w: OMNI_CONFIG.tiktok.width, h: OMNI_CONFIG.tiktok.height, icon: <TikTokIcon width={12} height={12} /> },
+    { id: "instagram", label: "Instagram", w: OMNI_CONFIG.instagram.width, h: OMNI_CONFIG.instagram.height, icon: <InstagramIcon width={12} height={12} /> },
+    { id: "square", label: "X / FB", w: OMNI_CONFIG.square.width, h: OMNI_CONFIG.square.height, icon: <XIcon width={12} height={12} /> },
 ];
 
 const DEFAULT_HEADLINE = "==THE STATE BANK== ANNOUNCES NEW DIGITAL TRADE POLICY FOR 2027";

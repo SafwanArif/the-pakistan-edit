@@ -2,19 +2,22 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FLAG_CACHE_DIR_NAME, isValidPngBuffer, SAFE_FLAG_CODE_RE, trimPngTransparentBorder } from "@/lib/server/pngTrim";
+import { FLAG_CACHE_DIR_NAME, isValidPngBuffer, MAX_FLAG_PNG_BYTES, SAFE_FLAG_CODE_RE, trimPngTransparentBorder } from "@/lib/server/pngTrim";
+import { createByteLimitTransform, jsonNoStore } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const APPLE_EMOJI_160_CDN = "https://cdn.jsdelivr.net/gh/iamcal/emoji-data@master/img-apple-160";
 const APPLE_EMOJI_64_FALLBACK_CDN = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64";
-const MAX_FLAG_BYTES = 2 * 1024 * 1024;
 const IMMUTABLE_HEADERS = {
     "Content-Type": "image/png",
     "Cache-Control": "public, max-age=31536000, immutable",
     "Cross-Origin-Resource-Policy": "same-origin",
 } as const;
+
+const toResponseView = (buf: Buffer): Uint8Array<ArrayBuffer> =>
+    new Uint8Array(buf.buffer as ArrayBuffer, buf.byteOffset, buf.byteLength);
 
 const resolveFlagCacheDir = async (): Promise<string | null> => {
     const candidates = [
@@ -36,7 +39,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
     const { code: rawCode } = await ctx.params;
     const code = (rawCode || "").trim();
     if (!SAFE_FLAG_CODE_RE.test(code)) {
-        return Response.json({ error: "Invalid flag codepoint" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+        return jsonNoStore({ error: "Invalid flag codepoint" }, 400);
     }
 
     const cacheDir = await resolveFlagCacheDir();
@@ -45,7 +48,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
         try {
             const cachedBuf = await fs.promises.readFile(cachedPath);
             if (isValidPngBuffer(cachedBuf)) {
-                return new Response(cachedBuf, { status: 200, headers: IMMUTABLE_HEADERS });
+                return new Response(toResponseView(cachedBuf), { status: 200, headers: IMMUTABLE_HEADERS });
             }
         } catch { /* cache miss */ }
     }
@@ -54,22 +57,36 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
     try {
         let upstream = await fetch(`${APPLE_EMOJI_160_CDN}/${code}.png`, { signal: fetchSignal });
         if (upstream.status === 404 || !upstream.ok) {
+            void upstream.body?.cancel().catch(() => {});
             upstream = await fetch(`${APPLE_EMOJI_64_FALLBACK_CDN}/${code}.png`, { signal: fetchSignal });
         }
         if (upstream.status === 404) {
-            return Response.json({ error: "Flag not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+            void upstream.body?.cancel().catch(() => {});
+            return jsonNoStore({ error: "Flag not found" }, 404);
         }
         const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
         if (!upstream.ok || !contentType.includes("image/png")) {
-            return Response.json({ error: "Invalid upstream flag response" }, { status: 502, headers: { "Cache-Control": "no-store" } });
+            void upstream.body?.cancel().catch(() => {});
+            return jsonNoStore({ error: "Invalid upstream flag response" }, 502);
         }
         const rawContentLength = Number(upstream.headers.get("content-length") || 0);
-        if (Number.isFinite(rawContentLength) && rawContentLength > MAX_FLAG_BYTES) {
-            return Response.json({ error: "Upstream flag exceeds size limit" }, { status: 502, headers: { "Cache-Control": "no-store" } });
+        if (Number.isFinite(rawContentLength) && rawContentLength > MAX_FLAG_PNG_BYTES) {
+            void upstream.body?.cancel().catch(() => {});
+            return jsonNoStore({ error: "Upstream flag exceeds size limit" }, 502);
         }
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        if (buf.byteLength > MAX_FLAG_BYTES || !isValidPngBuffer(buf)) {
-            return Response.json({ error: "Invalid PNG payload" }, { status: 502, headers: { "Cache-Control": "no-store" } });
+        if (!upstream.body) {
+            return jsonNoStore({ error: "Invalid PNG payload" }, 502);
+        }
+        const limitedStream = upstream.body.pipeThrough(createByteLimitTransform(MAX_FLAG_PNG_BYTES));
+        let rawArrayBuf: ArrayBuffer;
+        try {
+            rawArrayBuf = await new Response(limitedStream).arrayBuffer();
+        } catch {
+            return jsonNoStore({ error: "Upstream flag exceeds size limit" }, 502);
+        }
+        const buf = Buffer.from(rawArrayBuf);
+        if (buf.byteLength > MAX_FLAG_PNG_BYTES || !isValidPngBuffer(buf)) {
+            return jsonNoStore({ error: "Invalid PNG payload" }, 502);
         }
         const trimmed = trimPngTransparentBorder(buf);
         const finalBuf = isValidPngBuffer(trimmed) ? trimmed : buf;
@@ -82,9 +99,9 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
                 await fs.promises.unlink(tmpPath).catch(() => {});
             }
         }
-        return new Response(Uint8Array.from(finalBuf), { status: 200, headers: IMMUTABLE_HEADERS });
+        return new Response(toResponseView(finalBuf), { status: 200, headers: IMMUTABLE_HEADERS });
     } catch {
         if (request.signal.aborted) return new Response(null, { status: 499 });
-        return Response.json({ error: "Flag fetch timed out" }, { status: 502, headers: { "Cache-Control": "no-store" } });
+        return jsonNoStore({ error: "Flag fetch timed out" }, 502);
     }
 }

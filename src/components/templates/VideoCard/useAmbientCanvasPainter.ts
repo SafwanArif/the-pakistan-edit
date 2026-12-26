@@ -80,7 +80,6 @@ export const useAmbientCanvasPainter = ({
     const topMid = useRef<HTMLCanvasElement>(null);
     const topNear = useRef<HTMLCanvasElement>(null);
     const ambientCanvases: AmbientCanvasRefs = { far, mid, near, topFar, topMid, topNear };
-    const mountedCanvasesRef = useRef<Set<HTMLCanvasElement>>(new Set());
 
     const lastAmbientPaintRef = useRef(0);
     const ambientTickCountRef = useRef(0);
@@ -101,29 +100,7 @@ export const useAmbientCanvasPainter = ({
         configRef.current.ambientBlurActive = ambientBlurActive;
         configRef.current.isHeavyVideo = isHeavyVideo;
         configRef.current.activeCrop = activeCrop;
-        const mounted = mountedCanvasesRef.current;
-        for (const ref of [far, mid, near, topFar, topMid, topNear]) {
-            if (ref.current) mounted.add(ref.current);
-        }
-        for (const c of mounted) {
-            if (!c.isConnected) {
-                c.width = 0;
-                c.height = 0;
-                mounted.delete(c);
-            }
-        }
     }, [ambientBlurActive, isHeavyVideo, activeCrop]);
-
-    // Release Canvas2D GPU backing textures immediately on real unmount (React 19 detaches refs before passive cleanup)
-    useEffect(() => {
-        const mounted = mountedCanvasesRef.current;
-        return () => {
-            for (const c of mounted) {
-                if (!c.isConnected) { c.width = 0; c.height = 0; }
-            }
-            mounted.clear();
-        };
-    }, []);
 
     // Clear ambient reflection canvases and reset paint cache whenever the video source is cleared or replaced
     useEffect(() => {

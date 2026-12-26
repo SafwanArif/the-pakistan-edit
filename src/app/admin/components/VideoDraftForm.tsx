@@ -33,13 +33,16 @@ interface VideoDraftFormProps {
 export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, history, project,
 }) => {
-    const { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture } = useElasticFieldFocus();
+    const { focusedField, setFocusedField, handleHeaderKeyDown, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
 
     const exportPop = useNativePopover();
     const exportMenuRef = useRef<HTMLDivElement>(null);
-    const isMountedRef = useRef(true);
-    useEffect(() => () => { isMountedRef.current = false; }, []);
+    const probeAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => () => {
+        probeAbortRef.current?.abort();
+        probeAbortRef.current = null;
+    }, []);
     useEffect(() => {
         if (isExporting) hidePopover(exportMenuRef.current);
     }, [isExporting]);
@@ -53,15 +56,21 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const sceneRoleLabel = isOutro ? "🏁 OUTRO" : getSceneRoleLabel(draft.scenes, activeSceneIndex);
 
     const detectAspectRatioFromMedia = (url: string, videoName: string) => {
-        void probeVideoMetadata(url)
+        probeAbortRef.current?.abort();
+        const ac = new AbortController();
+        probeAbortRef.current = ac;
+        void probeVideoMetadata(url, ac.signal)
             .then((meta) => {
-                if (!isMountedRef.current) return;
+                if (ac.signal.aborted) return;
                 const current = draftRef.current;
                 if (!meta || current.videoUrl !== url) return;
                 const pacedScenes = calculatePsychologyPacedScenes(meta.duration, current.scenes);
                 onChange({ ...current, videoUrl: url, videoName, videoDuration: meta.duration, aspectRatio: meta.aspectRatio, scenes: pacedScenes });
             })
-            .catch(() => { /* best-effort metadata probe */ });
+            .catch(() => { /* best-effort metadata probe */ })
+            .finally(() => {
+                if (probeAbortRef.current === ac) probeAbortRef.current = null;
+            });
     };
 
     const handleFileUpload = (file: File, close: () => void) => {
@@ -136,7 +145,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
 
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
-            <div ref={headerRowRef} className="tpe-header-row" data-focused-field={focusedField || undefined}>
+            <div className="tpe-header-row" data-focused-field={focusedField || undefined} onKeyDown={handleHeaderKeyDown}>
                 <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} history={history} project={project} />
 
                 <div className="tpe-header-main tpe-video-ribbon-main">

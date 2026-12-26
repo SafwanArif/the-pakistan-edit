@@ -1,17 +1,10 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef } from "react";
+import { hasOpenTopLayer } from "../utils/domUtils";
 
 export type CloseReason = "outside" | "escape";
 
-const TOP_LAYER_OPEN_SELECTOR = "dialog[open], [popover]:not([popover='manual']):popover-open";
-const hasOpenTopLayer = (): boolean => {
-    try {
-        return Boolean(document.querySelector(TOP_LAYER_OPEN_SELECTOR));
-    } catch {
-        return Boolean(document.querySelector("dialog[open]"));
-    }
-};
 const escapeStack: Array<() => void> = [];
 const handleGlobalEscape = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || hasOpenTopLayer()) return;

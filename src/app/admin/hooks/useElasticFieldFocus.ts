@@ -1,22 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { useClickOutside, type CloseReason } from "./useClickOutside";
 
 const EDITORIAL_POPOVER_SELECTOR = '[data-editorial-popover="true"]';
 
-/** Shared elastic header-field focus state, outside-click dismissal, Escape blur, and popover-aware blur guard. */
+/** Shared elastic header-field focus state, local Escape dismissal, and popover-aware blur guard (zero global listeners). */
 export const useElasticFieldFocus = () => {
     const [focusedField, setFocusedField] = useState<string | null>(null);
 
-    const clearFocusedField = (reason?: CloseReason) => {
+    const handleHeaderKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.key !== "Escape" || focusedField === null) return;
         setFocusedField(null);
-        if (reason === "escape" && document.activeElement instanceof HTMLElement && document.activeElement.closest(".tpe-header-tools")) {
+        if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".tpe-header-tools")) {
             document.activeElement.blur();
         }
     };
-
-    const headerRowRef = useClickOutside(clearFocusedField, EDITORIAL_POPOVER_SELECTOR, focusedField !== null);
 
     const handleToolsBlurCapture = (e: React.FocusEvent<HTMLDivElement>) => {
         const next = e.relatedTarget;
@@ -24,5 +22,5 @@ export const useElasticFieldFocus = () => {
         setFocusedField(null);
     };
 
-    return { focusedField, setFocusedField, headerRowRef, handleToolsBlurCapture };
+    return { focusedField, setFocusedField, handleHeaderKeyDown, handleToolsBlurCapture };
 };

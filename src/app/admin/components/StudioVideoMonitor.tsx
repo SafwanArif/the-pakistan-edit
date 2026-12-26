@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
-import Image from "next/image";
+import React, { useState, useRef, useLayoutEffect, useMemo } from "react";
+import { MonitorHeaderBar } from "./MonitorHeaderBar";
 import {
     type VideoDraft, type VideoAspectRatio, type VideoKeyframe, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe,
     formatTimecode, parseTimeInput, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices,
@@ -11,7 +11,6 @@ import {
 } from "@/types/news";
 import { findParkedKeyframe, toggleKeyframeEasing, updateKeyframeFraming, updateKeyframeTime, upsertKeyframe } from "@/utils/videoKeyframes";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
-import type { AvSyncDiagSnapshot } from "@/components/templates/VideoCard/avSyncHelpers";
 import { VideoCard } from "@/components/templates/VideoCard/index";
 import { getInitialMediaAspect, hasHorizontalPanSlack, hasVerticalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
@@ -25,12 +24,6 @@ import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";
 import { StudioFramingControls } from "./StudioFramingControls";
 import { MainTimelineScrubber } from "./MainTimelineScrubber";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../utils/keyframeTelemetry";
-
-const ASPECT_OPTIONS: readonly { ratio: VideoAspectRatio; title: string }[] = [
-    { ratio: '9:16', title: 'TikTok 9:16 (1080 × 1920)' },
-    { ratio: '4:5', title: 'TikTok 4:5 (1080 × 1350)' },
-    { ratio: '16:9', title: 'TikTok 16:9 (1920 × 1080)' },
-];
 
 const findAdjacentTime = (sortedTimes: number[], curT: number, direction: 'prev' | 'next'): number | undefined => {
     if (!sortedTimes.length) return undefined;
@@ -93,7 +86,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const [sheenPreviewNonce, setSheenPreviewNonce] = useState(0);
     const [showAvDiag, setShowAvDiag] = useState(false);
     const [showSafeZones, setShowSafeZones] = useState(false);
-    const [avDiagText, setAvDiagText] = useState<string>("");
     const [liveMediaAspect, setLiveMediaAspect] = useState<number | null>(null);
     const [prevMediaKey, setPrevMediaKey] = useState(draft.videoUrl);
     if (draft.videoUrl !== prevMediaKey) {
@@ -191,11 +183,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     ), [draft.scenes, draft.subtitles, draft.secondarySubtitles, draft.videoDuration, draft.showSubtitles]);
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
     const sceneStarts = sceneBounds.filter((b) => !b.hidden && b.end > b.start).map((b) => b.start);
-    const updateSceneOffset = (i: number, nextOffset: number) => {
-        const cur = draftRef.current;
-        const next = setSceneClipStartOffset(cur, i, nextOffset);
-        if (next !== cur) updateDraft(next);
-    };
     const updateHookTarget = (i: number, nextOffset: number, sourceSceneId?: string) => {
         const cur = draftRef.current;
         const next = setSceneClipStartOffset(cur, i, nextOffset, { hookSourceSceneId: sourceSceneId ?? null });
@@ -470,10 +457,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         duration,
     });
 
-    const handleChangeHookOffset = (v: number) => updateSceneOffset(0, v);
     const handleChangeHookTarget = (v: number, srcId?: string) => updateHookTarget(0, v, srcId);
     const handlePreviewHook = () => seekTo(0);
-    const handleChangeRehookOffset = (v: number) => updateSceneOffset(1, v);
     const handleChangeRehookTarget = (v: number, srcId?: string) => updateHookTarget(1, v, srcId);
     const handlePreviewRehook = () => seekTo(getTimelineStructure(draftRef.current.scenes).hookDur);
     const handleHookDragStart = (target: "hook" | "rehook") => {
@@ -485,96 +470,26 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         endScrub(target === "hook" ? 0 : getTimelineStructure(draftRef.current.scenes).hookDur);
     };
 
-    useEffect(() => {
-        if (!showAvDiag) return;
-        const sample = () => {
-            const d = (globalThis as { __TPE_AV_DIAG__?: AvSyncDiagSnapshot }).__TPE_AV_DIAG__;
-            if (!d) { setAvDiagText("NO DIAG"); return; }
-            const tag = d.companionAudioFallback ? "FB" : d.companionAudioActive ? "LOCK" : d.profile === "keyframe-scrub" ? "KF" : "STD";
-            const sign = d.lastAudioDriftMs >= 0 ? "+" : "";
-            setAvDiagText(`${tag} ${sign}${d.lastAudioDriftMs}ms r${d.readyStateAtPlay}/${d.audioReadyStateAtPlay} s${d.audioSnaps} b${d.videoBufferingPauses}${d.lastError ? ` !${d.lastError.slice(0, 12)}` : ""}`);
-        };
-        sample();
-        const id = setInterval(sample, 250);
-        return () => clearInterval(id);
-    }, [showAvDiag]);
-
     const telemetryColor = getKeyframeTelemetryTint(sortedKeyframes, activeDisplayTime, effectiveEditSide, isCutKeyframe, true);
-    const detectedCrop = draft.sourceMediaInfo?.detectedCrop;
 
     return (
         <section aria-label="Video Monitor" aria-busy={Boolean(isLoadingStream)} className="tpe-flex-col tpe-monitor-shell">
-            {/* Monitor Header */}
-            <div className="tpe-flex-row tpe-monitor-header">
-                <div className="tpe-flex-row tpe-monitor-head-left">
-                    <div className="tpe-mode-cluster tpe-monitor-aspect-switcher" role="group" aria-label="Target aspect ratio">
-                        <span className="tpe-monitor-platform-logo">
-                            <Image src="/assets/social/logos-trimmed/tt-primary-white.png" alt="TikTok" width={52} height={14} className="tpe-monitor-platform-logo-image" />
-                        </span>
-                        {ASPECT_OPTIONS.map((opt) => (
-                            <button
-                                key={opt.ratio}
-                                type="button"
-                                aria-pressed={draft.aspectRatio === opt.ratio}
-                                onClick={() => handleSelectAspectRatio(opt.ratio)}
-                                className="tpe-mode-btn tpe-monitor-aspect-button"
-                                data-active={draft.aspectRatio === opt.ratio}
-                                title={opt.title}
-                            >
-                                <span>{opt.ratio}</span>
-                            </button>
-                        ))}
-                    </div>
-                </div>
-
-                <div className="tpe-flex-row tpe-monitor-status-row">
-                    <button
-                        type="button"
-                        aria-pressed={showAvDiag}
-                        aria-label={showAvDiag ? "Hide live A/V sync diagnostics" : `Show live A/V sync diagnostics (${dimensions.width}×${dimensions.height})`}
-                        onClick={() => setShowAvDiag((v) => !v)}
-                        className="tpe-monitor-status-pill tpe-tabular-nums"
-                        data-tone="diag"
-                        title={draft.sourceMediaInfo
-                            ? `Tap for live A/V sync diag · Source: ${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} @ ${draft.sourceMediaInfo.exactFps}fps${activeCrop ? ` · Active: ${activeCrop.width}×${activeCrop.height}` : ''}${draft.sourceMediaInfo.videoCodec ? ` · ${draft.sourceMediaInfo.videoCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.audioCodec ? `+${draft.sourceMediaInfo.audioCodec.toUpperCase()}` : ''}${draft.sourceMediaInfo.maxGopSec ? ` · ${draft.sourceMediaInfo.maxGopSec}s GOP` : ''}${draft.sourceMediaInfo.hasPreviewProxy ? ' · 1s-GOP Proxy' : ''}${draft.sourceMediaInfo.videoBitrate ? ` · ${(draft.sourceMediaInfo.videoBitrate / 1_000_000).toFixed(1)} Mbps` : ''}${draft.sourceMediaInfo.isHdr ? ' · HDR→BT.709' : ''}`
-                            : `Tap for live A/V sync diag · Export canvas: ${dimensions.width}×${dimensions.height}`}
-                    >
-                        {showAvDiag ? (avDiagText || "DIAG...") : `${dimensions.width}×${dimensions.height}`}
-                    </button>
-                    {detectedCrop && !isLoadingStream && (
-                        <button
-                            type="button"
-                            aria-pressed={isCropBarsActive}
-                            onClick={() => updateDraft({ ...draft, cropBlackBars: !isCropBarsActive })}
-                            className="tpe-monitor-status-pill tpe-tabular-nums"
-                            data-tone="crop"
-                            data-active={isCropBarsActive}
-                            title={isCropBarsActive
-                                ? `Active ${detectedCrop.width}×${detectedCrop.height} framing ON (click to restore full ${draft.sourceMediaInfo?.width}×${draft.sourceMediaInfo?.height})`
-                                : `Ignore baked-in black bars and frame to active ${detectedCrop.width}×${detectedCrop.height} picture (instant)`}
-                        >
-                            ✂ {isCropBarsActive ? `${detectedCrop.width}×${detectedCrop.height}` : "CROP BARS"}
-                        </button>
-                    )}
-                    <button
-                        type="button"
-                        aria-pressed={showSafeZones}
-                        aria-label={showSafeZones ? "Hide platform safe-zone guides" : "Show platform safe-zone guides"}
-                        onClick={() => setShowSafeZones((v) => !v)}
-                        className="tpe-monitor-status-pill"
-                        data-tone="safe"
-                        data-active={showSafeZones}
-                        title="Toggle platform UI safe-zone wireframe overlay"
-                    >
-                        SAFE
-                    </button>
-                    <div className="tpe-monitor-status-pill tpe-tabular-nums" data-tone="mode">
-                        {isTopBox45
-                            ? (Math.round(activeFraming.zoom) === 0 ? '📺 CONTAIN (0%)' : Math.round(activeFraming.zoom) === 100 ? '📱 FILL (100%)' : `🔍 ZOOM ${Math.round(activeFraming.zoom)}%`)
-                            : (draft.aspectRatio === '16:9' ? '🖥 LANDSCAPE' : '📱 FULL BLEED')}
-                    </div>
-                </div>
-            </div>
+            <MonitorHeaderBar
+                aspectRatio={draft.aspectRatio}
+                dimensions={dimensions}
+                sourceMediaInfo={draft.sourceMediaInfo}
+                activeCrop={activeCrop}
+                isCropBarsActive={isCropBarsActive}
+                isLoadingStream={isLoadingStream}
+                showAvDiag={showAvDiag}
+                showSafeZones={showSafeZones}
+                isTopBox45={isTopBox45}
+                activeZoom={activeFraming.zoom}
+                onSelectAspectRatio={handleSelectAspectRatio}
+                onToggleAvDiag={() => setShowAvDiag((v) => !v)}
+                onToggleCropBars={() => updateDraft({ ...draft, cropBlackBars: !isCropBarsActive })}
+                onToggleSafeZones={() => setShowSafeZones((v) => !v)}
+            />
 
             {/* Center Program Viewport */}
             <div ref={containerRef} tabIndex={-1} className="tpe-monitor-viewport">
@@ -664,8 +579,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         rehookSourceSceneId={timelineStruct.hasReHook ? draft.scenes?.[1]?.hookSourceSceneId : undefined}
                         rehookStandaloneMedia={Boolean(timelineStruct.hasReHook && draft.scenes?.[1]?.mediaUrl)}
                         showHookHandles={Boolean(draft.scenes?.[0] && (!draft.scenes[0].hidden || (timelineStruct.hasReHook && !draft.scenes[1]?.hidden)) && (bodyMediaSlices.length > 0 || (draft.videoUrl && draft.videoDuration)))}
-                        onChangeHookOffset={handleChangeHookOffset} onChangeHookTarget={handleChangeHookTarget} onPreviewHook={handlePreviewHook}
-                        onChangeRehookOffset={handleChangeRehookOffset} onChangeRehookTarget={handleChangeRehookTarget} onPreviewRehook={handlePreviewRehook}
+                        onChangeHookTarget={handleChangeHookTarget} onPreviewHook={handlePreviewHook}
+                        onChangeRehookTarget={handleChangeRehookTarget} onPreviewRehook={handlePreviewRehook}
                         onHookDragStart={handleHookDragStart} onHookDragEnd={handleHookDragEnd}
                         onScrubStart={handleScrubberPointerDown} onScrubMove={setScrubTime} onScrubEnd={endScrub} onJumpToTime={handleJumpToTime}
                     />

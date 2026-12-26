@@ -124,7 +124,6 @@ interface MotionCueActionBarProps {
     glyph: string;
     cueNoun: string;
     parkedCue?: StarSpinCue;
-    isPlaying: boolean;
     activeDisplayTime: number;
     addButtonRef: React.RefObject<HTMLButtonElement | null>;
     addTitle: string;
@@ -391,7 +390,6 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                                     glyph="✦"
                                     cueNoun="gold sheen"
                                     parkedCue={parkedSheenCue}
-                                    isPlaying={isPlaying}
                                     activeDisplayTime={activeDisplayTime}
                                     addButtonRef={addSheenBtnRef}
                                     addTitle="Trigger a gold specular sheen sweep across PAKISTAN EDIT at the current playhead timestamp"
@@ -440,7 +438,6 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                                         glyph="★"
                                         cueNoun="star spin"
                                         parkedCue={parkedCue}
-                                        isPlaying={isPlaying}
                                         activeDisplayTime={activeDisplayTime}
                                         addButtonRef={addCueBtnRef}
                                         addTitle="Trigger P. dot → 5-point star → dot animation at the current playhead timestamp"

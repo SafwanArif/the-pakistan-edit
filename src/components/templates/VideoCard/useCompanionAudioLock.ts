@@ -176,7 +176,7 @@ export const useCompanionAudioLock = ({
         unlockPromiseRef.current = p;
     };
 
-    const syncCompanionAudioToTime = (targetMediaTime: number, shouldPause: boolean) => {
+    const syncCompanionAudioToTime = (targetMediaTime: number, shouldPause: boolean, toleranceSec = 0.045) => {
         const audio = companionAudioRef.current;
         if (!audio || !isDecoupledActive()) return;
         if (shouldPause) {
@@ -187,7 +187,7 @@ export const useCompanionAudioLock = ({
         audio.playbackRate = 1;
         if (audio.readyState >= 1) {
             const clamped = clampMediaTarget(targetMediaTime, getSafeDuration(audio, getActiveVideo()));
-            if (Math.abs(audio.currentTime - clamped) > 0.045) safeSetMediaTime(audio, clamped);
+            if (Math.abs(audio.currentTime - clamped) > toleranceSec) safeSetMediaTime(audio, clamped);
         }
     };
 
@@ -249,7 +249,7 @@ export const useCompanionAudioLock = ({
     };
 
     /** Linear, `AbortSignal`-scoped Video-First Painted-Frame Launch (`A1`, `A2`, `A3`, `A11`). */
-    const launchDecoupledAudioMaster = async (video: HTMLVideoElement, signal: AbortSignal): Promise<boolean> => {
+    const launchDecoupledAudioMaster = async (video: HTMLVideoElement, signal: AbortSignal, exactTargetMediaTime?: number): Promise<boolean> => {
         const audio = companionAudioRef.current;
         if (!isDecoupledActive() || !audio) return false;
 
@@ -281,8 +281,8 @@ export const useCompanionAudioLock = ({
         if (!isDecoupledActive()) return false;
         if (!audio.paused) audio.pause();
         if (audio.readyState >= 1) {
-            const initialTarget = clampMediaTarget(video.currentTime, getSafeDuration(audio, video));
-            if (!(await waitStep(seekMediaElement(audio, initialTarget, { signal, toleranceSec: 0.045, timeoutMs: 2000 })))) return true;
+            const initialTarget = clampMediaTarget(exactTargetMediaTime ?? video.currentTime, getSafeDuration(audio, video));
+            if (!(await waitStep(seekMediaElement(audio, initialTarget, { signal, toleranceSec: exactTargetMediaTime !== undefined ? 0.002 : 0.045, timeoutMs: 2000 })))) return true;
         }
         if (!isDecoupledActive()) return false;
         if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["canplay", "canplaythrough", "error"], { signal, timeoutMs: 2000, predicate: () => (!audio.seeking && audio.readyState >= 3) || !isDecoupledActive() })))) return true;

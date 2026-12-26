@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useRef } from "react";
 import {
     clamp,
     formatHeadingTimingLabel,
@@ -10,8 +10,9 @@ import {
     type TimelineScene,
 } from "@/types/news";
 import { useBufferedInput } from "../hooks/useBufferedInput";
+import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
+import { setTextFast, stopEventPropagation } from "../utils/domUtils";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
-import { stopEventPropagation } from "../utils/domUtils";
 import { useNativePopover } from "./EditorialTools";
 
 interface SceneHeadingTimingPopoverProps {
@@ -25,7 +26,7 @@ interface SceneHeadingTimingPopoverProps {
 }
 
 const HEADING_TRANSITION_OPTIONS: { id: HeadingTransitionStyle; label: string; title: string }[] = [
-    { id: "lift", label: "LIFT", title: "2027 Editorial Lift: subtle 14px rise-in and -10px upward dissolve-out" },
+    { id: "lift", label: "LIFT", title: "Editorial Lift: subtle 14px rise-in and -10px upward dissolve-out" },
     { id: "dissolve", label: "DISSOLVE", title: "Pure calm opacity dissolve in place (zero vertical travel)" },
     { id: "cut", label: "CUT", title: "Instant broadcast frame cut at IN/OUT" },
 ];
@@ -84,6 +85,11 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
             ? clamp(liveClock.getTime() - sceneStart, 0, sceneDur)
             : localTime
     );
+    const outSnapRef = useRef<HTMLSpanElement>(null);
+    useLiveClockEffect(isSceneActive, liveClock, (frame) => {
+        if (sceneStart === undefined) return;
+        setTextFast(outSnapRef.current, `🎯 @ ${round1(clamp(frame.time - sceneStart, 0, sceneDur))}s`);
+    });
     const timing = resolveSceneHeadingTiming(scene);
     const timingLabel = formatHeadingTimingLabel(scene);
 
@@ -154,12 +160,12 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
                     <>
                         <div className="tpe-row-between tpe-heading-timing-head">
                             <span className="tpe-kicker">HEADING TIMING</span>
-                            <div className="tpe-mode-cluster tpe-nested-cluster" role="group" aria-label="Heading timing mode">
+                            <div className="tpe-mode-cluster" role="group" aria-label="Heading timing mode">
                                 <button
                                     type="button"
                                     aria-pressed={!timing.isTimed}
                                     onClick={setFullCard}
-                                    className="tpe-mode-btn tpe-nested-btn"
+                                    className="tpe-mode-btn"
                                     data-active={!timing.isTimed}
                                     title="Keep headline & subheading visible for the full card"
                                 >
@@ -169,7 +175,7 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
                                     type="button"
                                     aria-pressed={timing.isTimed}
                                     onClick={setTimedDefault}
-                                    className="tpe-mode-btn tpe-nested-btn"
+                                    className="tpe-mode-btn"
                                     data-active={timing.isTimed}
                                     title="Set custom IN / OUT times within this card"
                                 >
@@ -291,7 +297,7 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
                                         className="tpe-mode-btn tpe-heading-timing-snap"
                                         title={`Set heading OUT to current playhead (${round1(localTime)}s)`}
                                     >
-                                        🎯 @ {round1(localTime)}s
+                                        <span ref={outSnapRef}>🎯 @ {round1(localTime)}s</span>
                                     </button>
                                 )}
                             </div>
@@ -299,14 +305,14 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
 
                         <div className="tpe-row-between tpe-heading-timing-row">
                             <span className="tpe-heading-timing-label">MOTION</span>
-                            <div className="tpe-mode-cluster tpe-nested-cluster" role="group" aria-label="Heading transition style">
+                            <div className="tpe-mode-cluster" role="group" aria-label="Heading transition style">
                                 {HEADING_TRANSITION_OPTIONS.map((opt) => (
                                     <button
                                         key={opt.id}
                                         type="button"
                                         aria-pressed={timing.style === opt.id}
                                         onClick={() => onUpdate({ headingTransition: opt.id === "lift" ? undefined : opt.id })}
-                                        className="tpe-mode-btn tpe-nested-btn"
+                                        className="tpe-mode-btn"
                                         data-active={timing.style === opt.id}
                                         title={opt.title}
                                     >

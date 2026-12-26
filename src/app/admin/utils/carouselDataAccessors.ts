@@ -1,4 +1,4 @@
-import { type Draft, type SlideAsset, type TimelineScene, type VideoDraft, DEFAULT_OUTRO_PROMPT, getActiveSceneAtTime, isSharedReHookScene } from "@/types/news";
+import type { Draft, SlideAsset } from "@/types/carousel";
 
 type CoreField = "headline" | "category" | "summary" | "image" | "imageCredit" | "sourceName" | "sourcePrefix" | "creditPrefix";
 type ExtraSlideField = "heading" | "content" | "source" | "sourcePrefix";
@@ -8,7 +8,6 @@ const CORE_FIELDS = new Set<string>(["headline", "category", "summary", "image",
 const SLIDE_ASSET_FIELDS = new Set<string>(["image", "imageWidth", "imageHeight", "imageCredit", "creditPrefix", "imageZoom", "imagePosX", "imagePosY", "imagePosY_Square", "snapMode", "scrim"]);
 const EXTRA_SLIDE_PATH_RE = /^extra-([a-zA-Z]+)-(\d+)$/;
 const SLIDE_ASSET_PATH_RE = /^slide-(\d+)-([a-zA-Z_]+)$/;
-const VIDEO_PREFIX_RE = /^video-/;
 
 const EXTRA_FIELD_KEY: Record<ExtraSlideField, "heading" | "content" | "sourceName" | "sourcePrefix"> = {
     heading: "heading",
@@ -21,28 +20,6 @@ type DraftPath = CoreField | `extra-${ExtraSlideField}-${number}` | `slide-${num
 
 const normalizeSlideNum = (n: number): number | null =>
     Number.isFinite(n) && n >= 1 ? Math.trunc(n) : null;
-
-const patchSceneAt = (
-    draft: VideoDraft,
-    index: number,
-    patch: Partial<TimelineScene>,
-    rootPatch?: Partial<VideoDraft>
-): VideoDraft => {
-    const scenes = [...(draft.scenes || [])];
-    if (scenes[index]) scenes[index] = { ...scenes[index]!, ...patch };
-    return { ...draft, scenes, ...rootPatch };
-};
-
-const patchSceneFieldOrRoot = (
-    draft: VideoDraft,
-    scene: TimelineScene | null | undefined,
-    sceneIndex: number,
-    field: "sourceName" | "creditName",
-    value: string
-): VideoDraft =>
-    scene?.[field]
-        ? patchSceneAt(draft, sceneIndex, { [field]: value }, sceneIndex === 0 ? { [field]: value } : undefined)
-        : { ...draft, [field]: value };
 
 type ParsedDraftPath =
     | { kind: "core"; field: keyof Draft }
@@ -109,7 +86,7 @@ export const DraftResolver = {
     },
 };
 
-/** Resolves effective per-slide asset and focal properties with Slide 1 fallback inheritance (`P127`). */
+/** Resolves effective per-slide asset and focal properties with Slide 1 fallback inheritance. */
 export const getEffectiveSlideAsset = (step: number, draft: Draft): SlideAsset => {
     const safeStep = normalizeSlideNum(step) ?? 1;
     const asset: SlideAsset = safeStep === 1 ? {} : { ...draft.slideAssets?.[safeStep] };
@@ -129,48 +106,4 @@ export const getEffectiveSlideAsset = (step: number, draft: Draft): SlideAsset =
     asset.snapMode = asset.snapMode ?? draft.snapMode;
     asset.scrim = asset.scrim ?? draft.scrim;
     return asset;
-};
-
-/** Resolves and immutably updates scene-aware fields within the VideoDraft model. */
-export const VideoDraftResolver = {
-    get: (path: string, draft: VideoDraft, currentTime = 0): string => {
-        if (!path) return "";
-        const cleanPath = path.replace(VIDEO_PREFIX_RE, "");
-        const safeTime = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
-        const { scene, sceneIndex, isOutro } = getActiveSceneAtTime(draft, safeTime);
-        const textScene = isSharedReHookScene(draft.scenes, sceneIndex) ? (draft.scenes?.[0] ?? scene) : scene;
-
-        if (cleanPath === "category") return draft.category ?? "";
-        if (cleanPath === "headline") return isOutro ? (draft.outroCta ?? "") : (textScene ? textScene.title : (draft.headline ?? ""));
-        if (cleanPath === "subtitle") return isOutro ? (draft.outroPrompt ?? DEFAULT_OUTRO_PROMPT) : (textScene ? (textScene.subtitle ?? "") : (draft.subtitle ?? ""));
-        if (cleanPath === "sourceName") return scene?.sourceName || (draft.sourceName ?? "");
-        if (cleanPath === "creditName") return scene?.creditName || (draft.creditName ?? "");
-        if (cleanPath === "outroCta") return draft.outroCta ?? "";
-        return "";
-    },
-
-    set: (path: string, value: string, draft: VideoDraft, currentTime = 0): VideoDraft => {
-        const cleanPath = path.replace(VIDEO_PREFIX_RE, "");
-        const safeTime = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
-        const { scene, sceneIndex, isOutro } = getActiveSceneAtTime(draft, safeTime);
-
-        if (cleanPath === "category") return { ...draft, category: value };
-        if (cleanPath === "outroCta") return { ...draft, outroCta: value };
-        if (cleanPath === "headline") {
-            if (isOutro) return { ...draft, outroCta: value };
-            const targetIdx = isSharedReHookScene(draft.scenes, sceneIndex) ? 0 : sceneIndex;
-            if (targetIdx < 0) return { ...draft, headline: value };
-            return patchSceneAt(draft, targetIdx, { title: value }, targetIdx === 0 ? { headline: value } : undefined);
-        }
-        if (cleanPath === "subtitle") {
-            if (isOutro) return { ...draft, outroPrompt: value };
-            const targetIdx = isSharedReHookScene(draft.scenes, sceneIndex) ? 0 : sceneIndex;
-            if (targetIdx < 0) return { ...draft, subtitle: value };
-            return patchSceneAt(draft, targetIdx, { subtitle: value }, targetIdx === 0 ? { subtitle: value } : undefined);
-        }
-        if (cleanPath === "sourceName" || cleanPath === "creditName") {
-            return patchSceneFieldOrRoot(draft, scene, sceneIndex, cleanPath, value);
-        }
-        return draft;
-    },
 };

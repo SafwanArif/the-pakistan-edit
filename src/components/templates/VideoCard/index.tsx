@@ -19,6 +19,7 @@ import {
     getHookTransitionFade,
     getSceneLocalMediaTime,
     isCustomVideoScene,
+    resolveEffectiveHeadingScene,
     resolveEffectiveSceneMedia,
     resolveHookLinkedScene,
     resolveSceneHeadingTiming,
@@ -30,6 +31,7 @@ import {
     getSubtitleVerticalLayout,
     getPrimarySubtitleTrack,
     getSecondarySubtitleTrack,
+    hasTranslationsInSubtitles,
     isUrduFontId,
     shouldShowSceneSubtitles,
     findSubtitleAtMediaTime,
@@ -66,17 +68,18 @@ import {
     computeKenBurnsMul,
     computeProgressBarY,
     getInitialMediaAspect,
+    getSceneInitialMediaAspect,
     resolvePresetLayout,
     sanitizeAspect,
     shouldHide45HeadingScrim,
 } from "./videoCardGeometry";
+import { URDU_SCRIPT_RE } from "@/utils/primitives";
 import { useMediaQuery } from "@/app/admin/hooks/useMediaQuery";
 import { classifyPlaybackProfile, extractKeyframeTimesFromFrameIndex } from "@/app/admin/utils/clientMediaInspector";
 import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 
 const IMAGE_URL_RE = /\.(png|jpe?g|webp|gif|svg|avif)(\?.*)?$/i;
 const INGEST_PCT_RE = /(\d{1,3})%/;
-const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
 const BG_BLUR_FILTER = 'blur(25px) brightness(0.38) saturate(1.18)';
 
 const appendIngestQuery = (url: string, param: string): string => `${url}${url.includes('?') ? '&' : '?'}${param}`;
@@ -148,6 +151,7 @@ interface OverlayLayersProps {
     headingLayerRef?: React.RefObject<HTMLDivElement | null>;
     headingLayerStyle?: React.CSSProperties;
     headingTimed?: boolean;
+    headingScene?: TimelineScene | null;
     exportMotionMask?: VideoExportMotionMask;
     hideSubtitles?: boolean;
 }
@@ -267,8 +271,8 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     const show1 = track1ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track1.enabled, draft.scenes);
     const show2 = Boolean(track2ForScene && track2ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track2ForScene.enabled, draft.scenes));
     if (!show1 && !show2) return null;
-    const hasTr1 = show1 && track1ForScene.subtitles.some((s) => Boolean(s.translation?.trim()));
-    const hasTr2 = Boolean(show2 && track2ForScene && track2ForScene.subtitles.some((s) => Boolean(s.translation?.trim())));
+    const hasTr1 = show1 && hasTranslationsInSubtitles(track1.subtitles, draft.scenes, "primary");
+    const hasTr2 = Boolean(show2 && track2 && hasTranslationsInSubtitles(track2.subtitles, draft.scenes, "secondary"));
 
     let mediaTime: number;
     if (customSubSource && activeScene) {
@@ -290,7 +294,7 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
 const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     draft, activeScene, isOutro, is45, is916, currentTime, headlineText, subtitleText,
-    topScrimHidden, topScrimRef, headingScrimHidden, headingScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, exportMotionMask, hideSubtitles = false,
+    topScrimHidden, topScrimRef, headingScrimHidden, headingScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, headingScene, exportMotionMask, hideSubtitles = false,
 }) => {
     const textKey = `${headlineText}::${subtitleText}`;
     const creditText = activeScene?.creditName || draft.creditName;
@@ -302,7 +306,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     const presetLayout = resolvePresetLayout(is45, is916, preset, headingOffsetY);
     const showChrome = !exportMotionMask?.headingOnly;
     const showHeading = !exportMotionMask?.hideHeading;
-    const skipKineticEntry = Boolean(headingTimed && resolveSceneHeadingTiming(activeScene).hasCustomStart);
+    const skipKineticEntry = Boolean(headingTimed && resolveSceneHeadingTiming(headingScene ?? activeScene).hasCustomStart);
 
     const narrativeBlocks = (
         <>
@@ -406,7 +410,7 @@ const buildLogoMotionConfigs = (
     const motionEnabled = draft.enableMotion !== false;
     const logoMotionConfig: LogoMotionConfig = {
         enableLogo: motionEnabled && draft.enableLogo !== false, enableWordmark: motionEnabled && draft.motionWordmark !== false,
-        starCues: draft.starCues, sheenCues: draft.sheenCues, morphDuration: draft.starMorphDuration, holdDuration: draft.starHoldDuration,
+        starCues: draft.starCues, sheenCues: motionEnabled ? draft.sheenCues : undefined, morphDuration: draft.starMorphDuration, holdDuration: draft.starHoldDuration,
         starScale: draft.starScale, spinMode: draft.starSpinMode, sequence: draft.starSequence,
         holdFeel: draft.starHoldFeel, sheenDirection: draft.sheenDirection, previewNonce, sheenPreviewNonce,
     };
@@ -434,8 +438,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
     const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
     const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, currentTime, defaultFraming) : defaultFraming);
     const resolvedSceneMedia = resolveEffectiveSceneMedia(draft.scenes, activeScene);
-    const useMasterCrop = !resolvedSceneMedia.mediaUrl || resolvedSceneMedia.mediaUrl === draft.videoUrl;
-    const layout45 = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(useMasterCrop ? draft : { sourceMediaInfo: draft.sourceMediaInfo, cropBlackBars: false }), cardFraming) : null;
+    const layout45 = is45 ? compute45FrameLayout(dimensions, getSceneInitialMediaAspect(draft, resolvedSceneMedia, activeScene), cardFraming) : null;
     const topOffsetY = layout45?.topY ?? 0;
     const headingScrimHidden = shouldHide45HeadingScrim(
         is45,
@@ -605,9 +608,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
 
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
-    const headingTiming = resolveSceneHeadingTiming(activeScene);
+    const effectiveHeadingScene = resolveEffectiveHeadingScene(draft.scenes, sceneIndex) ?? activeScene;
+    const headingTiming = resolveSceneHeadingTiming(effectiveHeadingScene);
     const pausedHeading = !isLiveMediaLoop && headingTiming.isTimed
-        ? evaluateHeadingPresence(activeScene, currentTime - sceneStart)
+        ? evaluateHeadingPresence(effectiveHeadingScene, currentTime - sceneStart)
         : null;
     const headingLayerStyle: React.CSSProperties = isOutro
         ? { opacity: 0, visibility: 'hidden' }
@@ -701,60 +705,51 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
             {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
             <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-hidden={isOutro || undefined}>
-                {(!grade.isNeutral || sharpen.isActive) && (
-                    <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}>
-                        <defs>
-                            {!grade.isNeutral && (
-                                <filter id={gradeFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-                                    {grade.contrastPct !== 100 && (
-                                        <feComponentTransfer>
-                                            <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                            <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                            <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                        </feComponentTransfer>
-                                    )}
-                                    {grade.gammaPct !== 100 && (
-                                        <feComponentTransfer>
-                                            <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                            <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                            <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                        </feComponentTransfer>
-                                    )}
-                                    {grade.saturationPct !== 100 && (
-                                        <feColorMatrix type="saturate" values={String(grade.saturation)} />
-                                    )}
-                                </filter>
+                {(!grade.isNeutral || sharpen.isActive) && (() => {
+                    const gradeFilterPrimitives = (
+                        <>
+                            {grade.contrastPct !== 100 && (
+                                <feComponentTransfer>
+                                    <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                    <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                    <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                </feComponentTransfer>
                             )}
-                            {sharpen.isActive && (
-                                <filter id={mediaFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-                                    {grade.contrastPct !== 100 && (
-                                        <feComponentTransfer>
-                                            <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                            <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                            <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                        </feComponentTransfer>
-                                    )}
-                                    {grade.gammaPct !== 100 && (
-                                        <feComponentTransfer>
-                                            <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                            <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                            <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                        </feComponentTransfer>
-                                    )}
-                                    {grade.saturationPct !== 100 && (
-                                        <feColorMatrix type="saturate" values={String(grade.saturation)} />
-                                    )}
-                                    <feConvolveMatrix
-                                        order="3"
-                                        kernelMatrix={`0 ${(-sharpK).toFixed(4)} 0 ${(-sharpK).toFixed(4)} ${(1 + 4 * sharpK).toFixed(4)} ${(-sharpK).toFixed(4)} 0 ${(-sharpK).toFixed(4)} 0`}
-                                        preserveAlpha="true"
-                                        edgeMode="duplicate"
-                                    />
-                                </filter>
+                            {grade.gammaPct !== 100 && (
+                                <feComponentTransfer>
+                                    <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                    <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                    <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                </feComponentTransfer>
                             )}
-                        </defs>
-                    </svg>
-                )}
+                            {grade.saturationPct !== 100 && (
+                                <feColorMatrix type="saturate" values={String(grade.saturation)} />
+                            )}
+                        </>
+                    );
+                    return (
+                        <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}>
+                            <defs>
+                                {!grade.isNeutral && (
+                                    <filter id={gradeFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                                        {gradeFilterPrimitives}
+                                    </filter>
+                                )}
+                                {sharpen.isActive && (
+                                    <filter id={mediaFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                                        {gradeFilterPrimitives}
+                                        <feConvolveMatrix
+                                            order="3"
+                                            kernelMatrix={`0 ${(-sharpK).toFixed(4)} 0 ${(-sharpK).toFixed(4)} ${(1 + 4 * sharpK).toFixed(4)} ${(-sharpK).toFixed(4)} 0 ${(-sharpK).toFixed(4)} 0`}
+                                            preserveAlpha="true"
+                                            edgeMode="duplicate"
+                                        />
+                                    </filter>
+                                )}
+                            </defs>
+                        </svg>
+                    );
+                })()}
                 {hasMedia ? (
                     <>
                         {ambientBlurActive && (
@@ -858,9 +853,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                     headingLayerRef={headingLayerRef}
                     headingLayerStyle={headingLayerStyle}
                     headingTimed={headingTiming.isTimed}
+                    headingScene={effectiveHeadingScene}
                     liveMediaLoop={isLiveMediaLoop}
-                    animateWordmark={isPlaying && (draft.enableMotion !== false || Boolean(draft.sheenCues?.length))}
-                    wordmarkStartTime={draft.enableMotion !== false || Boolean(draft.sheenCues?.length) ? currentTime : 0}
+                    animateWordmark={isPlaying && draft.enableMotion !== false}
+                    wordmarkStartTime={draft.enableMotion !== false ? currentTime : 0}
                     logoMotionConfig={logoMotionConfig} logoWordmarkDriveRef={logoWordmarkDriveRef}
                 />
             </div>

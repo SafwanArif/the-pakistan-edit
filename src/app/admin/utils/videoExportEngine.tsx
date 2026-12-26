@@ -6,7 +6,7 @@ import {
 } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
-import { compute45FrameLayout, getInitialMediaAspect, shouldHide45HeadingScrim } from "@/components/templates/VideoCard/videoCardGeometry";
+import { compute45FrameLayout, getSceneInitialMediaAspect, shouldHide45HeadingScrim } from "@/components/templates/VideoCard/videoCardGeometry";
 import { sanitize, getAnchorKeyword } from "./textUtils";
 import { createDomCaptureSession } from "./domCaptureSession";
 import { assertNotAborted, setExportStatus, type ExportStatusCallback } from "./exportStatus";
@@ -249,7 +249,7 @@ export const runVideoMP4Export = async (
                 const is45Export = rippledDraft.aspectRatio === "4:5";
                 const sceneLayout45 = is45Export ? compute45FrameLayout(
                     { width, height },
-                    getInitialMediaAspect(effMedia.mediaUrl ? { ...rippledDraft, cropBlackBars: false } : rippledDraft),
+                    getSceneInitialMediaAspect(rippledDraft, effMedia, s),
                     rippledDraft.keyframes?.length ? interpolateKeyframe(rippledDraft.keyframes, sceneStart, getDefaultVideoFraming(rippledDraft, "4:5")) : getDefaultVideoFraming(rippledDraft, "4:5")
                 ) : null;
                 const sceneTopScrimHidden = is45Export && rippledDraft.enableAmbientBlur !== false && (sceneLayout45?.topY ?? 0) > 2;

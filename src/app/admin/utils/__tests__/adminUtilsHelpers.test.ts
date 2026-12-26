@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultDraft, createDefaultVideoDraft, getVideoHeadingScrim, resolveHeadingScrim } from "@/types/news";
 import { concatBytes, makeBox, makeHdlr } from "@/test/fixtures";
-import { DraftResolver, getEffectiveSlideAsset, VideoDraftResolver } from "../dataAccessors";
+import { DraftResolver, getEffectiveSlideAsset } from "../carouselDataAccessors";
+import { VideoDraftResolver } from "../videoDataAccessors";
 import { isSafeMediaUrl, wrapSelectionWithSyntax } from "../domUtils";
+import { consumeNdjsonStream } from "../ndjsonStream";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../keyframeTelemetry";
 import { getAnchorKeyword, sanitize } from "../textUtils";
 import { extractIngestMediaId } from "@/utils/idUtils";
@@ -191,5 +193,19 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         const s2Off = DraftResolver.patchSlide(2, { scrim: "off" }, s1Deep);
         expect(getEffectiveSlideAsset(1, s2Off).scrim).toBe("deep");
         expect(getEffectiveSlideAsset(2, s2Off).scrim).toBe("off");
+    });
+
+    it("B38: rejects SVG data URIs in isSafeMediaUrl and cancels pre-aborted NDJSON response streams", async () => {
+        expect(isSafeMediaUrl("data:image/svg+xml;base64,PHN2Zz4=", true)).toBe(false);
+        expect(isSafeMediaUrl("data:image/png;base64,iVBORw0KGgo=", true)).toBe(true);
+
+        let cancelled = false;
+        const stream = new ReadableStream<Uint8Array>({
+            cancel() { cancelled = true; },
+        });
+        const ac = new AbortController();
+        ac.abort();
+        await consumeNdjsonStream(new Response(stream), () => {}, ac.signal);
+        expect(cancelled).toBe(true);
     });
 });

@@ -3,14 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import type { SubtitleSegment } from "@/types/news";
 import {
-    computeUncoveredSubtitleWindows, normalizeTranscribeLanguageMode, rechunkWhisperTranscript,
-    type TimeRange, type TranscribeLanguageMode, type WhisperJsonSegment,
+    normalizeTranscribeLanguageMode,
+    type TranscribeLanguageMode,
 } from "@/utils/subtitleEditorial";
+import {
+    computeUncoveredSubtitleWindows, rechunkWhisperTranscript,
+    type TimeRange, type WhisperJsonSegment,
+} from "@/lib/server/whisperRechunk";
 import {
     assertDiskHeadroom, buildSpeechChunksFromSilence, buildWhisperLanguageFlags, CACHE_DIR, createFfmpegProgressListener,
     createNdjsonResponse, getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, HttpRouteError, jsonNoStore,
-    parseFfmpegSilences, parseWhisperProgressLine, pinCachedMedia, probeMediaFile, resolveAudioSidecar,
-    resolveCachedVideoPath, resolveWhisperDtwPreset, selectWhisperModelFilename, spawnExec, sweepStaleExportFiles,
+    parseFfmpegSilences, parseWhisperProgressLine, pinCachedMedia, probeMediaFile, resolveAndPinCachedVideo, resolveAudioSidecar,
+    resolveWhisperDtwPreset, selectWhisperModelFilename, spawnExec, sweepStaleExportFiles,
     WHISPER_MODEL_PRIORITY, withExportSlot, type SpeechWindow,
 } from "@/lib/server/videoMedia";
 
@@ -21,6 +25,7 @@ export const maxDuration = 300;
 const WHISPER_DIR = path.join(process.cwd(), "tools", "whisper");
 const WHISPER_BINS = ["whisper-cli.exe", "main.exe", "whisper-cli", "main"] as const;
 const MAX_EXCLUDE_RANGES = 2000;
+const MAX_TRANSCRIBE_BODY_BYTES = 1024 * 1024;
 const LANGUAGE_LABELS: Record<TranscribeLanguageMode, string> = {
     en: "ENGLISH",
     ur: "URDU",
@@ -238,15 +243,28 @@ export async function POST(request: Request) {
 
     void sweepStaleExportFiles();
 
+    let pinOwnedByStream = false;
+    let releasePin: (() => void) | null = null;
     try {
+        const contentLength = Number(request.headers.get("content-length") || 0);
+        if (Number.isFinite(contentLength) && contentLength > MAX_TRANSCRIBE_BODY_BYTES) {
+            return jsonNoStore({ error: "Transcribe payload exceeds 1MB limit." }, 413);
+        }
+        let rawBody: string;
+        try { rawBody = await request.text(); } catch { return jsonNoStore({ error: "Invalid JSON request body." }, 400); }
+        if (rawBody.length > MAX_TRANSCRIBE_BODY_BYTES) {
+            return jsonNoStore({ error: "Transcribe payload exceeds 1MB limit." }, 413);
+        }
         let body: unknown;
-        try { body = await request.json(); } catch { return jsonNoStore({ error: "Invalid JSON request body." }, 400); }
+        try { body = JSON.parse(rawBody); } catch { return jsonNoStore({ error: "Invalid JSON request body." }, 400); }
         const bodyObj = body && typeof body === "object" ? body as { videoUrl?: unknown; language?: unknown; excludeRanges?: unknown } : {};
         const rawVideoUrl = typeof bodyObj.videoUrl === "string" ? bodyObj.videoUrl : undefined;
         const language = normalizeTranscribeLanguageMode(bodyObj.language);
         const excludeRanges = sanitizeExcludeRanges(bodyObj.excludeRanges);
-        const videoPath = await resolveCachedVideoPath(rawVideoUrl);
-        if (!videoPath) return jsonNoStore({ error: "Transcribe requires an ingested studio video on disk." }, 400);
+        const pinned = await resolveAndPinCachedVideo(rawVideoUrl);
+        if (!pinned) return jsonNoStore({ error: "Transcribe requires an ingested studio video on disk." }, 400);
+        releasePin = pinned.unpin;
+        const videoPath = pinned.path;
 
         const whisper = await findWhisperSetup(language);
         if (!whisper) {
@@ -257,6 +275,8 @@ export async function POST(request: Request) {
         const pipelineOpts = excludeRanges !== undefined ? { language, excludeRanges } : { language };
 
         if (request.headers.get("accept")?.includes("application/x-ndjson")) {
+            pinOwnedByStream = true;
+            const streamReleasePin = releasePin;
             return createNdjsonResponse(request.signal, async (send, streamSignal) => {
                 try {
                     const segments = await runTranscriptionPipeline(videoPath, whisper, pipelineOpts, (stage, percent) => send({ stage, percent }), streamSignal);
@@ -267,6 +287,8 @@ export async function POST(request: Request) {
                         console.error("VIDEO_TRANSCRIBE_ERROR:", msg);
                         send({ error: msg });
                     }
+                } finally {
+                    streamReleasePin();
                 }
             });
         }
@@ -274,5 +296,7 @@ export async function POST(request: Request) {
         return jsonNoStore({ segments: await runTranscriptionPipeline(videoPath, whisper, pipelineOpts, undefined, request.signal) });
     } catch (error) {
         return handleRouteError(request, error, "VIDEO_TRANSCRIBE_ERROR", "Transcription failed");
+    } finally {
+        if (!pinOwnedByStream) releasePin?.();
     }
 }

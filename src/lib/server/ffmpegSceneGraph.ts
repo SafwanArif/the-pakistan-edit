@@ -246,6 +246,11 @@ interface LogoSpritePair {
     wordmark?: { inputIdx: number; meta: WordmarkSpriteMeta };
 }
 
+const STRAIGHT_ALPHA_OVERLAY_TAIL = "format=auto:alpha=straight";
+
+const buildStaticLoopChain = (fpsRatio: string, frameCount: number): string =>
+    `loop=loop=-1:size=1:start=0,fps=fps=${fpsRatio}:round=near,trim=end_frame=${Math.max(1, frameCount)},setpts=PTS-STARTPTS,`;
+
 const appendLogoSprites = (
     inputLabel: string,
     sprites: LogoSpritePair,
@@ -261,7 +266,7 @@ const appendLogoSprites = (
         const outLabel = `v_${prefix}_emb`;
         filters.push(
             buildSpriteCropFilter(inputIdx, meta, buildEmblemIndexExpr(meta), ovLabel, loopSpec),
-            `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[${outLabel}]`,
+            `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:${STRAIGHT_ALPHA_OVERLAY_TAIL}${enableArg}[${outLabel}]`,
         );
         cur = outLabel;
     }
@@ -271,7 +276,7 @@ const appendLogoSprites = (
         const outLabel = `v_${prefix}_wm`;
         filters.push(
             buildSpriteCropFilter(inputIdx, meta, buildWordmarkIndexExpr(meta), ovLabel, loopSpec),
-            `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:format=auto:alpha=straight${enableArg}[${outLabel}]`,
+            `[${cur}][${ovLabel}]overlay=${Math.round(meta.x)}:${Math.round(meta.y)}:${STRAIGHT_ALPHA_OVERLAY_TAIL}${enableArg}[${outLabel}]`,
         );
         cur = outLabel;
     }
@@ -302,9 +307,7 @@ export const buildGlobalMotionFilters = (
 
     if (motion.slashes) {
         const { inputIdx, meta } = motion.slashes;
-        const slashLoop = loopSpec
-            ? `loop=loop=-1:size=1:start=0,fps=fps=${loopSpec.fpsRatio}:round=near,trim=end_frame=${Math.max(1, loopSpec.frameCount)},setpts=PTS-STARTPTS,`
-            : "";
+        const slashLoop = loopSpec ? buildStaticLoopChain(loopSpec.fpsRatio, loopSpec.frameCount) : "";
         filters.push(
             `[${inputIdx}:v]format=rgba,${slashLoop}split=2[sl1_in][sl2_in]`,
             `[sl1_in]geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(0.71+0.29*cos(2*PI*T/2.4))'[sl1_out]`,
@@ -479,8 +482,10 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         && ctx.srcCrop.x >= 0 && ctx.srcCrop.y >= 0
         ? ctx.srcCrop
         : undefined;
-    const safeSrcW = validCrop ? validCrop.width : (Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W);
-    const safeSrcH = validCrop ? validCrop.height : (Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H);
+    const nativeSrcW = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : W;
+    const nativeSrcH = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : H;
+    const safeSrcW = validCrop ? validCrop.width : nativeSrcW;
+    const safeSrcH = validCrop ? validCrop.height : nativeSrcH;
     const matte = `color=c=#000000:s=${W}x${H}:d=${durStr}:r=${fpsExpr},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,trim=end_frame=${frameCount},setpts=PTS-STARTPTS`;
 
     const filters: string[] = [];
@@ -496,12 +501,13 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
     const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}:exact=1` : "";
     const gradeFilter = buildVideoGradeFilter(draft);
-    const denoiseFilter = buildVideoDenoiseFilter(draft, safeSrcW, safeSrcH, isImage);
-    const sharpenFilter = buildVideoSharpenFilter(draft, safeSrcW, safeSrcH, isImage);
+    const resolvedSharpen = isImage ? null : resolveVideoSharpen(draft, nativeSrcW, nativeSrcH);
+    const denoiseFilter = resolvedSharpen?.isActive && resolvedSharpen.denoiseFilter ? `,${resolvedSharpen.denoiseFilter}` : "";
+    const sharpenFilter = resolvedSharpen?.isActive && resolvedSharpen.casStrength > 0 ? `,cas=strength=${resolvedSharpen.casStrength.toFixed(2)}` : "";
     // Always setpts=PTS-STARTPTS BEFORE fps=round=near, then hard-cap at exact frameCount for zero concat drift
     const mediaPrep = isImage
         ? `fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${gradeFilter}`
-        : `${loopTrim}setpts=PTS-STARTPTS,${ctx.videoInputPreNormalizedFps ? "" : `fps=fps=${fpsExpr}:round=near,`}trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${denoiseFilter}${gradeFilter}`;
+        : `${loopTrim}setpts=PTS-STARTPTS,${ctx.videoInputPreNormalizedFps ? "tpad=stop_mode=clone:stop_duration=0.25," : `fps=fps=${fpsExpr}:round=near,`}trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${denoiseFilter}${gradeFilter}`;
     const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {

@@ -40,7 +40,6 @@ export const hidePopover = (el: HTMLElement | null): void => {
     } catch { /* popover API unsupported or already closed */ }
 };
 
-/** Shared native HTML `popover="auto"` + CSS Anchor Positioning wiring with per-instance `useId()`. */
 export function useNativePopover(onOpenChange?: (open: boolean) => void) {
     const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
     const popoverId = `tpe-pop-${uid}`;
@@ -321,8 +320,8 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
                 onToggle={tray.onToggle}
             >
                 <div className="tpe-flex-row tpe-asset-tray-actions">
-                    <label className="tpe-asset-btn tpe-upload-label" aria-label={uploadLabel} title={uploadTitle ?? uploadLabel}>
-                        <input type="file" className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, hideTray); e.currentTarget.value = ''; }} />
+                    <label className="tpe-asset-btn tpe-upload-label" title={uploadTitle ?? uploadLabel}>
+                        <input type="file" aria-label={uploadLabel} className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, hideTray); e.currentTarget.value = ''; }} />
                         <UploadIcon />
                     </label>
                     <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>

@@ -29,11 +29,27 @@ export const computeProgressBarY = (
 export const sanitizeAspect = (aspect: number): number => (Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9);
 
 /** Resolves initial post-rotation aspect from active crop or `sourceMediaInfo` (`P208`). */
-export const getInitialMediaAspect = (draft: Pick<VideoDraft, 'sourceMediaInfo' | 'cropBlackBars'>): number => {
+export const getInitialMediaAspect = (draft: Pick<VideoDraft, 'sourceMediaInfo' | 'cropBlackBars' | 'cropBarTrim'>): number => {
     const activeCrop = getActiveSourceCrop(draft);
     if (activeCrop) return sanitizeAspect(activeCrop.width / activeCrop.height);
     const info = draft.sourceMediaInfo;
     return info && info.width > 0 && info.height > 0 ? sanitizeAspect(info.width / info.height) : 16 / 9;
+};
+
+/** Resolves initial media aspect for a specific scene, preferring custom/linked scene dims over master media. */
+export const getSceneInitialMediaAspect = (
+    draft: Pick<VideoDraft, 'videoUrl' | 'sourceMediaInfo' | 'cropBlackBars' | 'cropBarTrim'>,
+    resolvedMedia: { mediaUrl?: string; linkedScene?: { mediaWidth?: number; mediaHeight?: number } },
+    scene?: { mediaWidth?: number; mediaHeight?: number } | null
+): number => {
+    const isMaster = !resolvedMedia.mediaUrl || resolvedMedia.mediaUrl === draft.videoUrl;
+    if (isMaster) return getInitialMediaAspect(draft);
+    const w = resolvedMedia.linkedScene?.mediaWidth ?? scene?.mediaWidth;
+    const h = resolvedMedia.linkedScene?.mediaHeight ?? scene?.mediaHeight;
+    if (typeof w === "number" && typeof h === "number" && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        return sanitizeAspect(w / h);
+    }
+    return getInitialMediaAspect({ sourceMediaInfo: draft.sourceMediaInfo, cropBlackBars: false });
 };
 
 /** Computes un-scaled CSS box geometry & transformOrigin so `activeCrop` fills `[targetLeft, targetTop, targetWidth, targetHeight]` cleanly. */

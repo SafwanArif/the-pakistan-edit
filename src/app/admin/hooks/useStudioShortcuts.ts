@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent } from "react";
+import { hasOpenTopLayer } from "../utils/domUtils";
 import { clamp } from "@/types/news";
 
 interface StudioShortcutContext {
@@ -81,7 +82,7 @@ export const useStudioShortcuts = (ctx: StudioShortcutContext) => {
             return;
         }
         if (e.altKey) return;
-        if (document.querySelector("dialog[open], [popover]:not([popover='manual']):popover-open")) return;
+        if (hasOpenTopLayer()) return;
         const target = e.target instanceof HTMLElement ? e.target : null;
         if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
 
@@ -115,7 +116,7 @@ export const useStudioShortcuts = (ctx: StudioShortcutContext) => {
             if (!e.repeat) ctx.onToggleToolTab(tab);
             return;
         }
-        if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && target?.closest('[role="slider"]')) return;
+        if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && target?.closest('[role="slider"], [role="tab"]')) return;
 
         const liveT = ctx.getLiveTime ? ctx.getLiveTime() : ctx.activeDisplayTime;
         const resolvedKey = resolvePhysicalShortcutKey(e.key, e.code, e.shiftKey);

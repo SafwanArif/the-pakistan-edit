@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-    applyScenesWithRipple, createDefaultVideoDraft, frameToTime, getSceneBoundaries,
+    applyScenesWithRipple, frameToTime, getSceneBoundaries,
     interpolateKeyframe, resolveQuantizedExportTimeline, rippleKeyframesForScenes,
     snapTimelineToNativeFrame, stepSubFrame, stepTimelineToNativeFrame,
     type VideoDraft, type VideoKeyframe,
 } from "../../types/news";
+import { makeVideoDraft } from "@/test/fixtures";
 import {
     findParkedKeyframe,
     KEYFRAMES_JSON_SCHEMA,
@@ -17,11 +18,8 @@ import {
     upsertKeyframe,
 } from "../videoKeyframes";
 
-const makeDraft = (keyframes: VideoKeyframe[] = []): VideoDraft => ({
-    ...createDefaultVideoDraft(),
-    sourceFps: 25,
-    keyframes,
-});
+const makeDraft = (keyframes: VideoKeyframe[] = []): VideoDraft =>
+    makeVideoDraft({ sourceFps: 25, keyframes });
 
 describe("videoKeyframes pure mutation engine", () => {
     it("auto-infers PRE vs POST side when parked on a split SNAP keyframe", () => {
@@ -150,15 +148,14 @@ describe("videoKeyframes pure mutation engine", () => {
     });
 
     it("snaps inserted and quantized keyframes onto native media frames across clip offsets", () => {
-        const offsetDraft: VideoDraft = {
-            ...createDefaultVideoDraft(),
+        const offsetDraft: VideoDraft = makeVideoDraft({
             sourceFps: 25,
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 10.02 },
                 { id: "scene-2", title: "Story", duration: 20 },
             ],
             keyframes: [],
-        };
+        });
         // Timeline t=0.01 -> media 10.03s -> snaps to 25fps media frame 10.04s -> timeline 0.02s
         const inserted = upsertKeyframe(offsetDraft, {
             activeDisplayTime: 0.01,
@@ -292,8 +289,7 @@ describe("videoKeyframes pure mutation engine", () => {
         const storyTrimmedDur = stepSubFrame(frameToTime(404, fps23976), -1, fps23976, 4); // 403.75f
         const subOffset = stepSubFrame(frameToTime(48, fps23976), 1, fps23976, 4); // 48.25f
 
-        const draft: VideoDraft = {
-            ...createDefaultVideoDraft(),
+        const draft: VideoDraft = makeVideoDraft({
             videoUrl: "/master.mp4",
             videoDuration: 120,
             sourceMediaInfo: { nominalFps: 24, exactFps: 23.976, fpsNum: 24000, fpsDen: 1001, width: 1080, height: 1920, isHdr: false, hasAudio: true },
@@ -303,7 +299,7 @@ describe("videoKeyframes pure mutation engine", () => {
                 { id: "scene-3", title: "Angle", duration: 20, mediaUrl: "/custom.mp4", mediaType: "video" },
             ],
             keyframes: [],
-        };
+        });
         const bounds = getSceneBoundaries(draft.scenes);
         const angleStart = bounds[2]!.start;
 

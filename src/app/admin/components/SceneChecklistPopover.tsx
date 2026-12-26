@@ -6,7 +6,7 @@ import { resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
 import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
 import { PowerIcon } from "@/components/icons/TPEIcons";
 import { detectFaceInHookWindow, getCachedFaceScan } from "../utils/autoTrackSubject";
-import { evaluateOcrCopyRules, evaluateOutroCopyRules, formatOutroTagBar, OCR_SUBTITLE_MAX_CHARS, OCR_TITLE_MAX_CHARS, OUTRO_MAX_PARAGRAPHS, OUTRO_P1_RANGE, OUTRO_P2_RANGE, OUTRO_P3_RANGE, OUTRO_TAG_COUNT, replacePakistanWithFlag } from "../utils/textUtils";
+import { evaluateOcrCopyRules, evaluateOutroCopyRules, formatOutroTagBar, OCR_SUBTITLE_MAX_CHARS, OCR_SUBTITLE_MAX_LINES, OCR_TITLE_MAX_CHARS, OCR_TITLE_MAX_LINES, OUTRO_MAX_PARAGRAPHS, OUTRO_P1_RANGE, OUTRO_P2_RANGE, OUTRO_P3_RANGE, OUTRO_TAG_COUNT, replacePakistanWithFlag } from "../utils/textUtils";
 import { ChecklistRow } from "./ChecklistRow";
 
 interface FadePresetControlProps {
@@ -25,7 +25,7 @@ interface FadePresetControlProps {
 }
 
 const FADE_PRESETS: { id: FadePresetMode; label: string; title: string }[] = [
-    { id: 'auto', label: 'AUTO', title: 'Boundary-aware 2026–2027 default (Micro-Dip on Anchored Hook, Editorial Dip on Story/Angles)' },
+    { id: 'auto', label: 'AUTO', title: 'Boundary-aware default (Micro-Dip on Anchored Hook, Editorial Dip on Story/Angles)' },
     { id: 'micro', label: 'MICRO', title: '4–5 frame subliminal B-roll / pattern-interrupt dip (0.06s / 0.08s)' },
     { id: 'editorial', label: 'EDIT', title: 'Asymmetric 0.30s editorial act-break dip (0.12s / 0.18s)' },
 ];
@@ -177,10 +177,10 @@ export function getSceneCheckItems(
         return [
             { id: "hook-dur", ok: scene.duration >= 3 && scene.duration <= 5, label: `3–5s scroll-stop gate (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
             { id: "hook-face", ok: faceDone ? Boolean(options?.faceDetected) : false, label: faceLabel },
-            { id: "hook-title-chars", ok: ocr.titleLengthOk, label: `Title OCR length (${ocr.titleChars}/${OCR_TITLE_MAX_CHARS} chars · ${ocr.titleLineCount}/2 lines)` },
+            { id: "hook-title-chars", ok: ocr.titleLengthOk, label: `Title OCR length (${ocr.titleChars}/${OCR_TITLE_MAX_CHARS} chars · ${ocr.titleLineCount}/${OCR_TITLE_MAX_LINES} lines)` },
             { id: "hook-title-structure", ok: ocr.titleStructureOk, label: ocr.titleStructureHint },
             { id: "hook-title-anchor", ok: ocr.titleHasAnchor, label: ocr.titleHasAnchor ? 'Concrete number/anchor in Title' : 'Add concrete number/anchor ($500, $13B, 72)' },
-            { id: "hook-sub-chars", ok: ocr.subLengthOk, label: `Subheading OCR length (${ocr.subChars}/${OCR_SUBTITLE_MAX_CHARS} chars · ${ocr.subLineCount}/2 lines)` },
+            { id: "hook-sub-chars", ok: ocr.subLengthOk, label: `Subheading OCR length (${ocr.subChars}/${OCR_SUBTITLE_MAX_CHARS} chars · ${ocr.subLineCount}/${OCR_SUBTITLE_MAX_LINES} lines)` },
             ...(ocr.hasLongPakistanWord ? [{
                 id: "hook-sub-flag",
                 ok: false,
@@ -200,9 +200,10 @@ export function getSceneCheckItems(
     if (sceneMode === 'rehook') {
         const isAnchored = scene.shareHookText !== false;
         const hook0 = draft.scenes?.[0];
+        const hook0Media = resolveEffectiveSceneMedia(draft.scenes, hook0);
         const hook1Offset = hook0?.clipStartOffset ?? 0;
         const rehookMediaStart = subOwner ? hookStart : timelineTimeToMediaTime(draft, hook0?.hidden ? 0 : (hook0?.duration ?? 0));
-        const hasVisualShift = Boolean(effMedia.mediaUrl) || rehookMediaStart !== hook1Offset;
+        const hasVisualShift = (effMedia.mediaUrl ?? "") !== (hook0Media.mediaUrl ?? "") || rehookMediaStart !== hook1Offset;
         const resolved = resolveSceneFade(draft.scenes || [], 1);
 
         return [

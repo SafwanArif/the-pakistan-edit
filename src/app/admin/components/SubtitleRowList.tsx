@@ -75,6 +75,16 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
     const pendingFocusTrIdRef = useRef<string | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
+    const handleRemoveSeg = (segId: string) => {
+        setOpenTrIds((prev) => {
+            if (!prev[segId]) return prev;
+            const next = { ...prev };
+            delete next[segId];
+            return next;
+        });
+        onRemoveSeg(segId);
+    };
+
     const notifyDidFocusRow = useEffectEvent(() => onDidFocusRow?.());
 
     useEffect(() => {
@@ -255,7 +265,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                 <button
                                     type="button"
                                     aria-label="Delete subtitle line"
-                                    onClick={() => { setRowPrompt(null); onRemoveSeg(seg.id); }}
+                                    onClick={() => { setRowPrompt(null); handleRemoveSeg(seg.id); }}
                                     className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn tpe-sub-del-btn"
                                     title="Delete subtitle line"
                                 >

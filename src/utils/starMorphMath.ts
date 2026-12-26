@@ -1,4 +1,4 @@
-import { clamp, finiteOr } from "./sceneTimeline";
+import { clamp, finiteOr } from "./primitives";
 import type { StarHoldFeel, StarSequenceMode, StarSpinCue, StarSpinMode } from "../types/news";
 
 type EmblemShape = "dot" | "star" | "crescent";
@@ -46,6 +46,20 @@ export const getOutroSheenTime = (
     return Math.round(getCueTotalDuration(morphDur, holdDur, cfg?.sequence ?? "star-crescent") * 100) / 100;
 };
 
+const sortedCuesCache = new WeakMap<readonly StarSpinCue[], readonly StarSpinCue[]>();
+const getSortedCues = (cues: readonly StarSpinCue[]): readonly StarSpinCue[] => {
+    if (cues.length <= 1) return cues;
+    const cached = sortedCuesCache.get(cues);
+    if (cached) return cached;
+    let isSorted = true;
+    for (let i = 1; i < cues.length; i++) {
+        if (cues[i]!.time < cues[i - 1]!.time) { isSorted = false; break; }
+    }
+    const result = isSorted ? cues : cues.slice().sort((a, b) => a.time - b.time);
+    sortedCuesCache.set(cues, result);
+    return result;
+};
+
 /** Evaluates active gold sheen sweep progress (`0..1`, or `-1` when at rest) and per-cue direction across `sheenCues`. */
 export const getWordmarkSheenState = (
     elapsed: number,
@@ -53,7 +67,7 @@ export const getWordmarkSheenState = (
     fallbackDir: SheenDirection = "ltr"
 ): { progress: number; direction: SheenDirection } => {
     if (!Number.isFinite(elapsed) || !sheenCues?.length) return { progress: -1, direction: fallbackDir };
-    const ordered = sheenCues.slice().sort((a, b) => a.time - b.time);
+    const ordered = getSortedCues(sheenCues);
     for (let i = ordered.length - 1; i >= 0; i--) {
         const cue = ordered[i]!;
         const local = elapsed - cue.time;
@@ -265,7 +279,6 @@ export const evaluateEmblemCue = (
     // Crescent arrives at Turkish flag orientation (3:00, +45°) and settles with easeOutCubic onto exact Pakistani flag (1:30, 0° mod 360°) BEFORE the liquid close starts
     const cStart = isStill ? crescentEnd : (dir < 0 ? crescentEnd + 45 : crescentEnd);
     const cHoldEnd = isStill ? crescentEnd : (dir < 0 ? crescentEnd : crescentEnd + driftDeg);
-    const cExitEnd = cHoldEnd;
 
     if (sequence === "star-crescent") {
         const starTarget = spinMode === "cw-2x" ? 288 : (spinMode === "cw-1x" ? 144 : 126);
@@ -282,11 +295,11 @@ export const evaluateEmblemCue = (
         const u = clamp01((localElapsed - t4) / morphDur);
         const e = easeInOutCubic(u);
         const expandFactor = 1 - easeInOutCubic(clamp01(u / 0.82));
-        return { shapeA: "crescent", shapeB: "dot", mix: e, expandFactor, angleDeg: cHoldEnd + (cExitEnd - cHoldEnd) * e };
+        return { shapeA: "crescent", shapeB: "dot", mix: e, expandFactor, angleDeg: cHoldEnd };
     }
 
     if (sequence === "crescent-only") {
-        return evalThreeBeat(localElapsed, morphDur, holdDur, "crescent", cStart, cHoldEnd, cExitEnd);
+        return evalThreeBeat(localElapsed, morphDur, holdDur, "crescent", cStart, cHoldEnd, cHoldEnd);
     }
 
     const a1 = spinMode === "cw-1x" ? 144 : spinMode === "cw-2x" ? 288 : spinMode === "ccw" ? -126 : 126;
@@ -303,7 +316,7 @@ export const getLogoEmblemState = (elapsed: number, cfg?: LogoMotionConfig): Emb
     const { morphDur, holdDur, spinMode, sequence, holdFeel } = resolveLogoMotionParams(cfg);
     const total = getCueTotalDuration(morphDur, holdDur, sequence);
 
-    const ordered = cues.slice().sort((a, b) => a.time - b.time);
+    const ordered = getSortedCues(cues);
     for (let i = ordered.length - 1; i >= 0; i--) {
         const local = elapsed - ordered[i]!.time;
         if (local >= 0.005 && local < total) return evaluateEmblemCue(local, morphDur, holdDur, spinMode, sequence, holdFeel);

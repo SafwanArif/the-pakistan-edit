@@ -7,8 +7,9 @@ import { compute45BoxHeight, compute45EffScale } from "@/components/templates/Vi
 import {
     getPrimarySubtitleTrack, getSecondarySubtitleTrack, getSubtitleHorizontalMargins, getSubtitleOffsetY,
     getSubtitleTranslationVerticalLayout, getSubtitleVerticalLayout, isCustomVideoScene, isUrduFontId,
-    MIN_PROJECTED_CUE_SEC, projectSubtitleListToTimeline, type ResolvedSubtitleTrack,
-} from "@/utils/subtitleTimeline";
+    MIN_PROJECTED_CUE_SEC, type ResolvedSubtitleTrack,
+} from "@/utils/subtitleLayout";
+import { projectSubtitleListToTimeline } from "@/utils/subtitleTimeline";
 import { getDualSpeakerLines, SPEAKER_2_ASS_BGR } from "@/utils/subtitleEditorial";
 
 const formatAssTimeCs = (csTotal: number): string => {
@@ -350,11 +351,9 @@ export const buildAssSubtitles = (
             ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
         const cssFontSize = resolveSubtitleFontSize({ aspectRatio: ratioKey, subtitleFontSize: track.fontSize });
         // Calibrate CSS em-square px -> libass (usWinAscent + usWinDescent) per-weight metric for 1:1 visual parity
-        const effectiveScale = track.bold ? fontOpt.assScale : fontOpt.assRegularScale;
-        const fontSize = Math.round(cssFontSize * effectiveScale);
-        const fontName = track.bold ? fontOpt.assName : (("assRegularName" in fontOpt ? fontOpt.assRegularName : undefined) ?? fontOpt.assName);
+        const fontSize = Math.round(cssFontSize * fontOpt.assScale);
         const nastaliqOpt = SUBTITLE_FONT_OPTIONS["noto-nastaliq"];
-        const nastaliqFontSize = Math.round(cssFontSize * (track.bold ? nastaliqOpt.assScale : nastaliqOpt.assRegularScale));
+        const nastaliqFontSize = Math.round(cssFontSize * nastaliqOpt.assScale);
         const usesDedicatedUrduFont = isUrduFontId(track.font);
         const effectiveParentLineHeight = usesDedicatedUrduFont ? fontOpt.assScale : (track.isUrduTrack ? nastaliqOpt.assScale : fontOpt.assScale);
         const trackHasTranslations = projected.some((c) => Boolean(c.translation?.trim()));
@@ -364,48 +363,52 @@ export const buildAssSubtitles = (
         const { marginPx: marginV, assAlignment } = seamLayout
             ? seamLayout.parent
             : getSubtitleVerticalLayout(ratioKey, track.position, offsetY, track.grow);
-        const primaryAssBgr = (Object.hasOwn(SUBTITLE_COLOR_OPTIONS, track.color) ? SUBTITLE_COLOR_OPTIONS[track.color] : undefined)?.assBgr
-            ?? SUBTITLE_COLOR_OPTIONS.white.assBgr;
+        const buildAssStyleLine = (opts: {
+            name: string;
+            fontOpt: (typeof SUBTITLE_FONT_OPTIONS)[keyof typeof SUBTITLE_FONT_OPTIONS];
+            fontSize: number;
+            color: string;
+            backdrop: SubtitleBackdropId;
+            bold: boolean;
+            alignment: number;
+            marginV: number;
+        }): string => {
+            const name = opts.bold ? opts.fontOpt.assName : (("assRegularName" in opts.fontOpt ? opts.fontOpt.assRegularName : undefined) ?? opts.fontOpt.assName);
+            const bgr = (Object.hasOwn(SUBTITLE_COLOR_OPTIONS, opts.color) ? SUBTITLE_COLOR_OPTIONS[opts.color as keyof typeof SUBTITLE_COLOR_OPTIONS] : undefined)?.assBgr
+                ?? SUBTITLE_COLOR_OPTIONS.white.assBgr;
+            const [outlineColor, backColor, borderStyle, outline, shadow] =
+                (Object.hasOwn(ASS_BACKDROP_PRESETS, opts.backdrop) ? ASS_BACKDROP_PRESETS[opts.backdrop] : undefined)
+                ?? ASS_BACKDROP_PRESETS.none!;
+            const padX = getBackdropPadX(opts.backdrop);
+            return `Style: ${opts.name},${name},${opts.fontSize},${bgr},${bgr},${outlineColor},${backColor},${opts.bold ? -1 : 0},0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${opts.alignment},${marginL + padX},${marginR + padX},${opts.marginV},1`;
+        };
         const altAssBgr = track.color === "gold" ? "&H00FFFFFF&" : SPEAKER_2_ASS_BGR;
-        const [outlineColor, backColor, borderStyle, outline, shadow] =
-            (Object.hasOwn(ASS_BACKDROP_PRESETS, track.backdrop) ? ASS_BACKDROP_PRESETS[track.backdrop] : undefined)
-            ?? ASS_BACKDROP_PRESETS.none!;
-        const boldFlag = track.bold ? -1 : 0;
-        const padX = getBackdropPadX(track.backdrop);
-
-        styleLines.push(
-            `Style: ${styleName},${fontName},${fontSize},${primaryAssBgr},${primaryAssBgr},${outlineColor},${backColor},${boldFlag},0,0,0,100,100,0.4,0,${borderStyle},${outline},${shadow},${assAlignment},${marginL + padX},${marginR + padX},${marginV},1`
-        );
+        styleLines.push(buildAssStyleLine({
+            name: styleName, fontOpt, fontSize, color: track.color, backdrop: track.backdrop, bold: track.bold, alignment: assAlignment, marginV,
+        }));
 
         const trStyleName = `${styleName}Translation`;
         const trStyle = track.translation;
         const trFontOpt = (Object.hasOwn(SUBTITLE_FONT_OPTIONS, trStyle.font) ? SUBTITLE_FONT_OPTIONS[trStyle.font] : undefined)
             ?? SUBTITLE_FONT_OPTIONS["plus-jakarta"];
         const trCssFontSize = resolveSubtitleFontSize({ aspectRatio: ratioKey, subtitleFontSize: trStyle.fontSize });
-        const trFontSize = Math.round(trCssFontSize * (trStyle.bold ? trFontOpt.assScale : trFontOpt.assRegularScale));
-        const trNastaliqFontSize = Math.round(trCssFontSize * (trStyle.bold ? nastaliqOpt.assScale : nastaliqOpt.assRegularScale));
+        const trFontSize = Math.round(trCssFontSize * trFontOpt.assScale);
+        const trNastaliqFontSize = Math.round(trCssFontSize * nastaliqOpt.assScale);
         const trUsesDedicatedUrduFont = isUrduFontId(trStyle.font);
         if (seamLayout) {
-            const trAssBgr = (Object.hasOwn(SUBTITLE_COLOR_OPTIONS, trStyle.color) ? SUBTITLE_COLOR_OPTIONS[trStyle.color] : undefined)?.assBgr
-                ?? SUBTITLE_COLOR_OPTIONS.white.assBgr;
-            const [trOutCol, trBackCol, trBorderStyle, trOutline, trShadow] =
-                (Object.hasOwn(ASS_BACKDROP_PRESETS, trStyle.backdrop) ? ASS_BACKDROP_PRESETS[trStyle.backdrop] : undefined)
-                ?? ASS_BACKDROP_PRESETS.none!;
-            const trBoldFlag = trStyle.bold ? -1 : 0;
-            const trFontName = trStyle.bold ? trFontOpt.assName : (("assRegularName" in trFontOpt ? trFontOpt.assRegularName : undefined) ?? trFontOpt.assName);
-            const trPadX = getBackdropPadX(trStyle.backdrop);
-            styleLines.push(
-                `Style: ${trStyleName},${trFontName},${trFontSize},${trAssBgr},${trAssBgr},${trOutCol},${trBackCol},${trBoldFlag},0,0,0,100,100,0.4,0,${trBorderStyle},${trOutline},${trShadow},${seamLayout.translation.assAlignment},${marginL + trPadX},${marginR + trPadX},${seamLayout.translation.marginPx},1`
-            );
+            styleLines.push(buildAssStyleLine({
+                name: trStyleName, fontOpt: trFontOpt, fontSize: trFontSize, color: trStyle.color, backdrop: trStyle.backdrop, bold: trStyle.bold, alignment: seamLayout.translation.assAlignment, marginV: seamLayout.translation.marginPx,
+            }));
         }
 
-        const formatAssLine = (line: string, isSpeaker2: boolean, targetBackdrop: SubtitleBackdropId = track.backdrop, usesUrdu = usesDedicatedUrduFont, urFontSz = nastaliqFontSize): string => {
+        const formatAssLine = (line: string, isSpeaker2: boolean, targetBackdrop: SubtitleBackdropId = track.backdrop, usesUrdu = usesDedicatedUrduFont, urFontSz = nastaliqFontSize, resetStyle = false): string => {
             const hasRtl = URDU_SCRIPT_RE.test(line);
             const bidiLine = hasRtl
                 ? `\u2068${BIDI_WEAK_PREFIX_RE.test(line) ? "\u200F" : ""}${line}\u2069`
                 : line;
             const escaped = escapeAssText(bidiLine);
             const overrideTags: string[] = [];
+            if (resetStyle) overrideTags.push("\\r");
             if (hasRtl) {
                 if (!usesUrdu) overrideTags.push(`\\fn${nastaliqOpt.assName}\\fs${urFontSz}`);
                 overrideTags.push("\\fsp0");
@@ -419,7 +422,10 @@ export const buildAssSubtitles = (
         const formatCueText = (text: string, speaker?: 1 | 2): string => {
             const dualLines = getDualSpeakerLines(text);
             if (dualLines) {
-                return dualLines.map((line, idx) => formatAssLine(line, track.speakerColor && idx > 0)).join("\\N");
+                const line0HasRtl = URDU_SCRIPT_RE.test(dualLines[0] ?? "");
+                return dualLines.map((line, idx) =>
+                    formatAssLine(line, track.speakerColor && idx > 0, track.backdrop, usesDedicatedUrduFont, nastaliqFontSize, idx > 0 && line0HasRtl && !URDU_SCRIPT_RE.test(line))
+                ).join("\\N");
             }
             return formatAssLine(text, track.speakerColor && speaker === 2);
         };

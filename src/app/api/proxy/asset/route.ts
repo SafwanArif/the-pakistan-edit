@@ -8,6 +8,7 @@ import { createByteLimitTransform, jsonNoStore } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_URL_LENGTH = 4096;
@@ -248,18 +249,14 @@ export async function GET(request: Request) {
             return jsonNoStore({ error: `Upstream fault: ${status}` }, 502);
         }
 
-        const rawContentType = Array.isArray(response.headers["content-type"])
-            ? response.headers["content-type"][0]
-            : response.headers["content-type"];
+        const rawContentType = response.headers["content-type"];
         const mime = (rawContentType || "").split(";")[0]?.trim().toLowerCase() ?? "";
         if (!ALLOWED_RASTER_IMAGE_MIMES.has(mime)) {
             destroyBody();
             return jsonNoStore({ error: "Invalid asset type" }, 415);
         }
 
-        const rawContentLength = Array.isArray(response.headers["content-length"])
-            ? response.headers["content-length"][0]
-            : response.headers["content-length"];
+        const rawContentLength = response.headers["content-length"];
         const contentLength = Number(rawContentLength || 0);
         if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
             destroyBody();
@@ -286,6 +283,6 @@ export async function GET(request: Request) {
         }
         const errorMsg = e instanceof Error ? e.message : "Proxy Failure";
         console.error("ASSET_PROXY_FAULT:", errorMsg);
-        return jsonNoStore({ error: errorMsg }, 502);
+        return jsonNoStore({ error: "Upstream image fetch failed" }, 502);
     }
 }

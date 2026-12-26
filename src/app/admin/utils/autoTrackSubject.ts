@@ -1,5 +1,5 @@
 import { clamp } from "@/types/news";
-import { waitForMediaEvent } from "@/components/templates/VideoCard/mediaAsyncHelpers";
+import { seekMediaElement, waitForMediaEvent } from "@/components/templates/VideoCard/mediaAsyncHelpers";
 
 interface FaceDetectorInstance {
     detect: (image: HTMLCanvasElement) => Promise<{ boundingBox: { x: number; width: number; height: number } }[]>;
@@ -110,16 +110,11 @@ export const detectFaceInHookWindow = async (
         for (const offset of [0.05, 0.45]) {
             if (signal?.aborted) return false;
             const t = clamp(safeStart + offset, 0, Math.max(0, vDur - 0.05));
-            let seekReady = Math.abs(video.currentTime - t) < 0.001;
-            if (!seekReady) {
-                const wait = waitForMediaEvent(video, ["seeked"], {
-                    signal: scanSignal,
-                    timeoutMs: 1200,
-                    predicate: () => !video.seeking && Math.abs(video.currentTime - t) < 0.1,
-                });
-                video.currentTime = t;
-                seekReady = await wait;
-            }
+            const seekReady = await seekMediaElement(video, t, {
+                signal: scanSignal,
+                toleranceSec: 0.05,
+                timeoutMs: 1200,
+            });
             if (signal?.aborted) return false;
             if (!seekReady) continue;
             completedSample = true;

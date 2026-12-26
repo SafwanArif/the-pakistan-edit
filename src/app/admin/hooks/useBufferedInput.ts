@@ -127,5 +127,5 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         onKeyDown: handleKeyDown,
     };
 
-    return { draftText, isEditing: draftText !== null, startEdit, clearEdit, handleFocus, handleChange, handleBlur, handleKeyDown, baseInputProps };
+    return { draftText, isEditing: draftText !== null, startEdit, clearEdit, handleFocus, baseInputProps };
 }

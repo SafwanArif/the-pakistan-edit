@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
-import { type Draft, createDefaultDraft } from "@/types/news";
+import { createDefaultDraft, type Draft } from "@/types/carousel";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { get, set } from "idb-keyval";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";

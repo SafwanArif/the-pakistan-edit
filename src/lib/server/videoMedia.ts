@@ -476,6 +476,28 @@ export const resolveCachedVideoPath = async (rawUrl?: string): Promise<string | 
     }
 };
 
+/** Atomically pins a cached `media-*.mp4` BEFORE stat verification to eliminate TOCTOU eviction races. */
+export const resolveAndPinCachedVideo = async (
+    rawUrl?: string
+): Promise<{ path: string; unpin: () => void } | null> => {
+    if (!rawUrl) return null;
+    try {
+        const id = extractIngestMediaId(rawUrl) || "";
+        if (!SAFE_MEDIA_ID_RE.test(id)) return null;
+        const base = path.basename(id);
+        const unpin = pinCachedMedia([base]);
+        const full = path.join(CACHE_DIR, base);
+        const st = await fs.promises.stat(full).catch(() => null);
+        if (!st?.isFile()) {
+            unpin();
+            return null;
+        }
+        return { path: full, unpin };
+    } catch {
+        return null;
+    }
+};
+
 /** Cancellation-safe Web ReadableStream around `fs.createReadStream` preventing `ERR_INVALID_STATE` on aborted seeks. */
 export const createFileWebStream = (
     filePath: string,
@@ -530,8 +552,9 @@ export const createFileWebStream = (
             nodeStream.removeAllListeners("data");
             nodeStream.removeAllListeners("end");
             nodeStream.removeAllListeners("error");
+            nodeStream.on("error", () => {});
             nodeStream.destroy();
-            cleanupFile();
+            if (nodeStream.closed) cleanupFile();
         },
     });
 };
@@ -877,14 +900,13 @@ export const parseFfmpegSilences = (stderr: string, totalDurationSec: number): S
 export const buildSpeechChunksFromSilence = (
     silences: readonly SpeechWindow[],
     totalDurationSec: number,
-    opts?: { maxChunkSec?: number; hardSplitSilenceSec?: number; padSec?: number; minSpeechSec?: number; subdivideLongSpans?: boolean }
+    opts?: { maxChunkSec?: number; hardSplitSilenceSec?: number; padSec?: number; minSpeechSec?: number }
 ): SpeechWindow[] => {
     if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) return [];
     const maxChunkSec = opts?.maxChunkSec ?? 24;
     const hardSplitSilenceSec = opts?.hardSplitSilenceSec ?? 1.6;
     const padSec = opts?.padSec ?? 0.25;
     const minSpeechSec = opts?.minSpeechSec ?? 0.15;
-    const subdivideLongSpans = Boolean(opts?.subdivideLongSpans);
 
     const mergedSilences: SpeechWindow[] = [];
     const sortedSilences = silences
@@ -937,26 +959,10 @@ export const buildSpeechChunksFromSilence = (
         && padded[0]!.start < 1.2
         && totalDurationSec - padded[0]!.end < 1.2
         && totalDurationSec <= 28
-        && (!subdivideLongSpans || totalDurationSec <= maxChunkSec + 0.5)
     ) {
         return [{ start: 0, end: roundSecMs(totalDurationSec) }];
     }
-    const result: SpeechWindow[] = [];
-    for (const w of padded) {
-        const dur = w.end - w.start;
-        if (subdivideLongSpans && dur > maxChunkSec + 0.5) {
-            const count = Math.ceil(dur / maxChunkSec);
-            const step = dur / count;
-            for (let k = 0; k < count; k++) {
-                const start = w.start + k * step;
-                const end = k === count - 1 ? w.end : w.start + (k + 1) * step;
-                result.push({ start: roundSecMs(start), end: roundSecMs(end) });
-            }
-        } else {
-            result.push({ start: roundSecMs(w.start), end: roundSecMs(w.end) });
-        }
-    }
-    return result;
+    return padded.map((w) => ({ start: roundSecMs(w.start), end: roundSecMs(w.end) }));
 };
 
 /** Ordered preference list of local Whisper GGML models (best accuracy/speed first). */

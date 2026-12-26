@@ -10,6 +10,7 @@ import {
     computeKenBurnsMul,
     computeProgressBarY,
     getInitialMediaAspect,
+    getSceneInitialMediaAspect,
     hasHorizontalPanSlack,
     hasVerticalPanSlack,
     resolvePresetLayout,
@@ -276,5 +277,18 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         expect(shouldHide45HeadingScrim(true, "soft", "top", 0, 340, 0)).toBe(true);
         expect(shouldHide45HeadingScrim(true, "soft", "top", -40, 360, 0)).toBe(false);
         expect(shouldHide45HeadingScrim(true, "soft", "top", -40, 380, 0)).toBe(true);
+    });
+
+    it("getSceneInitialMediaAspect prefers custom/linked scene dimensions over master media", () => {
+        const draft = createDefaultVideoDraft();
+        draft.videoUrl = "/api/video/ingest?id=master.mp4";
+        draft.sourceMediaInfo = { width: 1920, height: 1080, exactFps: 30, nominalFps: 30, isHdr: false };
+        draft.cropBlackBars = true;
+        draft.sourceMediaInfo.detectedCrop = { x: 0, y: 132, width: 1920, height: 816 };
+
+        expect(getSceneInitialMediaAspect(draft, { mediaUrl: undefined })).toBeCloseTo(1920 / 816, 5);
+        expect(getSceneInitialMediaAspect(draft, { mediaUrl: "/api/video/ingest?id=custom.mp4" }, { mediaWidth: 1080, mediaHeight: 1920 })).toBeCloseTo(9 / 16, 5);
+        expect(getSceneInitialMediaAspect(draft, { mediaUrl: "/api/video/ingest?id=custom.mp4", linkedScene: { mediaWidth: 1080, mediaHeight: 1350 } })).toBeCloseTo(4 / 5, 5);
+        expect(getSceneInitialMediaAspect(draft, { mediaUrl: "/api/video/ingest?id=custom.mp4" })).toBeCloseTo(16 / 9, 5);
     });
 });

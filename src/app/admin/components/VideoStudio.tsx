@@ -10,6 +10,7 @@ import type { CommandProjectController } from "./CommandRibbonMenu";
 import { VideoDraftForm } from "./VideoDraftForm";
 import { StudioVideoMonitor } from "./StudioVideoMonitor";
 import { TimelineStoryboard } from "./TimelineStoryboard";
+import { VideoDraftResolver } from "../utils/videoDataAccessors";
 import { ExportOverlay } from "./ExportOverlay";
 import { SelectionPopover } from "./SelectionPopover";
 
@@ -55,6 +56,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         loadVideoProject,
         relinkProjectMedia,
         pendingRelinks,
+        projectSessionId,
         dismissPendingRelinks,
         isOptimisingVideo,
         ingestStatus,
@@ -146,8 +148,8 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const activeVideoScene = getActiveSceneAtTime(videoDraft, currentTime);
     const activeSceneTime = (() => {
         const bounds = getSceneBoundaries(videoDraft.scenes);
-        const start = bounds[activeVideoScene.sceneIndex]?.start ?? 0;
-        return start + (activeVideoScene.isOutro ? 0.1 : 0);
+        if (activeVideoScene.isOutro) return (bounds[bounds.length - 1]?.end ?? 0) + 0.1;
+        return bounds[activeVideoScene.sceneIndex]?.start ?? 0;
     })();
 
     const totalVideoDuration = getTotalVideoDuration(videoDraft);
@@ -238,7 +240,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                     ref={relinkFileInputRef}
                     type="file"
                     aria-label="Relink missing project media file"
-                    style={{ display: "none" }}
+                    hidden
                     onChange={(e) => {
                         const file = e.target.files?.[0];
                         const target = relinkTarget;
@@ -291,6 +293,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                     {/* Left Pane: Dedicated Timeline Storyboard & Production Inspector */}
                     <TimelineStoryboard
                         draft={videoDraft}
+                        projectSessionId={projectSessionId}
                         onChange={updateVideoDraft}
                         currentTime={isMobileViewport && !isMobileScenesOpen ? 0 : (isCardScrubbing && cardScrubTime !== null ? cardScrubTime : currentTime)}
                         liveClock={liveClock}
@@ -340,10 +343,9 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
             </main>
 
             <SelectionPopover
-                postMode="video"
-                videoDraft={videoDraft}
-                onVideoChange={updateVideoDraft}
-                activeSceneTime={activeSceneTime}
+                onUpdateField={(fieldId, newVal) => {
+                    updateVideoDraft(VideoDraftResolver.set(fieldId, newVal, videoDraft, activeSceneTime));
+                }}
             />
         </>
     );

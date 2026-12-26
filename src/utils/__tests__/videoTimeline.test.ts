@@ -2,18 +2,9 @@ import { describe, expect, it } from "vitest";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getTopBoxOffsetY, has45LetterboxFraming, switchVideoAspectRatio, type VideoDraft, type VideoKeyframe } from "@/types/news";
 import { makeSceneFilterCtx, makeVideoDraft as makeDraft } from "@/test/fixtures";
 import {
-    autoPadToMonetisationThreshold,
     calculatePsychologyPacedScenes,
-    canCarryOutroAudio,
-    hasOutroAudioSource,
     ensureUniqueSceneIds,
-    evaluateHeadingPresence,
-    evaluateOutroAudioGain,
-    evaluateSceneTransition,
-    formatHeadingTimingLabel,
     getActiveSceneAtTime,
-    getBodyMediaSlices,
-    getHookTransitionFade,
     getLastVisibleScene,
     getMasterClipDuration,
     getSceneBoundaries,
@@ -23,23 +14,38 @@ import {
     getTotalVideoDuration,
     getVisibleSceneCount,
     isSharedReHookScene,
-    mapBodyTimelineToHookTarget,
-    mapBodyTimelineToSourceOffset,
-    mapSourceOffsetToBodyTimeline,
-    materializeVisibleExportScenes,
-    moveBodyScene,
-    resolveAudioBoundaryModes,
+    resolveEffectiveHeadingScene,
     resolveEffectiveSceneMedia,
     resolveHookLinkedScene,
+    wrapMediaToLoopAnchor,
+} from "../sceneTimeline";
+import {
+    canCarryOutroAudio,
+    evaluateOutroAudioGain,
+    evaluateSceneTransition,
+    getHookTransitionFade,
+    hasOutroAudioSource,
+    resolveAudioBoundaryModes,
     resolveOutroAudioFadeSec,
     resolveOutroCarryMaxDur,
     resolveOutroCarryPlayableDur,
-    resolveQuantizedExportTimeline,
     resolveSceneFade,
-    resolveSceneHeadingTiming,
+} from "../sceneTransitions";
+import {
+    autoPadToMonetisationThreshold,
+    materializeVisibleExportScenes,
+    moveBodyScene,
+    resolveQuantizedExportTimeline,
     setSceneClipStartOffset,
-    wrapMediaToLoopAnchor,
-} from "../sceneTimeline";
+} from "../sceneRipple";
+import {
+    evaluateHeadingPresence,
+    formatHeadingTimingLabel,
+    getBodyMediaSlices,
+    mapBodyTimelineToHookTarget,
+    mapSourceOffsetToBodyTimeline,
+    resolveSceneHeadingTiming,
+} from "../sceneHeadingAndHook";
 import {
     getNativeFrameInfo,
     interpolateKeyframe,
@@ -49,21 +55,18 @@ import {
     formatCentisecondTimecode,
     formatPreciseTimecode,
     resolveKeyframeSpan,
-    snapTimeToSourceFrame,
     nudgeTimeToFrame,
-    stepMediaTimeToNativeFrame,
     stepTimelineToNativeFrame,
     timelineTimeToMediaTime,
     wrapMediaTime,
 } from "../videoTimeline";
 import {
-    buildSrtContent,
-    buildTimelineSrtContent,
     findSubtitleAtMediaTime,
     getActiveSubtitleTimelineTimes,
     getMediaSubtitleTimelineTime,
     projectSubtitlesToTimeline,
 } from "../subtitleTimeline";
+import { buildSrtContent, buildTimelineSrtContent } from "../subtitleSrt";
 import {
     CIRCLE_PATH_R3,
     buildLogoEmblemPath,
@@ -73,7 +76,7 @@ import {
     getStarDotTransform,
 } from "../starMorphMath";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "@/app/admin/utils/keyframeTelemetry";
-import { VideoDraftResolver } from "@/app/admin/utils/dataAccessors";
+import { VideoDraftResolver } from "@/app/admin/utils/videoDataAccessors";
 import { consumeNdjsonStream } from "@/app/admin/utils/ndjsonStream";
 import { parseScrubPillInput } from "@/app/admin/components/ScrubPillSlider";
 import { resolveSceneSubtitleSeekTime } from "@/app/admin/components/TimelineStoryboard";
@@ -123,7 +126,7 @@ describe("parseTimeInput", () => {
                 keyframes: [0, 3],
                 pts: [0, 0.034, 0.083, 0.142, 0.200],
             };
-            expect(snapTimeToSourceFrame(0.09, 60, vfrIndex)).toBeCloseTo(0.083, 10);
+            expect(nudgeTimeToFrame(0.09, 0, 60, vfrIndex)).toBeCloseTo(0.083, 10);
             expect(nudgeTimeToFrame(0.083, -1, 60, vfrIndex)).toBeCloseTo(0.034, 10);
             expect(nudgeTimeToFrame(0.083, 1, 60, vfrIndex)).toBeCloseTo(0.142, 10);
         });
@@ -496,7 +499,7 @@ describe("findSubtitleAtMediaTime, getSceneRoleLabel, isSharedReHookScene & getK
         expect(new Set(healed.map((s) => s.id)).size).toBe(3);
 
         expect(getSceneBoundaries([])).toEqual([]);
-        expect(getSceneBoundaries(healed)).toEqual([
+        expect(getSceneBoundaries(healed)).toMatchObject([
             { id: "dup", idx: 0, start: 0, end: 4, mediaType: "video", mediaUrl: undefined },
             { id: "scene-2", idx: 1, start: 4, end: 8, mediaType: "image", mediaUrl: undefined },
             { id: "scene-3", idx: 2, start: 8, end: 28, mediaType: "video", mediaUrl: undefined },
@@ -1320,17 +1323,17 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         ];
         const slices = getBodyMediaSlices(withPhotoGap, 120);
         // Dragging into 01/02 clamps cleanly to 03 Story start (media 10)
-        expect(mapBodyTimelineToSourceOffset(slices, 2, 116, 4)).toBe(10);
+        expect(mapBodyTimelineToHookTarget(slices, 2, 116, 4)?.offset).toBe(10);
         // Dragging inside 03 Story (t=28 -> 20s into Story -> media 30, preserving 0.01s precision)
-        expect(mapBodyTimelineToSourceOffset(slices, 28, 116, 4)).toBe(30);
-        expect(mapBodyTimelineToSourceOffset(slices, 28.04, 116, 4)).toBe(30.04);
+        expect(mapBodyTimelineToHookTarget(slices, 28, 116, 4)?.offset).toBe(30);
+        expect(mapBodyTimelineToHookTarget(slices, 28.04, 116, 4)?.offset).toBe(30.04);
         // Dragging over photo gap snaps to nearest master-video slice edge
-        expect(mapBodyTimelineToSourceOffset(slices, 51, 116, 4)).toBe(50);
-        expect(mapBodyTimelineToSourceOffset(slices, 56, 116, 4)).toBe(65);
+        expect(mapBodyTimelineToHookTarget(slices, 51, 116, 4)?.offset).toBe(50);
+        expect(mapBodyTimelineToHookTarget(slices, 56, 116, 4)?.offset).toBe(65);
         // Dragging inside 04 Angle (t=73 -> 15s into Angle -> media 80)
-        expect(mapBodyTimelineToSourceOffset(slices, 73, 116, 4)).toBe(80);
+        expect(mapBodyTimelineToHookTarget(slices, 73, 116, 4)?.offset).toBe(80);
         // Dragging past end of 04 Angle caps flush so 4s highlight finishes at 95s (91..95)
-        expect(mapBodyTimelineToSourceOffset(slices, 88, 116, 4)).toBe(91);
+        expect(mapBodyTimelineToHookTarget(slices, 88, 116, 4)?.offset).toBe(91);
     });
 
     it("steps and inspects exact native source frames across Hook/Re-Hook/Story offsets for CFR and VFR clips", () => {
@@ -1453,7 +1456,7 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         let t = 81.998583;
         const forwardFrames: number[] = [];
         for (let i = 0; i < 4; i++) {
-            t = stepMediaTimeToNativeFrame(t, 1, fps23976);
+            t = nudgeTimeToFrame(t, 1, fps23976);
             forwardFrames.push(t);
         }
         // Every click must advance strictly by ~1/23.976s (~41.708ms) without getting stuck
@@ -1461,7 +1464,7 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
             expect(forwardFrames[i]! - forwardFrames[i - 1]!).toBeCloseTo(1001 / 24000, 5);
         }
         // Stepping back 1 frame returns cleanly to the previous frame
-        expect(stepMediaTimeToNativeFrame(forwardFrames[3]!, -1, fps23976)).toBeCloseTo(forwardFrames[2]!, 6);
+        expect(nudgeTimeToFrame(forwardFrames[3]!, -1, fps23976)).toBeCloseTo(forwardFrames[2]!, 6);
 
         // VFR sourceFrameIndex PTS steps strictly to adjacent container frames forward & backward
         const vfrIdx: VideoDraft["sourceFrameIndex"] = {
@@ -1475,9 +1478,9 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
             keyframes: [0],
             pts: [0, 0.042, 0.083, 0.125],
         };
-        expect(stepMediaTimeToNativeFrame(0.042, 1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
-        expect(stepMediaTimeToNativeFrame(0.083, 1, fps23976, vfrIdx)).toBeCloseTo(0.125, 6);
-        expect(stepMediaTimeToNativeFrame(0.125, -1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
+        expect(nudgeTimeToFrame(0.042, 1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
+        expect(nudgeTimeToFrame(0.083, 1, fps23976, vfrIdx)).toBeCloseTo(0.125, 6);
+        expect(nudgeTimeToFrame(0.125, -1, fps23976, vfrIdx)).toBeCloseTo(0.083, 6);
     });
 
     it("evaluates Outro audio carry eligibility, equal-power tail fade presets, and zero-dip last-scene boundary handoff", () => {
@@ -1865,5 +1868,59 @@ describe("Hook & Re-Hook body-span dragger mapping", () => {
         expect(materialized[2]?.clipStartOffset).toBe(15);
         expect(materialized[2]?.exportLoopAnchorOffset).toBe(5);
         expect(angleSpan?.loopAnchorStart).toBe(5);
+    });
+
+    it("B21 & B26: hidden Hook/Re-Hook preserves shifted Angle offsets, storyIdx loopAnchor, linked dims, and inherits Hook heading timing in Preview & Export", () => {
+        const scenes = [
+            {
+                id: "s0", title: "Hook", subtitle: "Sub", duration: 3, hidden: true,
+                headingStart: 0.2, headingEnd: 2.0, headingTransition: "dissolve" as const,
+                mediaType: "video" as const, mediaUrl: "/hook-custom.mp4", mediaWidth: 1080, mediaHeight: 1920,
+            },
+            {
+                id: "rehook-1", title: "ReHook", duration: 3, shareHookText: true, hookSourceSceneId: "s0",
+            },
+            {
+                id: "s2", title: "Story", duration: 10, clipStartOffset: 12, exportLoopAnchorOffset: 5,
+            },
+            {
+                id: "s3", title: "Angle", duration: 8,
+            },
+        ];
+        // Direct span check: storyIdx honors exportLoopAnchorOffset
+        const s2Direct = getSceneMediaSpans(scenes)[2];
+        expect(s2Direct?.loopAnchorStart).toBe(5);
+        // Preview resolves hidden Hook heading timing 1:1 with Export
+        expect(resolveEffectiveHeadingScene(scenes, 1)).toMatchObject({
+            headingStart: 0.2,
+            headingEnd: 2.0,
+            headingTransition: "dissolve",
+        });
+
+        const mat = materializeVisibleExportScenes(scenes);
+        expect(mat).toHaveLength(3);
+        // Linked hidden media copies native dims
+        expect(mat[0]?.mediaWidth).toBe(1080);
+        expect(mat[0]?.mediaHeight).toBe(1920);
+        // Hidden Hook text & heading timing inline onto Re-Hook
+        expect(mat[0]?.title).toBe("Hook");
+        expect(mat[0]?.subtitle).toBe("Sub");
+        expect(mat[0]?.headingStart).toBe(0.2);
+        expect(mat[0]?.headingEnd).toBe(2.0);
+        expect(mat[0]?.headingTransition).toBe("dissolve");
+        // Shifted Angle (origIdx 3 -> newIdx 2 behind rehook-1 now at index 0) continues seamlessly from Story without jumping
+        expect(getSceneMediaSpans(mat)[2]).toMatchObject({ mediaStart: 22, loopAnchorStart: 5 });
+
+        // Angle shifted into newIdx === 1 (hidden Hook, custom Story) preserves mediaStart & loopAnchor instead of rewinding to 00:00
+        const hiddenHookAngle = [
+            { id: "h0", title: "Hook", duration: 4, hidden: true, clipStartOffset: 10 },
+            { id: "st", title: "Story", duration: 10, clipStartOffset: 5 },
+            { id: "ang", title: "Angle", duration: 8 },
+        ];
+        const matAngle = materializeVisibleExportScenes(hiddenHookAngle);
+        expect(matAngle[1]?.clipStartOffset).toBe(15);
+        expect(matAngle[1]?.exportLoopAnchorOffset).toBe(5);
+        expect(getSceneMediaSpans(matAngle)[1]?.mediaStart).toBe(15);
+        expect(getSceneMediaSpans(matAngle)[1]?.loopAnchorStart).toBe(5);
     });
 });

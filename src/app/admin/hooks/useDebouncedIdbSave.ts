@@ -30,6 +30,7 @@ export const useDebouncedIdbSave = <T,>(
     const pendingRef = useRef<T | null>(null);
     const hasPendingRef = useRef(false);
     const isSupersededByRemoteRef = useRef(false);
+    const writeGenRef = useRef(0);
     const channelRef = useRef<BroadcastChannel | null>(null);
     const transformRef = useRef(transform);
     const onSaveErrorRef = useRef(opts.onSaveError);
@@ -44,7 +45,9 @@ export const useDebouncedIdbSave = <T,>(
     }, [transform, opts.onSaveError, opts.onRemoteSave]);
 
     const persist = (value: T): Promise<void> => {
+        const gen = writeGenRef.current;
         const run = async () => {
+            if (gen !== writeGenRef.current || isSupersededByRemoteRef.current) return;
             try {
                 const payload = transformRef.current ? transformRef.current(value) : value;
                 await set(key, payload);
@@ -93,6 +96,7 @@ export const useDebouncedIdbSave = <T,>(
     const onRemoteSync = useEffectEvent((remoteKey: string, remoteSender: string) => {
         if (remoteKey !== key || remoteSender === senderId) return;
         if (document.visibilityState === "hidden" || !hasPendingRef.current) {
+            writeGenRef.current += 1;
             isSupersededByRemoteRef.current = true;
             cancel();
             onRemoteSaveRef.current?.();
@@ -118,8 +122,10 @@ export const useDebouncedIdbSave = <T,>(
         return () => {
             ac.abort();
             onFlush();
-            channel?.close();
-            if (channelRef.current === channel) channelRef.current = null;
+            void writeQueueRef.current.finally(() => {
+                channel?.close();
+                if (channelRef.current === channel) channelRef.current = null;
+            });
         };
     }, [key]);
 

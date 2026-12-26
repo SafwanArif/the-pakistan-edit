@@ -34,6 +34,7 @@
         "./src/*"
       ]
     },
+    "erasableSyntaxOnly": true,
     "allowJs": true
   },
   "include": [

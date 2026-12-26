@@ -105,10 +105,8 @@ interface MainTimelineScrubberProps {
     rehookSourceSceneId?: string;
     rehookStandaloneMedia?: boolean;
     showHookHandles?: boolean;
-    onChangeHookOffset?: (offset: number) => void;
     onChangeHookTarget?: (offset: number, sourceSceneId?: string) => void;
     onPreviewHook?: () => void;
-    onChangeRehookOffset?: (offset: number) => void;
     onChangeRehookTarget?: (offset: number, sourceSceneId?: string) => void;
     onPreviewRehook?: () => void;
     onHookDragStart?: (target: "hook" | "rehook") => void;
@@ -144,10 +142,8 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
     rehookSourceSceneId,
     rehookStandaloneMedia = false,
     showHookHandles = false,
-    onChangeHookOffset,
     onChangeHookTarget,
     onPreviewHook,
-    onChangeRehookOffset,
     onChangeRehookTarget,
     onPreviewRehook,
     onHookDragStart,
@@ -366,11 +362,9 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
             drag.lastSent = nextOffset;
             drag.lastSourceSceneId = nextSourceSceneId;
             if (drag.target === "hook") {
-                if (onChangeHookTarget) onChangeHookTarget(nextOffset, nextSourceSceneId);
-                else onChangeHookOffset?.(nextOffset);
+                onChangeHookTarget?.(nextOffset, nextSourceSceneId);
             } else {
-                if (onChangeRehookTarget) onChangeRehookTarget(nextOffset, nextSourceSceneId);
-                else onChangeRehookOffset?.(nextOffset);
+                onChangeRehookTarget?.(nextOffset, nextSourceSceneId);
             }
             updateHoverDom(mapOffsetToVisual(nextOffset, drag.spanDuration, nextSourceSceneId).leftPct, nextOffset, drag.target, nextSourceSceneId);
         }
@@ -402,7 +396,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                 leftPct: hookVis.leftPct,
                 widthPct: hookVis.widthPct,
                 inRange: hookVis.inRange,
-                onChange: (next: number) => (onChangeHookTarget ? onChangeHookTarget(next, hookSourceSceneId) : onChangeHookOffset?.(next)),
+                onChange: (next: number) => onChangeHookTarget?.(next, hookSourceSceneId),
                 onPreview: onPreviewHook,
             }] : []),
             ...(rehookDuration > 0 && !rehookStandaloneMedia ? [{
@@ -413,7 +407,7 @@ export const MainTimelineScrubber: React.FC<MainTimelineScrubberProps> = ({
                 leftPct: rehookVis.leftPct,
                 widthPct: rehookVis.widthPct,
                 inRange: rehookVis.inRange,
-                onChange: (next: number) => (onChangeRehookTarget ? onChangeRehookTarget(next, rehookSourceSceneId) : onChangeRehookOffset?.(next)),
+                onChange: (next: number) => onChangeRehookTarget?.(next, rehookSourceSceneId),
                 onPreview: onPreviewRehook,
             }] : []),
         ]

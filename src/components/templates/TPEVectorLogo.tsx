@@ -1,9 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffectEvent, useId, useLayoutEffect, useRef } from "react";
-import { DEFAULT_STAR_CUES } from "@/types/news";
 import {
-    CIRCLE_PATH_R3, REST_CUE_STATE, WORDMARK_SHEEN_DURATION, WORDMARK_WIPE_DURATION,
+    CIRCLE_PATH_R3, DEFAULT_STAR_CUES, REST_CUE_STATE, WORDMARK_SHEEN_DURATION, WORDMARK_WIPE_DURATION,
     buildLogoEmblemPath, clamp01, easeInOutCubic, evaluateEmblemCue, evaluateWordmarkWipe,
     getCueTotalDuration, getLogoEmblemState, getStarDotTransform, getWordmarkSheenState,
     resolveLogoMotionParams,

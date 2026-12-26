@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { clamp } from "@/types/news";
+import { clamp } from "@/utils/primitives";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
 interface FocalSliderProps {

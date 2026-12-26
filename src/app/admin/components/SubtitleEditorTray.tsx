@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import React, { useEffect, useReducer, useRef, useState } from "react";
 import {
-    type SecondarySubtitleTrack, type SubtitleSegment, type SubtitleTrackId, type VideoDraft,
-    TRANSCRIBE_LANGUAGE_OPTIONS, addSecondaryTrackForScope, applyUrduDefaultsIfTransitioned, clamp,
-    createAdjacentSubtitle, createSecondarySubtitleTrackFromPrimary,
+    type SubtitleSegment, type SubtitleTrackId, type VideoDraft,
+    TRANSCRIBE_LANGUAGE_OPTIONS, addSecondaryTrackForScope, clamp,
+    createAdjacentSubtitle,
     getActiveSceneAtTime, getMediaSubtitleTimelineTime, getPrimarySubtitleTrack, getSceneRoleLabel, getSecondarySubtitleTrack,
     hasSecondaryTrackForScope, hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, removeSecondaryTrackForScope, resolveSceneSubtitleOwner,
     round2, scanSubtitleFillers, splitCueToDualSpeaker, swapSubtitleTrackPositions, type FillerSuggestion, type TranscribeLanguageMode,
@@ -12,7 +12,8 @@ import {
 import { generateShortId } from "@/utils/idUtils";
 import { SearchIcon, TrashIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
-import { hidePopover, useNativePopover } from "./EditorialTools";
+import { applySubtitleTrackSegments, applySubtitleTrackStyle, applyTrackLanguageStyle } from "../utils/subtitleDraftMutations";
+import { useNativePopover } from "./EditorialTools";
 import type { WhisperTranscribeController } from "../hooks/useWhisperTranscribe";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import { SubtitleStyleDeck, type SubtitleStylePatch } from "./SubtitleStyleDeck";
@@ -36,33 +37,6 @@ export {
 };
 
 const EMPTY_SUBTITLES: SubtitleSegment[] = [];
-
-const applyTrackLanguageStyle = (
-    targetDraft: VideoDraft,
-    track: SubtitleTrackId,
-    mode: TranscribeLanguageMode
-): VideoDraft => {
-    if (track === "secondary") {
-        const sec = targetDraft.secondarySubtitles;
-        if (!sec) return targetDraft;
-        if (mode === "en") {
-            if (!isUrduFontId(sec.font)) return targetDraft;
-            return { ...targetDraft, secondarySubtitles: { ...sec, font: "plus-jakarta", color: "white", bold: false } };
-        }
-        const nextFont = isUrduFontId(sec.font) ? sec.font : "noto-nastaliq";
-        if (sec.font === nextFont && sec.color === "green" && sec.bold === true) return targetDraft;
-        return { ...targetDraft, secondarySubtitles: { ...sec, font: nextFont, color: "green", bold: true } };
-    }
-    if (mode === "en") {
-        if (!isUrduFontId(targetDraft.subtitleFont)) return targetDraft;
-        return { ...targetDraft, subtitleFont: "plus-jakarta", subtitleColor: "white", subtitleBold: false };
-    }
-    const nextFont = isUrduFontId(targetDraft.subtitleFont) ? targetDraft.subtitleFont : "noto-nastaliq";
-    if (targetDraft.subtitleFont === nextFont && targetDraft.subtitleColor === "green" && targetDraft.subtitleBold === true) {
-        return targetDraft;
-    }
-    return { ...targetDraft, subtitleFont: nextFont, subtitleColor: "green", subtitleBold: true };
-};
 
 type TrackStylePatch = SubtitleStylePatch;
 
@@ -182,103 +156,19 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                 })
                 ?.catch(() => {});
         } catch { /* clipboard unavailable on insecure LAN origins */ }
-        hidePopover(srtMenuRef.current);
+        srtPop.hide();
     };
 
     const patchActiveSubtitles = (nextSubs: SubtitleSegment[], enableTrack = false, preferredLang?: TranscribeLanguageMode) => {
-        const finalizeTrackDraft = (nextDraft: VideoDraft): VideoDraft => {
-            const withLang = preferredLang && !(preferredLang === "en" && hasUrduScriptInSubtitles(nextSubs))
-                ? applyTrackLanguageStyle(nextDraft, activeTrack, preferredLang)
-                : nextDraft;
-            return applyUrduDefaultsIfTransitioned(withLang, activeTrack, subtitles, nextSubs);
-        };
-        if (activeCustomEntry) {
-            const targetIdx = activeCustomEntry.idx;
-            const targetScene = scenes[targetIdx];
-            if (!targetScene) return;
-            const nextScene = { ...targetScene };
-            if (enableTrack && nextScene.showSubtitles === false) delete nextScene.showSubtitles;
-            if (activeTrack === "secondary") nextScene.secondarySubtitles = nextSubs;
-            else nextScene.subtitles = nextSubs.length ? nextSubs : undefined;
-            const nextScenes = [...scenes];
-            nextScenes[targetIdx] = nextScene;
-            const baseSec = draft.secondarySubtitles ?? { ...createSecondarySubtitleTrackFromPrimary(draft), hideOnMaster: true };
-            const nextDraft: VideoDraft = {
-                ...draft,
-                scenes: nextScenes,
-                ...(activeTrack === "secondary"
-                    ? { secondarySubtitles: enableTrack ? { ...baseSec, enabled: true } : baseSec }
-                    : (enableTrack ? { showSubtitles: true } : {})),
-            };
-            onChange(finalizeTrackDraft(nextDraft));
-            return;
-        }
-        if (activeTrack === "secondary") {
-            const baseSec = draft.secondarySubtitles ?? createSecondarySubtitleTrackFromPrimary(draft);
-            const { hideOnMaster: _omitHide, ...cleanSec } = baseSec;
-            void _omitHide;
-            const nextDraft: VideoDraft = {
-                ...draft,
-                secondarySubtitles: {
-                    ...cleanSec,
-                    subtitles: nextSubs,
-                    ...(enableTrack ? { enabled: true } : {}),
-                },
-            };
-            onChange(finalizeTrackDraft(nextDraft));
-        } else {
-            const nextDraft: VideoDraft = {
-                ...draft,
-                subtitles: nextSubs,
-                ...(enableTrack ? { showSubtitles: true } : {}),
-            };
-            onChange(finalizeTrackDraft(nextDraft));
-        }
+        onChange(applySubtitleTrackSegments(draft, activeTrack, subtitles, nextSubs, {
+            activeCustomEntry,
+            enableTrack,
+            preferredLang,
+        }));
     };
 
     const patchActiveStyle = (patch: TrackStylePatch) => {
-        if (activeTrack === "secondary") {
-            const baseSec = draft.secondarySubtitles ?? createSecondarySubtitleTrackFromPrimary(draft);
-            const nextSec: SecondarySubtitleTrack = { ...baseSec };
-            if (patch.enabled !== undefined) nextSec.enabled = patch.enabled;
-            if (patch.position !== undefined) nextSec.position = patch.position;
-            if ("offsetYByRatio" in patch) {
-                if (patch.offsetYByRatio && Object.keys(patch.offsetYByRatio).length) nextSec.offsetYByRatio = patch.offsetYByRatio;
-                else delete nextSec.offsetYByRatio;
-            }
-            if (patch.fontSize !== undefined) nextSec.fontSize = patch.fontSize;
-            if (patch.font !== undefined) nextSec.font = patch.font;
-            if (patch.backdrop !== undefined) nextSec.backdrop = patch.backdrop;
-            if (patch.color !== undefined) nextSec.color = patch.color;
-            if (patch.bold !== undefined) nextSec.bold = patch.bold;
-            if (patch.grow !== undefined) nextSec.grow = patch.grow;
-            if (patch.speakerColor !== undefined) nextSec.speakerColor = patch.speakerColor;
-            if ("ignoreSafeZone" in patch) {
-                if (patch.ignoreSafeZone) nextSec.ignoreSafeZone = true;
-                else delete nextSec.ignoreSafeZone;
-            }
-            if ("translation" in patch) {
-                if (patch.translation && Object.keys(patch.translation).length) nextSec.translation = patch.translation;
-                else delete nextSec.translation;
-            }
-            onChange({ ...draft, secondarySubtitles: nextSec });
-        } else {
-            onChange({
-                ...draft,
-                ...(patch.enabled !== undefined ? { showSubtitles: patch.enabled } : {}),
-                ...(patch.position !== undefined ? { subtitlePosition: patch.position } : {}),
-                ...("offsetYByRatio" in patch ? { subtitleOffsetYByRatio: patch.offsetYByRatio } : {}),
-                ...(patch.fontSize !== undefined ? { subtitleFontSize: patch.fontSize } : {}),
-                ...(patch.font !== undefined ? { subtitleFont: patch.font } : {}),
-                ...(patch.backdrop !== undefined ? { subtitleBackdrop: patch.backdrop } : {}),
-                ...(patch.color !== undefined ? { subtitleColor: patch.color } : {}),
-                ...(patch.bold !== undefined ? { subtitleBold: patch.bold } : {}),
-                ...(patch.grow !== undefined ? { subtitleGrow: patch.grow } : {}),
-                ...(patch.speakerColor !== undefined ? { subtitleSpeakerColor: patch.speakerColor } : {}),
-                ...("ignoreSafeZone" in patch ? { subtitleIgnoreSafeZone: patch.ignoreSafeZone } : {}),
-                ...("translation" in patch ? { subtitleTranslation: patch.translation } : {}),
-            });
-        }
+        onChange(applySubtitleTrackStyle(draft, activeTrack, patch));
     };
 
     const handleAddCc2 = () => {
@@ -335,7 +225,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     const alteredRowIds = new Set(Object.keys(rowSplitHistory));
     const showSubtitles = trackData.enabled;
 
-    const allFillerSuggestions = useMemo(() => (isVisible ? scanSubtitleFillers(subtitles) : []), [isVisible, subtitles]);
+    const allFillerSuggestions = isVisible ? scanSubtitleFillers(subtitles) : [];
     const pendingSuggestions = allFillerSuggestions.filter((s) => !skippedIds.includes(s.segmentId));
     const effectiveSubPanel: SubtitleSubPanel = activeSubPanel === 'cleanup' && pendingSuggestions.length === 0 ? null : activeSubPanel;
     const isReviewingFillers = effectiveSubPanel === 'cleanup';

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { HEADING_SCRIM_OPTIONS } from "@/types/carousel";
 import {
     getActiveSourceCrop,
     getHeadingOffsetBounds,
@@ -10,7 +11,6 @@ import {
     is45LetterboxZoom,
     MAX_CROP_EDGE_TRIM_PX,
     type CropEdgeTrim,
-    type HeadingScrimMode,
     type VideoAspectRatio,
     type VideoDraft,
     type VideoFraming,
@@ -22,12 +22,6 @@ const HEADLINE_PRESETS = [
     { id: 'top' as const, label: 'UPPER THIRD', title: 'Upper Third: Safely positioned below the branding masthead; leaves center footage clear' },
     { id: 'center' as const, label: 'OPTICAL CENTER', title: 'Optical Center: Centered at primary eye level for maximum FYP retention hook' },
     { id: 'bottom' as const, label: 'LOWER THIRD', title: 'Lower Third: Broadcast lower third; positioned safely above native TikTok caption UI' },
-];
-
-const HEADING_SCRIM_OPTIONS: { id: HeadingScrimMode; label: string; title: string }[] = [
-    { id: 'off', label: 'OFF', title: 'No backdrop scrim (text shadow only)' },
-    { id: 'soft', label: 'SOFT', title: 'Smooth eased pine-black scrim (default)' },
-    { id: 'deep', label: 'DEEP', title: 'Deep pine-black scrim for pure white / blown-out backgrounds' },
 ];
 
 interface LayoutFramingDrawerProps {
@@ -156,13 +150,13 @@ export const LayoutFramingDrawer: React.FC<LayoutFramingDrawerProps> = ({
                     <div className="tpe-nested-action-row">
                         {HEADING_SCRIM_OPTIONS.map((opt) => (
                             <button
-                                key={opt.id}
+                                key={opt.mode}
                                 type="button"
-                                aria-pressed={headingScrim === opt.id}
+                                aria-pressed={headingScrim === opt.mode}
                                 className="tpe-mode-btn tpe-nested-action"
-                                data-active={headingScrim === opt.id}
+                                data-active={headingScrim === opt.mode}
                                 title={opt.title}
-                                onClick={() => onUpdateDraft({ ...draft, headingScrim: opt.id === 'soft' ? undefined : opt.id })}
+                                onClick={() => onUpdateDraft({ ...draft, headingScrim: opt.mode === 'soft' ? undefined : opt.mode })}
                             >
                                 {opt.label}
                             </button>

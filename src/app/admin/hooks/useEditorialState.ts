@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useRef } from "react";
 import { createDefaultDraft, type Draft } from "@/types/carousel";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { get, set } from "idb-keyval";
@@ -94,23 +94,15 @@ export const useEditorialState = () => {
     const hasStepMutatedRef = useRef(false);
     const { scheduleSave: scheduleDraftSave, saveNow: saveDraftNow } = useDebouncedIdbSave<Draft>(STORAGE_KEYS.ACTIVE_DRAFT);
 
-    useLayoutEffect(() => {
-        historyRef.current = historyState;
-        activeDraftRef.current = activeDraft;
-        currentStepRef.current = currentStep;
-    });
-
     const trackBlobsFrom = (draft: Draft) => {
         for (const url of collectCarouselBlobs([draft])) trackedBlobsRef.current.add(url);
     };
 
     const pruneUnreferencedBlobs = (liveDrafts: Draft[]) => {
         const live = collectCarouselBlobs(liveDrafts);
-        for (const url of trackedBlobsRef.current) {
-            if (!live.has(url)) {
-                revokeBlobUrl(url);
-                trackedBlobsRef.current.delete(url);
-            }
+        for (const url of trackedBlobsRef.current.difference(live)) {
+            revokeBlobUrl(url);
+            trackedBlobsRef.current.delete(url);
         }
     };
 
@@ -163,11 +155,15 @@ export const useEditorialState = () => {
         return () => { cancelled = true; };
     }, []);
 
-    useEffect(() => () => {
-        if (historyTimeout.current) clearTimeout(historyTimeout.current);
+    const revokeAllTrackedBlobs = () => {
         for (const url of collectCarouselBlobs([...historyRef.current.stack, activeDraftRef.current])) trackedBlobsRef.current.add(url);
         trackedBlobsRef.current.forEach((url) => revokeBlobUrl(url));
         trackedBlobsRef.current.clear();
+    };
+
+    useEffect(() => () => {
+        if (historyTimeout.current) clearTimeout(historyTimeout.current);
+        revokeAllTrackedBlobs();
     }, []);
 
     const updateDraft = (newDraft: Draft) => {
@@ -225,9 +221,7 @@ export const useEditorialState = () => {
         hasUserMutatedRef.current = true;
         hasStepMutatedRef.current = true;
         if (historyTimeout.current) { clearTimeout(historyTimeout.current); historyTimeout.current = null; }
-        for (const url of collectCarouselBlobs([...historyRef.current.stack, activeDraftRef.current])) trackedBlobsRef.current.add(url);
-        trackedBlobsRef.current.forEach((url) => revokeBlobUrl(url));
-        trackedBlobsRef.current.clear();
+        revokeAllTrackedBlobs();
         const defaultDraft = createDefaultDraft();
         syncState(defaultDraft, { stack: [defaultDraft], index: 0 });
         await saveDraftNow(defaultDraft);

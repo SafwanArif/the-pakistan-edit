@@ -86,11 +86,19 @@ export const seekMediaElement = async (
         const waitPromise = waitForMediaEvent(el, ["seeked", "error", "emptied"], {
             signal: attemptSignal,
             timeoutMs: safeTimeoutMs,
-            predicate: () => !el.seeking,
+            ...(alreadySeeking ? { predicate: () => !el.seeking } : {}),
         });
-        if (!alreadySeeking && !safeSetMediaTime(el, safeTarget)) {
-            attemptAc.abort();
-            return false;
+        if (!alreadySeeking) {
+            if (!safeSetMediaTime(el, safeTarget)) {
+                attemptAc.abort();
+                return false;
+            }
+            const durNow = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : undefined;
+            const clampedNow = durNow !== undefined && safeTarget >= durNow - safeTolerance && Math.abs(el.currentTime - durNow) <= Math.max(0.1, safeTolerance);
+            if (!el.seeking && !el.error && (Math.abs(el.currentTime - safeTarget) <= safeTolerance || clampedNow)) {
+                attemptAc.abort();
+                return true;
+            }
         }
         await waitPromise;
         attemptAc.abort();

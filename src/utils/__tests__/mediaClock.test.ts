@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { roundUs } from "@/utils/primitives";
 import {
     createDefaultVideoDraft,
     frameDurationSec,
@@ -144,7 +145,6 @@ describe("mediaClock — rational broadcast FPS & frame-grid timing", () => {
     });
 
     it("steps quarter-frames exactly on rational grids and snaps back on ±1 frame", () => {
-        const roundUs = (v: number) => Math.round(v * 1_000_000) / 1_000_000;
         for (const fps of [{ num: 24000, den: 1001 }, { num: 30, den: 1 }, { num: 60, den: 1 }]) {
             const start = frameToTime(100, fps);
             let cur = start;

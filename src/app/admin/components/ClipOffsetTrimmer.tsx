@@ -6,14 +6,13 @@ import {
     clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput,
     rationalFromFloat, rationalToFloat, stepFrame, stepSubFrame, type SourceFrameIndex,
 } from "@/types/news";
+import { roundUs } from "@/utils/primitives";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { setTextFast } from "../utils/domUtils";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 
 type NudgeSpec = readonly [label: string, kind: 'frame' | 'subframe', delta: number, title: string];
-
-const roundUs = (v: number): number => Math.round(v * 1_000_000) / 1_000_000;
 
 const formatExactTimeTooltip = (sec: number, fpsFloat: number, label: string): string => {
     const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
@@ -28,7 +27,7 @@ const formatExactTimeTooltip = (sec: number, fpsFloat: number, label: string): s
 /** Shared Hook / Re-Hook glyph using the native Segoe UI Emoji PNG for desktop/mobile parity. */
 export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = ({ role, className }) => (
     <span className={className ? `tpe-hook-glyph ${className}` : "tpe-hook-glyph"} data-role={role}>
-        <Image src="/assets/icons/hook-emoji.png" alt="" aria-hidden="true" width={16} height={16} unoptimized draggable={false} className="tpe-hook-glyph-img" />
+        <Image src="/assets/icons/hook-emoji.png" alt="" aria-hidden="true" width={16} height={16} draggable={false} className="tpe-hook-glyph-img" />
     </span>
 );
 
@@ -65,15 +64,18 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
 }) => {
     const startSetSpanRef = useRef<HTMLSpanElement>(null);
     const endSetSpanRef = useRef<HTMLSpanElement>(null);
-    useLiveClockEffect(isPlaying, liveClock, () => {
-        const liveMedia = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
-        const formatted = formatTimecode(liveMedia);
-        setTextFast(startSetSpanRef.current, `🎯 ${CLIP_META[mode].startCta} (${formatted})`);
-        setTextFast(endSetSpanRef.current, `🎯 SET END (${formatted})`);
-    });
+    const lastTcRef = useRef("");
     const [side, setSide] = useState<'start' | 'end'>('start');
     const isStart = side === 'start';
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
+    useLiveClockEffect(isPlaying && (!isStart || !hasOffset), liveClock, () => {
+        const liveMedia = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
+        const formatted = formatTimecode(liveMedia);
+        if (formatted === lastTcRef.current) return;
+        lastTcRef.current = formatted;
+        setTextFast(startSetSpanRef.current, `🎯 ${CLIP_META[mode].startCta} (${formatted})`);
+        setTextFast(endSetSpanRef.current, `🎯 SET END (${formatted})`);
+    });
     const safeOffset = hasOffset ? Math.max(0, clipStartOffset) : 0;
     const safeMediaStart = typeof mediaStart === "number" && Number.isFinite(mediaStart) && mediaStart >= 0 ? mediaStart : safeOffset;
     const safeDuration = Number.isFinite(sceneDuration) && sceneDuration > 0 ? sceneDuration : 2;

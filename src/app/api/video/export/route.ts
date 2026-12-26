@@ -38,7 +38,11 @@ const withDemuxHeadroom = (start: number, take: number, srcDur: number): string 
 const badRequest = (error: string) => jsonNoStore({ error }, 400);
 
 const probeVideoInfo = async (filePath: string, signal?: AbortSignal) => {
-    const { durationSec, hasAudio, mediaInfo } = await probeMediaFile(filePath, { signal });
+    const probe = await probeMediaFile(filePath, { signal });
+    if (!probe.probeOk) {
+        throw new HttpRouteError(probe.probeError ? `Unable to inspect media: ${probe.probeError}` : "Unable to inspect media file.", 422);
+    }
+    const { durationSec, hasAudio, mediaInfo } = probe;
     const rational = mediaInfo.fpsNum && mediaInfo.fpsDen
         ? { num: mediaInfo.fpsNum, den: mediaInfo.fpsDen }
         : rationalFromFloat(mediaInfo.exactFps || 30, 30);
@@ -64,10 +68,19 @@ export async function GET(request: Request) {
     const id = extractIngestMediaId(request.url) || "";
     if (!SAFE_EXPORT_ID_RE.test(id)) return badRequest("Invalid export id");
     const filePath = path.join(CACHE_DIR, path.basename(id));
-    const stat = await fs.promises.stat(filePath).catch(() => null);
-    if (!stat?.isFile()) return jsonNoStore({ error: "Export file not found or already downloaded" }, 404);
+    const servingPath = `${filePath}.serving`;
+    try {
+        await fs.promises.rename(filePath, servingPath);
+    } catch {
+        return jsonNoStore({ error: "Export file not found or already downloaded" }, 404);
+    }
+    const stat = await fs.promises.stat(servingPath).catch(() => null);
+    if (!stat?.isFile()) {
+        await fs.promises.unlink(servingPath).catch(() => {});
+        return jsonNoStore({ error: "Export file not found or already downloaded" }, 404);
+    }
 
-    return new Response(createFileWebStream(filePath, { unlinkOnClose: true }), {
+    return new Response(createFileWebStream(servingPath, { unlinkOnClose: true }), {
         status: 200,
         headers: {
             "Content-Type": "video/mp4",
@@ -444,8 +457,8 @@ export async function POST(request: Request) {
                             }
                         } else {
                             args.push("-fflags", "+genpts+discardcorrupt", "-stream_loop", "-1", "-i", srcPath);
-                            loopTrim = `trim=start=${rawStart.toFixed(6)}:duration=${dur.toFixed(6)},`;
-                            aLoopTrim = `atrim=start=${rawStart.toFixed(6)}:duration=${dur.toFixed(6)},`;
+                            loopTrim = `trim=start=${rawStart.toFixed(6)}:duration=${(dur + DEMUX_HEADROOM_SEC).toFixed(6)},`;
+                            aLoopTrim = `atrim=start=${rawStart.toFixed(6)}:duration=${(dur + DEMUX_HEADROOM_SEC).toFixed(6)},`;
                         }
                     } else {
                         args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, dur, srcInfo.duration), "-i", srcPath);
@@ -669,13 +682,13 @@ export async function POST(request: Request) {
                 try {
                     const { outPath, exportId, sizeBytes } = await runExportPipeline(streamSignal, (evt) => send(evt));
                     if (!streamSignal.aborted) {
-                        send({
+                        const sent = send({
                             stage: "DOWNLOADING BROADCAST MP4...",
                             percent: 95,
                             downloadUrl: `/api/video/export?id=${encodeURIComponent(exportId)}`,
                             sizeBytes,
                         });
-                        if (!streamSignal.aborted) detachOutputFromCleanup(outPath);
+                        if (sent && !streamSignal.aborted) detachOutputFromCleanup(outPath);
                     }
                 } catch (err) {
                     if (!streamSignal.aborted) {

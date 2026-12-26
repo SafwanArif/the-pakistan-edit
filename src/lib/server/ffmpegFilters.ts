@@ -289,7 +289,7 @@ export const buildSceneFramingPlan = (
     return { posXExpr, panYExpr, zoomExpr, staticZoomFactor, scale45Info, boxHInfo, topYInfo };
 };
 
-const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
+import { URDU_SCRIPT_RE } from "@/utils/primitives";
 const BIDI_WEAK_PREFIX_RE = /^\s*[\d\u0660-\u0669\u06F0-\u06F9\-–—•+("'\[]/;
 
 const ASS_BACKDROP_PRESETS: Record<SubtitleBackdropId, readonly [string, string, number, number, number]> = {

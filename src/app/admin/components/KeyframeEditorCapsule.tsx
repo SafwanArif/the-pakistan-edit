@@ -3,7 +3,7 @@
 import React, { useRef, useState } from "react";
 import { getNativeFrameInfo, stepTimelineToNativeFrame, type VideoDraft, type VideoKeyframe } from "@/types/news";
 import { downloadKeyframesJsonFile, parseKeyframesJson } from "@/utils/videoKeyframes";
-import { hidePopover, useNativePopover } from "./EditorialTools";
+import { useNativePopover } from "./EditorialTools";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
 const SNAP_MODE_OPTIONS = [
@@ -65,11 +65,10 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
     onImportKeyframes,
     onFramingSliderChange,
 }) => {
-    const deleteMenuRef = useRef<HTMLDivElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const deleteMenu = useNativePopover();
     const [importStatus, setImportStatus] = useState<{ error?: string; notice?: string } | null>(null);
-    const hideDeleteMenu = () => hidePopover(deleteMenuRef.current);
+    const hideDeleteMenu = deleteMenu.hide;
 
     const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const input = e.currentTarget;
@@ -259,7 +258,6 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
                     ✕
                 </button>
                 <div
-                    ref={deleteMenuRef}
                     id={deleteMenu.popoverId}
                     popover="auto"
                     role="menu"

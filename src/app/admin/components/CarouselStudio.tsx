@@ -37,7 +37,7 @@ const CarouselProgressBar: React.FC<{ totalSteps: number; safeStep: number; iner
 
 /** Isolated Carousel Studio root — hydrates Carousel state on demand and lazy-loads `exportEngine` on export. */
 export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode; onModeChange: (mode: PostMode) => void }) {
-    const { exportStatus, isExporting, cancelExport, showStatus, runExport } = useExportController();
+    const { exportStatus, isExporting, cancelExport, closeExport, showStatus, runExport } = useExportController();
     const { isMounted, currentStep, setCurrentStep, activeDraft, updateDraft, resetState, undo, redo, canUndo, canRedo } = useEditorialState();
 
     const totalSteps = 2 + (activeDraft.extraSlides?.length || 0);
@@ -70,14 +70,12 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
     return (
         <>
             <header className="command-ribbon" inert={isModalOpen}>
-                <div className="tpe-flex-row">
-                    <DraftForm draft={activeDraft} onChange={updateDraft} onSubmit={handleExportBatch} step={safeStep} setStep={setCurrentStep} onReset={resetState} isExporting={isExporting} mode={mode} onModeChange={onModeChange} />
-                </div>
+                <DraftForm draft={activeDraft} onChange={updateDraft} onSubmit={handleExportBatch} step={safeStep} setStep={setCurrentStep} onReset={resetState} isExporting={isExporting} mode={mode} onModeChange={onModeChange} />
             </header>
 
             <CarouselProgressBar totalSteps={totalSteps} safeStep={safeStep} inert={isModalOpen} onSelectStep={handleSelectStep} />
 
-            {exportStatus && <ExportOverlay status={exportStatus.status} percent={exportStatus.percent} detail={exportStatus.detail} onClose={cancelExport} onCancel={cancelExport} />}
+            {exportStatus && <ExportOverlay status={exportStatus.status} percent={exportStatus.percent} detail={exportStatus.detail} onClose={closeExport} onCancel={cancelExport} />}
 
             <main className="sandbox-grid" inert={isModalOpen}>
                 <OmniPreviewGrid draft={activeDraft} currentStep={safeStep} />

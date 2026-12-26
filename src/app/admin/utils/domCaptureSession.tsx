@@ -51,7 +51,7 @@ const getNodeFontSignature = (root: HTMLElement): string => {
     };
     collect(root);
     for (const child of root.querySelectorAll<HTMLElement>("*")) collect(child);
-    return Array.from(fonts).sort().join("|");
+    return [...fonts].toSorted().join("|");
 };
 
 /** Waits deterministically for React 19 commit, decoded `<img>` bitmaps, and paint frames (`P130`, `P144`, `P152`, `P159`). */
@@ -65,27 +65,30 @@ const waitForCaptureReady = async (node: HTMLElement, expectedSeq: number, signa
     const images = Array.from(node.querySelectorAll("img"));
     if (images.length > 0) {
         await new Promise<void>((resolve, reject) => {
+            const localAc = new AbortController();
+            const combined = signal
+                ? AbortSignal.any([signal, localAc.signal, AbortSignal.timeout(8000)])
+                : AbortSignal.any([localAc.signal, AbortSignal.timeout(8000)]);
             let settled = false;
             let loaded = 0;
             const finish = (err?: unknown) => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
-                signal?.removeEventListener("abort", onAbort);
-                for (const img of images) { img.onload = null; img.onerror = null; }
+                localAc.abort();
                 if (err !== undefined) reject(err);
                 else resolve();
             };
-            const onAbort = () => finish(new DOMException("Export cancelled", "AbortError"));
-            const timer = setTimeout(() => finish(), 8000);
-            signal?.addEventListener("abort", onAbort, { once: true });
+            combined.addEventListener("abort", () => {
+                if (signal?.aborted) finish(new DOMException("Export cancelled", "AbortError"));
+                else finish();
+            }, { once: true });
 
             const check = () => { if (++loaded >= images.length) finish(); };
             for (const img of images) {
                 if (img.complete) decodeImageThen(img, check);
                 else {
-                    img.onload = () => decodeImageThen(img, check);
-                    img.onerror = check;
+                    img.addEventListener("load", () => decodeImageThen(img, check), { once: true, signal: combined });
+                    img.addEventListener("error", check, { once: true, signal: combined });
                 }
             }
         });

@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { createDefaultDraft, getSlideCount } from "@/types/carousel";
 import {
     buildSrtContent,
     clamp,
-    createDefaultDraft,
     createDefaultVideoDraft,
     DEFAULT_STAR_CUES,
     ensureUniqueSceneIds,
     getDefaultVideoFraming,
     getMediaSubtitleTimelineTime,
-    getSlideCount,
     getTimelineStructure,
     getTopBoxOffsetY,
     interpolateKeyframeInto,

@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useRef } from "react";
+import React from "react";
 import type { TimelineScene } from "@/types/news";
 import { UploadIcon } from "@/components/icons/TPEIcons";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { isSafeMediaUrl, stopEventPropagation } from "../utils/domUtils";
-import { hidePopover, useNativePopover } from "./EditorialTools";
+import { useNativePopover } from "./EditorialTools";
 
 const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (nextUrl: string | undefined) => void }> = ({ value, sceneId, onCommit }) => {
     const buffered = useBufferedInput({
@@ -49,7 +49,6 @@ export const SceneMediaOverridePopover: React.FC<SceneMediaOverridePopoverProps>
     onSceneMediaUpload,
 }) => {
     const mediaPop = useNativePopover();
-    const mediaPopRef = useRef<HTMLDivElement>(null);
 
     return (
         <>
@@ -67,7 +66,6 @@ export const SceneMediaOverridePopover: React.FC<SceneMediaOverridePopoverProps>
                 <UploadIcon width={12} height={12} />
             </button>
             <div
-                ref={mediaPopRef}
                 id={mediaPop.popoverId}
                 popover="auto"
                 role="dialog"
@@ -102,7 +100,7 @@ export const SceneMediaOverridePopover: React.FC<SceneMediaOverridePopoverProps>
                                 aria-label="Revert to master clip"
                                 onClick={() => {
                                     onUpdateScene(idx, { mediaUrl: undefined, mediaName: undefined, muteAudio: undefined, ...(hasVideo ? { mediaType: 'video' } : {}) });
-                                    hidePopover(mediaPopRef.current);
+                                    mediaPop.hide();
                                 }}
                                 className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn"
                                 data-size="xs"
@@ -136,7 +134,7 @@ export const SceneMediaOverridePopover: React.FC<SceneMediaOverridePopoverProps>
                                 const f = e.target.files?.[0];
                                 if (f) {
                                     onSceneMediaUpload(idx, f);
-                                    hidePopover(mediaPopRef.current);
+                                    mediaPop.hide();
                                 }
                                 e.target.value = '';
                             }}

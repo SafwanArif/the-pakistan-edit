@@ -1,7 +1,6 @@
 import type { TimelineScene, VideoDraft } from "../types/news";
-import { clamp, finiteOr, floor1, safeNonNeg, safePosDur } from "./primitives";
-
-export { clamp, finiteOr };
+import { dedupeId } from "./idUtils";
+import { finiteOr, floor1, safeNonNeg, safePosDur } from "./primitives";
 
 export const createDefaultTimelineScenes = (): TimelineScene[] => [
     { id: "scene-1", title: "==THE STATE BANK== ANNOUNCES NEW DIGITAL POLICY", subtitle: "Key decisions ratified by the executive council today in Islamabad.", duration: 4, mediaType: "video", fadeOut: true },
@@ -72,11 +71,8 @@ export const getVisibleSceneCount = (scenes?: readonly TimelineScene[]): number 
 
 export const getLastVisibleScene = (scenes?: readonly TimelineScene[]): { scene: TimelineScene; idx: number } | undefined => {
     if (!scenes?.length) return undefined;
-    for (let i = scenes.length - 1; i >= 0; i--) {
-        const sc = scenes[i];
-        if (sc && !sc.hidden) return { scene: sc, idx: i };
-    }
-    return undefined;
+    const idx = scenes.findLastIndex((sc) => Boolean(sc && !sc.hidden));
+    return idx >= 0 ? { scene: scenes[idx]!, idx } : undefined;
 };
 
 export const EXPORT_MAX_SCENE_DURATION_SEC = 300;
@@ -110,7 +106,7 @@ const computeTimelineStructure = (scenes: readonly TimelineScene[]) => {
     };
 };
 
-export const getTimelineStructure = (scenes: TimelineScene[] = []) => {
+export const getTimelineStructure = (scenes: readonly TimelineScene[] = []) => {
     const cached = timelineStructCache.get(scenes);
     if (cached) return cached;
     const computed = computeTimelineStructure(scenes);
@@ -272,7 +268,7 @@ export const resolveEffectiveHeadingScene = (
     return sc;
 };
 
-export const getSceneRoleLabel = (scenes: TimelineScene[] = [], idx: number): string => {
+export const getSceneRoleLabel = (scenes: readonly TimelineScene[] = [], idx: number): string => {
     if (idx === 0) return "01. HOOK";
     const pad = String(idx + 1).padStart(2, "0");
     const { hasReHook, storyIdx } = getTimelineStructure(scenes);
@@ -291,10 +287,7 @@ export const ensureUniqueSceneIds = (scenes: TimelineScene[]): TimelineScene[] =
     const usedIds = new Set<string>();
     return scenes.map((s, idx) => {
         const cleanId = typeof s.id === "string" ? s.id.trim() : "";
-        let id = cleanId && !usedIds.has(cleanId) ? cleanId : `scene-${idx + 1}`;
-        let suffix = 2;
-        while (usedIds.has(id)) id = `scene-${idx + 1}-${suffix++}`;
-        usedIds.add(id);
+        const id = dedupeId(usedIds, cleanId && !usedIds.has(cleanId) ? cleanId : undefined, `scene-${idx + 1}`);
         return id === s.id ? s : { ...s, id };
     });
 };

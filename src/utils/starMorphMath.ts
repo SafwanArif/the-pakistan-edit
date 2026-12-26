@@ -55,7 +55,7 @@ const getSortedCues = (cues: readonly StarSpinCue[]): readonly StarSpinCue[] => 
     for (let i = 1; i < cues.length; i++) {
         if (cues[i]!.time < cues[i - 1]!.time) { isSorted = false; break; }
     }
-    const result = isSorted ? cues : cues.slice().sort((a, b) => a.time - b.time);
+    const result = isSorted ? cues : cues.toSorted((a, b) => a.time - b.time);
     sortedCuesCache.set(cues, result);
     return result;
 };
@@ -68,14 +68,13 @@ export const getWordmarkSheenState = (
 ): { progress: number; direction: SheenDirection } => {
     if (!Number.isFinite(elapsed) || !sheenCues?.length) return { progress: -1, direction: fallbackDir };
     const ordered = getSortedCues(sheenCues);
-    for (let i = ordered.length - 1; i >= 0; i--) {
-        const cue = ordered[i]!;
+    const hit = ordered.findLast((cue) => {
         const local = elapsed - cue.time;
-        if (local >= 0 && local < WORDMARK_SHEEN_DURATION) {
-            return { progress: easeInOutCubic(local / WORDMARK_SHEEN_DURATION), direction: cue.direction ?? fallbackDir };
-        }
-    }
-    return { progress: -1, direction: fallbackDir };
+        return local >= 0 && local < WORDMARK_SHEEN_DURATION;
+    });
+    return hit
+        ? { progress: easeInOutCubic((elapsed - hit.time) / WORDMARK_SHEEN_DURATION), direction: hit.direction ?? fallbackDir }
+        : { progress: -1, direction: fallbackDir };
 };
 
 interface EmblemCueState {
@@ -317,9 +316,9 @@ export const getLogoEmblemState = (elapsed: number, cfg?: LogoMotionConfig): Emb
     const total = getCueTotalDuration(morphDur, holdDur, sequence);
 
     const ordered = getSortedCues(cues);
-    for (let i = ordered.length - 1; i >= 0; i--) {
-        const local = elapsed - ordered[i]!.time;
-        if (local >= 0.005 && local < total) return evaluateEmblemCue(local, morphDur, holdDur, spinMode, sequence, holdFeel);
-    }
-    return REST_CUE_STATE;
+    const hit = ordered.findLast((cue) => {
+        const local = elapsed - cue.time;
+        return local >= 0.005 && local < total;
+    });
+    return hit ? evaluateEmblemCue(elapsed - hit.time, morphDur, holdDur, spinMode, sequence, holdFeel) : REST_CUE_STATE;
 };

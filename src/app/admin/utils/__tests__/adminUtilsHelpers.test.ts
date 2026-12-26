@@ -1,13 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { createDefaultDraft, createDefaultVideoDraft, getVideoHeadingScrim, resolveHeadingScrim } from "@/types/news";
+import { describe, expect, it, vi } from "vitest";
+import { createDefaultDraft, resolveHeadingScrim } from "@/types/carousel";
+import { createDefaultVideoDraft, getVideoHeadingScrim } from "@/types/news";
 import { concatBytes, makeBox, makeHdlr } from "@/test/fixtures";
 import { DraftResolver, getEffectiveSlideAsset } from "../carouselDataAccessors";
 import { VideoDraftResolver } from "../videoDataAccessors";
-import { isSafeMediaUrl, wrapSelectionWithSyntax } from "../domUtils";
+import { blurOnEnter, blurOnSingleLineEnter, handleTabKeyDown, isSafeMediaUrl, wrapSelectionWithSyntax } from "../domUtils";
 import { consumeNdjsonStream } from "../ndjsonStream";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../keyframeTelemetry";
-import { getAnchorKeyword, sanitize } from "../textUtils";
-import { extractIngestMediaId } from "@/utils/idUtils";
+import { applySubtitleTrackStyle, applyTrackLanguageStyle } from "../subtitleDraftMutations";
+import { getAnchorKeyword, sanitize, stripEditorialMarkup } from "../textUtils";
+import { dedupeId, extractIngestMediaId, generateShortId, revokeBlobUrl } from "@/utils/idUtils";
 import { parseMoovBuffer } from "../clientMediaInspector";
 import { resolveSlashBaselineY } from "../exportMotionSprites";
 
@@ -70,6 +72,7 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         expect(getAnchorKeyword("پاکستان معیشت کی تازہ صورتحال")).toBe("news");
         expect(sanitize("  Hello — World!  ")).toBe("hello-world");
         expect(sanitize("  Karachi!! 2027--Brief ")).toBe("karachi-2027-brief");
+        expect(stripEditorialMarkup("==Shahid== *Khan* **CEO**")).toBe("Shahid Khan CEO");
     });
 
     it("parseMoovBuffer swaps tkhd dimensions for ±90° portrait iPhone/Android rotation matrices (P143)", () => {
@@ -116,51 +119,34 @@ describe("admin/utils Batch 5 hardened helpers", () => {
 
     it("wrapSelectionWithSyntax ignores empty selection, distinguishes * vs **, and guards multi-span unwrapping", () => {
         const stubEl = { value: "", selectionStart: 0, selectionEnd: 0, focus: () => {}, setSelectionRange: () => {} };
-        const prevDoc = globalThis.document;
-        const prevRaf = globalThis.requestAnimationFrame;
-        const prevCaf = globalThis.cancelAnimationFrame;
-        Object.defineProperty(globalThis, "document", {
-            configurable: true,
-            value: { getElementById: () => stubEl, contains: () => false },
-        });
-        Object.defineProperty(globalThis, "requestAnimationFrame", {
-            configurable: true,
-            value: () => 1,
-        });
-        Object.defineProperty(globalThis, "cancelAnimationFrame", {
-            configurable: true,
-            value: () => {},
-        });
-        try {
-            const run = (value: string, start: number, end: number, delim: string): string | null => {
-                stubEl.value = value;
-                stubEl.selectionStart = start;
-                stubEl.selectionEnd = end;
-                let updated: string | null = null;
-                wrapSelectionWithSyntax("headline", value, delim, delim, (next) => { updated = next; });
-                return updated;
-            };
+        vi.stubGlobal("document", { getElementById: () => stubEl, contains: () => false });
+        vi.stubGlobal("requestAnimationFrame", () => 1);
+        vi.stubGlobal("cancelAnimationFrame", () => {});
 
-            // Empty selection is a no-op
-            expect(run("hello world", 5, 5, "**")).toBeNull();
-            expect(run("hello world", 5, 5, "==")).toBeNull();
+        const run = (value: string, start: number, end: number, delim: string): string | null => {
+            stubEl.value = value;
+            stubEl.selectionStart = start;
+            stubEl.selectionEnd = end;
+            let updated: string | null = null;
+            wrapSelectionWithSyntax("headline", value, delim, delim, (next) => { updated = next; });
+            return updated;
+        };
 
-            // Clicking ITALIC (*) on **bold** adds italic instead of stripping bold
-            expect(run("**bold**", 2, 6, "*")).toBe("***bold***");
-            expect(run("**bold**", 0, 8, "*")).toBe("***bold***");
+        // Empty selection is a no-op
+        expect(run("hello world", 5, 5, "**")).toBeNull();
+        expect(run("hello world", 5, 5, "==")).toBeNull();
 
-            // Single italic still toggles cleanly off (both surrounding and self-wrapped)
-            expect(run("*ital*", 1, 5, "*")).toBe("ital");
-            expect(run("*ital*", 0, 6, "*")).toBe("ital");
+        // Clicking ITALIC (*) on **bold** adds italic instead of stripping bold
+        expect(run("**bold**", 2, 6, "*")).toBe("***bold***");
+        expect(run("**bold**", 0, 8, "*")).toBe("***bold***");
 
-            // Multi-span selection across ==foo== and ==bar== must not corrupt inner delimiters
-            expect(run("==foo== and ==bar==", 0, 19, "==")).toBe("====foo== and ==bar====");
-            expect(run("==foo==", 0, 7, "==")).toBe("foo");
-        } finally {
-            Object.defineProperty(globalThis, "document", { configurable: true, value: prevDoc });
-            Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: prevRaf });
-            Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: prevCaf });
-        }
+        // Single italic still toggles cleanly off (both surrounding and self-wrapped)
+        expect(run("*ital*", 1, 5, "*")).toBe("ital");
+        expect(run("*ital*", 0, 6, "*")).toBe("ital");
+
+        // Multi-span selection across ==foo== and ==bar== must not corrupt inner delimiters
+        expect(run("==foo== and ==bar==", 0, 19, "==")).toBe("====foo== and ==bar====");
+        expect(run("==foo==", 0, 7, "==")).toBe("foo");
     });
 
     it("extracts safe ingest media IDs and falls back to root headline/subtitle when VideoDraftResolver.set has empty scenes", () => {
@@ -207,5 +193,84 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         ac.abort();
         await consumeNdjsonStream(new Response(stream), () => {}, ac.signal);
         expect(cancelled).toBe(true);
+    });
+
+    it("idUtils generates short IDs, deduplicates into seen sets, and revokes only blob URLs", () => {
+        expect(generateShortId()).toMatch(/^[0-9a-f-]{8}$/i);
+
+        const seen = new Set<string>();
+        expect(dedupeId(seen, "clip", "fallback")).toBe("clip");
+        expect(dedupeId(seen, "clip", "fallback")).toBe("clip-2");
+        expect(dedupeId(seen, "  ", "scene-1")).toBe("scene-1");
+        expect(dedupeId(seen, undefined, "scene-1")).toBe("scene-1-2");
+        expect([...seen]).toEqual(["clip", "clip-2", "scene-1", "scene-1-2"]);
+
+        const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+        revokeBlobUrl("https://example.com/a.mp4");
+        revokeBlobUrl(null);
+        expect(revokeSpy).not.toHaveBeenCalled();
+        revokeBlobUrl("blob:http://localhost/abc");
+        expect(revokeSpy).toHaveBeenCalledWith("blob:http://localhost/abc");
+    });
+
+    it("domUtils blur helpers respect IME composition and Shift+Enter, and handleTabKeyDown wraps roving indices", () => {
+        const blur = vi.fn();
+        const preventDefault = vi.fn();
+        const target = { blur } as unknown as HTMLElement;
+
+        blurOnEnter({ key: "Enter", nativeEvent: { isComposing: true }, currentTarget: target });
+        expect(blur).not.toHaveBeenCalled();
+        blurOnEnter({ key: "Enter", nativeEvent: { isComposing: false }, currentTarget: target });
+        expect(blur).toHaveBeenCalledTimes(1);
+
+        blurOnSingleLineEnter({ key: "Enter", shiftKey: true, preventDefault, currentTarget: target });
+        expect(blur).toHaveBeenCalledTimes(1);
+        expect(preventDefault).not.toHaveBeenCalled();
+        blurOnSingleLineEnter({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: false }, preventDefault, currentTarget: target });
+        expect(preventDefault).toHaveBeenCalledTimes(1);
+        expect(blur).toHaveBeenCalledTimes(2);
+
+        const selected: number[] = [];
+        const nav = (key: string, idx: number) =>
+            handleTabKeyDown({ key, preventDefault }, idx, 3, (next) => selected.push(next));
+        nav("ArrowRight", 2);
+        nav("ArrowLeft", 0);
+        nav("Home", 2);
+        nav("End", 0);
+        nav("KeyA", 1);
+        expect(selected).toEqual([0, 2, 0, 2]);
+    });
+
+    it("subtitleDraftMutations syncs Urdu/EN track styles and deletes cleared optional secondary overrides", () => {
+        const base = createDefaultVideoDraft();
+        const urduPrimary = applyTrackLanguageStyle(base, "primary", "ur");
+        expect(urduPrimary.subtitleFont).toBe("noto-nastaliq");
+        expect(urduPrimary.subtitleColor).toBe("green");
+        expect(urduPrimary.subtitleBold).toBe(true);
+
+        const enPrimary = applyTrackLanguageStyle(urduPrimary, "primary", "en");
+        expect(enPrimary.subtitleFont).toBe("plus-jakarta");
+        expect(enPrimary.subtitleColor).toBe("white");
+        expect(enPrimary.subtitleBold).toBe(false);
+
+        const styledSec = applySubtitleTrackStyle(base, "secondary", {
+            enabled: true,
+            position: "bottom",
+            bold: true,
+            ignoreSafeZone: true,
+            offsetYByRatio: { "4:5": -40 },
+            translation: { color: "white" },
+        });
+        expect(styledSec.secondarySubtitles?.ignoreSafeZone).toBe(true);
+        expect(styledSec.secondarySubtitles?.offsetYByRatio).toEqual({ "4:5": -40 });
+
+        const clearedSec = applySubtitleTrackStyle(styledSec, "secondary", {
+            ignoreSafeZone: false,
+            offsetYByRatio: {},
+            translation: {},
+        });
+        expect(clearedSec.secondarySubtitles).not.toHaveProperty("ignoreSafeZone");
+        expect(clearedSec.secondarySubtitles).not.toHaveProperty("offsetYByRatio");
+        expect(clearedSec.secondarySubtitles).not.toHaveProperty("translation");
     });
 });

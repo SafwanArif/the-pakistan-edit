@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import type { Draft } from "@/types/carousel";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
-import { isSafeMediaUrl } from "../utils/domUtils";
+import { blurOnEnter, isSafeMediaUrl } from "../utils/domUtils";
 import { AssetPopoverTray, ImageCreditToolbar, SocialIconBar, SourcePrefixToolbar } from "./EditorialTools";
 
 interface UnifiedAssetToolbarProps {
@@ -88,7 +88,7 @@ export const UnifiedAssetToolbar: React.FC<UnifiedAssetToolbarProps> = ({
                                     value={imageCredit}
                                     onFocus={() => setActiveMetaField("credit")}
                                     onChange={(e) => onChange(DraftResolver.set(creditFieldId, e.target.value, draft))}
-                                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+                                    onKeyDown={blurOnEnter}
                                 />
                             </div>
                         )}
@@ -106,7 +106,7 @@ export const UnifiedAssetToolbar: React.FC<UnifiedAssetToolbarProps> = ({
                                     value={sourceName}
                                     onFocus={() => setActiveMetaField("source")}
                                     onChange={(e) => onChange(DraftResolver.set(sourceFieldId, e.target.value, draft))}
-                                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+                                    onKeyDown={blurOnEnter}
                                 />
                             </div>
                         )}

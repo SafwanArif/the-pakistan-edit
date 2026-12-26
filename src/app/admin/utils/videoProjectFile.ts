@@ -6,12 +6,13 @@ import {
     type VideoDraft,
 } from "@/types/news";
 import { downloadBlob } from "@/utils/downloadBlob";
+import { isPlainRecord, type ParseResult } from "@/utils/primitives";
 import { isSafeMediaUrl } from "./domUtils";
 import { getAnchorKeyword } from "./textUtils";
-import { normalizeHydratedVideoDraft, toPersistableDraft } from "./videoIngestHelpers";
+import { clearMasterMediaFields, normalizeHydratedVideoDraft, stripSceneMediaUrl, toPersistableDraft } from "./videoIngestHelpers";
 
 export const VIDEO_PROJECT_FORMAT = "the-pakistan-edit-video-project" as const;
-export const VIDEO_PROJECT_VERSION = 1 as const;
+export const VIDEO_PROJECT_VERSION = 2 as const;
 export const MAX_VIDEO_PROJECT_BYTES = 10 * 1024 * 1024;
 
 export interface VideoProjectMediaRef {
@@ -47,23 +48,11 @@ const stripTransientBlobUrls = (draft: VideoDraft): VideoDraft => {
     const cleanScenes: TimelineScene[] | undefined = Array.isArray(draft.scenes)
         ? draft.scenes
             .filter((sc): sc is TimelineScene => isPlainRecord(sc))
-            .map((sc) => {
-                if (typeof sc.mediaUrl !== "string" || !sc.mediaUrl.startsWith("blob:")) return sc;
-                const copy = { ...sc };
-                delete copy.mediaUrl;
-                return copy;
-            })
+            .map((sc) => (typeof sc.mediaUrl !== "string" || !sc.mediaUrl.startsWith("blob:") ? sc : stripSceneMediaUrl(sc)))
         : undefined;
+    const baseDraft = isBlobMaster ? clearMasterMediaFields(draft) : { ...draft, videoUrl: rawVideoUrl };
     return {
-        ...draft,
-        videoUrl: isBlobMaster ? "" : rawVideoUrl,
-        ...(isBlobMaster ? {
-            sourceFrameLogUrl: undefined,
-            sourceFrameIndex: undefined,
-            sourceKeyframeTimes: undefined,
-            sourceMediaInfo: undefined,
-            sourceFps: undefined,
-        } : {}),
+        ...baseDraft,
         ...(cleanScenes ? { scenes: cleanScenes } : {}),
     };
 };
@@ -129,9 +118,6 @@ export const downloadVideoProjectFile = (draft: VideoDraft): string => {
     return filename;
 };
 
-const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-    typeof v === "object" && v !== null && !Array.isArray(v);
-
 const sanitizeManifestEntry = (raw: unknown): VideoProjectMediaRef | null => {
     if (!isPlainRecord(raw)) return null;
     if (raw.scope !== "master" && raw.scope !== "scene") return null;
@@ -153,7 +139,7 @@ const sanitizeManifestEntry = (raw: unknown): VideoProjectMediaRef | null => {
 /** Parses and validates a `.tpe.json` Video Studio project file with hydration normalization. */
 export const parseVideoProjectFile = (
     raw: string
-): { ok: true; draft: VideoDraft; mediaManifest: VideoProjectMediaRef[]; savedAt?: string } | { ok: false; error: string } => {
+): ParseResult<{ draft: VideoDraft; mediaManifest: VideoProjectMediaRef[]; savedAt?: string }> => {
     if (typeof raw !== "string" || !raw.trim()) {
         return { ok: false, error: "Project file is empty." };
     }
@@ -173,7 +159,7 @@ export const parseVideoProjectFile = (
         return { ok: false, error: "Unsupported file format (expected a Video .tpe.json project)." };
     }
     if (parsed.version !== VIDEO_PROJECT_VERSION) {
-        return { ok: false, error: `Unsupported project version: ${String(parsed.version)}.` };
+        return { ok: false, error: `Unsupported project version: ${String(parsed.version)} (expected v${VIDEO_PROJECT_VERSION}).` };
     }
     if (!isPlainRecord(parsed.draft)) {
         return { ok: false, error: "Project file is missing the draft timeline state." };

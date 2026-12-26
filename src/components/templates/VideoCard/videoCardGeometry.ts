@@ -1,5 +1,6 @@
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { clamp, evaluateSceneTransition, getActiveSourceCrop, getHeadingOffsetBounds, getTopBoxOffsetY, type DetectedCropRect, type HeadingScrimMode, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
+import type { HeadingScrimMode } from "@/types/carousel";
+import { clamp, evaluateSceneTransition, getActiveSourceCrop, getHeadingOffsetBounds, getTopBoxOffsetY, type DetectedCropRect, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
 
 export interface AmbientCropRect { xFrac: number; wFrac: number; yFrac: number; hFrac: number; }
 export interface ActiveCropMediaBox { left: number; top: number; width: number; height: number; originX: number; originY: number; }
@@ -268,3 +269,17 @@ export const shouldHide45HeadingScrim = (
     if (preset === "bottom") return botInset >= LETTERBOX_SCRIM_CLEAR_PX + Math.max(0, dy);
     return topY >= LETTERBOX_SCRIM_CLEAR_PX + Math.max(0, -dy);
 };
+
+/** Unified 4:5 scrim visibility helper used by preview, export overlay, and 120Hz loop. */
+export const resolve45ScrimState = (
+    is45: boolean,
+    blurEnabled: boolean,
+    scrimMode: HeadingScrimMode,
+    preset: VideoHeadlinePreset,
+    offsetY: number,
+    topY: number,
+    botInset: number
+): { topScrimHidden: boolean; headingScrimHidden: boolean } => ({
+    topScrimHidden: is45 && blurEnabled && topY > 2,
+    headingScrimHidden: shouldHide45HeadingScrim(is45, scrimMode, preset, offsetY, topY, botInset),
+});

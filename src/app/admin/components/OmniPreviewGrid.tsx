@@ -63,12 +63,10 @@ export const OmniPreviewGrid: React.FC<{ draft: Draft; currentStep: number }> = 
         };
 
     return (
-        <div className="tpe-flex-col tpe-omni-shell">
-            <div className="previews-container">
-                {PLATFORM_CONFIGS.map((p) => (
-                    <PreviewItem key={p.id} p={p} displayDraft={displayDraft} currentStep={currentStep} />
-                ))}
-            </div>
+        <div className="previews-container">
+            {PLATFORM_CONFIGS.map((p) => (
+                <PreviewItem key={p.id} p={p} displayDraft={displayDraft} currentStep={currentStep} />
+            ))}
         </div>
     );
 };

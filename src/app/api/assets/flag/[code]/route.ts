@@ -19,18 +19,25 @@ const IMMUTABLE_HEADERS = {
 const toResponseView = (buf: Buffer): Uint8Array<ArrayBuffer> =>
     new Uint8Array(buf.buffer as ArrayBuffer, buf.byteOffset, buf.byteLength);
 
-const resolveFlagCacheDir = async (): Promise<string | null> => {
-    const candidates = [
-        path.join(process.cwd(), ".next", "cache", FLAG_CACHE_DIR_NAME),
-        path.join(os.tmpdir(), FLAG_CACHE_DIR_NAME),
-    ];
-    for (const dir of candidates) {
-        try {
-            await fs.promises.mkdir(dir, { recursive: true });
-            return dir;
-        } catch { /* try next writable cache dir */ }
+let flagCacheDirPromise: Promise<string | null> | null = null;
+const resolveFlagCacheDir = (): Promise<string | null> => {
+    if (!flagCacheDirPromise) {
+        flagCacheDirPromise = (async () => {
+            const candidates = [
+                path.join(process.cwd(), ".next", "cache", FLAG_CACHE_DIR_NAME),
+                path.join(os.tmpdir(), FLAG_CACHE_DIR_NAME),
+            ];
+            for (const dir of candidates) {
+                try {
+                    await fs.promises.mkdir(dir, { recursive: true });
+                    return dir;
+                } catch { /* try next writable cache dir */ }
+            }
+            flagCacheDirPromise = null;
+            return null;
+        })();
     }
-    return null;
+    return flagCacheDirPromise;
 };
 
 /** Serves Apple waving flag PNGs from same-origin disk cache, lazily fetching once from upstream jsDelivr. */
@@ -53,10 +60,11 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
         } catch { /* cache miss */ }
     }
 
-    const fetchSignal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+    const timeoutSignal = AbortSignal.timeout(8000);
+    const fetchSignal = AbortSignal.any([request.signal, timeoutSignal]);
     try {
         let upstream = await fetch(`${APPLE_EMOJI_160_CDN}/${code}.png`, { signal: fetchSignal });
-        if (upstream.status === 404 || !upstream.ok) {
+        if (!upstream.ok) {
             void upstream.body?.cancel().catch(() => {});
             upstream = await fetch(`${APPLE_EMOJI_64_FALLBACK_CDN}/${code}.png`, { signal: fetchSignal });
         }
@@ -82,10 +90,12 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
         try {
             rawArrayBuf = await new Response(limitedStream).arrayBuffer();
         } catch {
+            if (request.signal.aborted) return new Response(null, { status: 499 });
+            if (timeoutSignal.aborted) return jsonNoStore({ error: "Flag fetch timed out" }, 504);
             return jsonNoStore({ error: "Upstream flag exceeds size limit" }, 502);
         }
         const buf = Buffer.from(rawArrayBuf);
-        if (buf.byteLength > MAX_FLAG_PNG_BYTES || !isValidPngBuffer(buf)) {
+        if (!isValidPngBuffer(buf)) {
             return jsonNoStore({ error: "Invalid PNG payload" }, 502);
         }
         const trimmed = trimPngTransparentBorder(buf);
@@ -102,6 +112,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
         return new Response(toResponseView(finalBuf), { status: 200, headers: IMMUTABLE_HEADERS });
     } catch {
         if (request.signal.aborted) return new Response(null, { status: 499 });
-        return jsonNoStore({ error: "Flag fetch timed out" }, 502);
+        if (timeoutSignal.aborted) return jsonNoStore({ error: "Flag fetch timed out" }, 504);
+        return jsonNoStore({ error: "Flag fetch failed" }, 502);
     }
 }

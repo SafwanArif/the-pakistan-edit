@@ -9,7 +9,7 @@ export const VIDEO_GRADE_BOUNDS = {
 
 export const VIDEO_GRADE_PRESETS = [
     {
-        id: "original" as const,
+        id: "original",
         label: "ORIGINAL",
         gradeGamma: 100,
         gradeContrast: 100,
@@ -17,14 +17,21 @@ export const VIDEO_GRADE_PRESETS = [
         title: "Original untouched footage (100% / 100% / 100%)",
     },
     {
-        id: "mobile-pop" as const,
+        id: "mobile-pop",
         label: "MOBILE POP",
         gradeGamma: 106,
         gradeContrast: 105,
         gradeSaturation: 106,
         title: "Mobile Pop: subtle midtone lift (+6%), contrast (+5%), and saturation (+6%) for TikTok/Reels feeds",
     },
-] as const;
+] as const satisfies readonly {
+    id: Exclude<VideoGradePresetId, "custom">;
+    label: string;
+    gradeGamma: number;
+    gradeContrast: number;
+    gradeSaturation: number;
+    title: string;
+}[];
 
 export interface ResolvedVideoGrade {
     gammaPct: number;
@@ -59,9 +66,10 @@ export const getVideoGradePresetId = (
     draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
 ): VideoGradePresetId => {
     const grade = resolveVideoGrade(draft);
-    if (grade.isNeutral) return "original";
-    if (grade.gammaPct === 106 && grade.contrastPct === 105 && grade.saturationPct === 106) return "mobile-pop";
-    return "custom";
+    const match = VIDEO_GRADE_PRESETS.find((p) =>
+        p.gradeGamma === grade.gammaPct && p.gradeContrast === grade.contrastPct && p.gradeSaturation === grade.saturationPct
+    );
+    return match?.id ?? "custom";
 };
 
 export const VIDEO_SHARPEN_BOUNDS = { min: 0, max: 60, default: 0 } as const;

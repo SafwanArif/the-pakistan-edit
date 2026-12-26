@@ -12,6 +12,7 @@ import type {
     VideoDraft,
 } from "../types/news";
 import { clamp, finiteOr, URDU_SCRIPT_RE } from "./primitives";
+import { VIDEO_FORMAT_CONFIGS } from "../config/omnichannel";
 import { resolveHookLinkedScene } from "./sceneTimeline";
 
 export const MIN_PROJECTED_CUE_SEC = 0.05;
@@ -23,7 +24,6 @@ const SUBTITLE_MARGIN_V = {
     "16:9": { bottom: 150, middle: 215, high: 280 },
 } as const;
 
-const SUBTITLE_CANVAS_H: Record<VideoAspectRatio, number> = { "4:5": 1350, "9:16": 1920, "16:9": 1080 };
 const SINGLE_LINE_ANCHOR_PX = 50;
 
 export interface SubtitleVerticalLayout {
@@ -124,7 +124,7 @@ export const getDefaultSubtitleGrow = (aspectRatio?: VideoAspectRatio): Subtitle
 const resolveSubtitleBaseTop = (aspectRatio?: VideoAspectRatio, position?: SubtitlePosition | string, offsetY = 0) => {
     const ratioKey = normalizeRatio(aspectRatio);
     const posKey = normalizePos(position);
-    const canvasH = SUBTITLE_CANVAS_H[ratioKey];
+    const canvasH = VIDEO_FORMAT_CONFIGS[ratioKey].height;
     const baseTop = ratioKey === "4:5"
         ? SUBTITLE_MARGIN_V["4:5"][posKey]
         : canvasH - SUBTITLE_MARGIN_V[ratioKey][posKey] - SINGLE_LINE_ANCHOR_PX;
@@ -144,7 +144,7 @@ export const getSubtitleVerticalLayout = (
     const resolvedGrow: SubtitleGrowDirection = grow === "up" || grow === "down" ? grow : getDefaultSubtitleGrow(ratioKey);
     const isTopAnchored = resolvedGrow === "down";
     const baseBottom = ratioKey === "4:5"
-        ? SUBTITLE_CANVAS_H["4:5"] - SUBTITLE_MARGIN_V["4:5"][posKey] - SINGLE_LINE_ANCHOR_PX
+        ? VIDEO_FORMAT_CONFIGS["4:5"].height - SUBTITLE_MARGIN_V["4:5"][posKey] - SINGLE_LINE_ANCHOR_PX
         : SUBTITLE_MARGIN_V[ratioKey][posKey];
     const baseMargin = isTopAnchored ? baseTop : baseBottom;
     return {

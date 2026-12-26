@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import Image from "next/image";
 import {
     type VideoDraft,
@@ -16,7 +16,7 @@ import {
     getMasterClipDuration,
     getSceneBoundaries,
     getTotalVideoDuration,
-    getHookTransitionFade,
+    evaluateSceneTransition,
     getSceneLocalMediaTime,
     isCustomVideoScene,
     resolveEffectiveHeadingScene,
@@ -67,18 +67,16 @@ import {
     computeFullBleedLayout,
     computeKenBurnsMul,
     computeProgressBarY,
-    getInitialMediaAspect,
     getSceneInitialMediaAspect,
     resolvePresetLayout,
     sanitizeAspect,
     shouldHide45HeadingScrim,
 } from "./videoCardGeometry";
-import { URDU_SCRIPT_RE } from "@/utils/primitives";
+import { isImageMediaUrl, URDU_SCRIPT_RE } from "@/utils/primitives";
 import { useMediaQuery } from "@/app/admin/hooks/useMediaQuery";
 import { classifyPlaybackProfile, extractKeyframeTimesFromFrameIndex } from "@/app/admin/utils/clientMediaInspector";
 import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 
-const IMAGE_URL_RE = /\.(png|jpe?g|webp|gif|svg|avif)(\?.*)?$/i;
 const INGEST_PCT_RE = /(\d{1,3})%/;
 const BG_BLUR_FILTER = 'blur(25px) brightness(0.38) saturate(1.18)';
 
@@ -484,13 +482,12 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const rawGradeId = useId();
     const gradeFilterId = `tpe-grade-${rawGradeId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
     const gradeFilterCss = grade.isNeutral ? undefined : `url(#${gradeFilterId})`;
-    const [mediaNaturalAspect, setMediaNaturalAspect] = useState<number>(() => getInitialMediaAspect(draft));
+    const [detectedMediaAspect, setDetectedMediaAspect] = useState<{ src: string; aspect: number } | null>(null);
     const handleAspectDetected = (aspect: number) => {
         if (!Number.isFinite(aspect) || aspect <= 0) return;
-        setMediaNaturalAspect(aspect);
+        setDetectedMediaAspect({ src: videoSrc, aspect });
         onMediaAspectChange?.(aspect);
     };
-    const safeAspect = sanitizeAspect(mediaNaturalAspect);
 
     const { scene: activeScene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, currentTime);
     const outroAudioCarryActive = isOutro && canCarryOutroAudio(draft);
@@ -499,6 +496,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const resolvedEffectiveMedia = resolveEffectiveSceneMedia(draft.scenes, effectiveMediaScene);
     const hasMedia = Boolean(resolvedEffectiveMedia.mediaUrl || draft.videoUrl);
     const videoSrc = resolvedEffectiveMedia.mediaUrl || draft.videoUrl || "";
+    const mediaNaturalAspect = detectedMediaAspect && detectedMediaAspect.src === videoSrc
+        ? detectedMediaAspect.aspect
+        : getSceneInitialMediaAspect(draft, resolvedEffectiveMedia, effectiveMediaScene);
+    const safeAspect = sanitizeAspect(mediaNaturalAspect);
     const effectiveMuted = draft.isMuted ?? isMuted;
 
     const sceneStart = isOutro ? 0 : (getSceneBoundaries(draft.scenes)[sceneIndex]?.start ?? 0);
@@ -507,7 +508,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const isLiveMediaLoop = isLiveLoopActive && !isOutro;
     const staticFramingTime = isLiveLoopActive ? sceneStart : currentTime;
 
-    const isImage = effectiveMediaScene?.mediaType === 'image' || (Boolean(videoSrc) && (videoSrc.startsWith('data:image') || IMAGE_URL_RE.test(videoSrc)));
+    const isImage = effectiveMediaScene?.mediaType === 'image' || isImageMediaUrl(videoSrc);
     const hasVideoElement = !isImage && hasMedia;
     const isMasterMedia = !resolvedEffectiveMedia.mediaUrl || resolvedEffectiveMedia.mediaUrl === draft.videoUrl;
     const activeCrop = isMasterMedia && !isImage ? getActiveSourceCrop(draft) : undefined;
@@ -574,11 +575,9 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         : videoSrc;
     const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : (isMasterMedia && companionAudioUrl ? companionAudioUrl : videoSrc);
     const standbyVideoSrc = isServerIngest ? appendIngestQuery(previewVideoSrc, 'deck=standby') : previewVideoSrc;
-    const keyframeTimes = useMemo(() => (
-        isMasterMedia
-            ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
-            : undefined
-    ), [isMasterMedia, draft.sourceKeyframeTimes, draft.sourceFrameIndex]);
+    const keyframeTimes = isMasterMedia
+        ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
+        : undefined;
     const useStandbyDeck = hasVideoElement && shouldUseStandbyDeck(draft, isCompactOrTouch);
 
     const {
@@ -627,7 +626,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const progressPercent = clamp((currentTime / (getTotalVideoDuration(draft) || 1)) * 100, 0, 100);
     const pinProgressToCanvas = draft.progressBarAnchor === 'canvas';
     const progressBarY = computeProgressBarY(is916, is45, isOutro, dimensions.height, topOffsetY, containerHeightPx, pinProgressToCanvas);
-    const hookFade = isLiveMediaLoop ? 0 : getHookTransitionFade(draft, currentTime);
+    const hookFade = isLiveMediaLoop ? 0 : evaluateSceneTransition(draft, currentTime).fade;
 
     const coverW = layoutFull?.coverW ?? dimensions.width;
     const coverH = layoutFull?.coverH ?? dimensions.height;
@@ -757,9 +756,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                                 {isImage ? (
                                     <Image
                                         ref={bgBlurImgRef} src={videoSrc} alt="" width={dimensions.width} height={dimensions.height}
-                                        unoptimized loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer"
+                                        loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer"
                                         style={{
                                             ...mediaBoxStyle,
+                                            transformOrigin: 'center top',
                                             left: '25%', width: `${dimensions.width / 2}px`, height: `${H_contain / 2}px`,
                                             filter: BG_BLUR_FILTER,
                                             ...(isLiveMediaLoop ? {} : { transform: `translate3d(${panXShift}px, 0, 0) scale(${effectiveScale * 2.16})` }),
@@ -791,7 +791,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             {isImage ? (
                                 <Image
                                     ref={imageRef} src={videoSrc} alt={headlineText || "Scene visual"} width={dimensions.width} height={dimensions.height}
-                                    unoptimized loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer"
+                                    loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer"
                                     onLoad={(e) => { if (e.currentTarget.naturalWidth && e.currentTarget.naturalHeight) handleAspectDetected(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight); }}
                                     style={activeMediaStyle}
                                 />

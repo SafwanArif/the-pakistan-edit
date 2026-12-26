@@ -31,3 +31,15 @@ export const extractIngestMediaId = (rawUrl?: string | null): string | null => {
     const id = parsed.searchParams.get("id");
     return id && id.length > 0 ? id : null;
 };
+
+/** Returns a unique ID not yet present in `seen`, adding the returned ID into `seen`. */
+export const dedupeId = (seen: Set<string>, raw: unknown, fallback: string): string => {
+    const base = typeof raw === "string" && raw.trim() ? raw.trim() : fallback;
+    let id = base;
+    let suffix = 2;
+    while (seen.has(id)) {
+        id = `${base}-${suffix++}`;
+    }
+    seen.add(id);
+    return id;
+};

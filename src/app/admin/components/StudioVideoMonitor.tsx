@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useLayoutEffect, useMemo } from "react";
+import React, { useState, useRef, useLayoutEffect } from "react";
 import { MonitorHeaderBar } from "./MonitorHeaderBar";
 import {
     type VideoDraft, type VideoAspectRatio, type VideoKeyframe, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe,
@@ -23,6 +23,7 @@ import { useStudioShortcuts } from "../hooks/useStudioShortcuts";
 import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";
 import { StudioFramingControls } from "./StudioFramingControls";
 import { MainTimelineScrubber } from "./MainTimelineScrubber";
+import { HistoryStepButtons } from "./StudioPrimitives";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../utils/keyframeTelemetry";
 
 const findAdjacentTime = (sortedTimes: number[], curT: number, direction: 'prev' | 'next'): number | undefined => {
@@ -164,23 +165,18 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const timelineStruct = getTimelineStructure(draft.scenes);
     const masterClipDur = getMasterClipDuration(draft);
     const sceneBounds = getSceneBoundaries(draft.scenes);
-    const bodyMediaSlices = useMemo(
-        () => getBodyMediaSlices(draft.scenes, masterClipDur),
-        [draft.scenes, masterClipDur]
-    );
+    const bodyMediaSlices = getBodyMediaSlices(draft.scenes, masterClipDur);
     const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
-    const activeSubtitleTimes = useMemo(() => (
-        getTotalSubtitleCount({ scenes: draft.scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles }) > 0
-            ? getActiveSubtitleTimelineTimes({
-                scenes: draft.scenes,
-                subtitles: draft.subtitles,
-                secondarySubtitles: draft.secondarySubtitles,
-                videoDuration: draft.videoDuration,
-                showSubtitles: draft.showSubtitles,
-            } as VideoDraft)
-            : []
-    ), [draft.scenes, draft.subtitles, draft.secondarySubtitles, draft.videoDuration, draft.showSubtitles]);
+    const activeSubtitleTimes = getTotalSubtitleCount({ scenes: draft.scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles }) > 0
+        ? getActiveSubtitleTimelineTimes({
+            scenes: draft.scenes,
+            subtitles: draft.subtitles,
+            secondarySubtitles: draft.secondarySubtitles,
+            videoDuration: draft.videoDuration,
+            showSubtitles: draft.showSubtitles,
+        } as VideoDraft)
+        : [];
     const sortedKeyframes = draft.keyframes?.length ? ensureSortedKeyframes(draft.keyframes) : undefined;
     const sceneStarts = sceneBounds.filter((b) => !b.hidden && b.end > b.start).map((b) => b.start);
     const updateHookTarget = (i: number, nextOffset: number, sourceSceneId?: string) => {
@@ -417,7 +413,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
         }
     };
     const handleScrubberPointerDown = () => beginScrub();
-    const sceneMarkers = useMemo(() => getSceneBoundaries(draft.scenes)
+    const sceneMarkers = getSceneBoundaries(draft.scenes)
         .filter((b) => !b.hidden && b.end > b.start)
         .map((b) => {
             const isReHook = timelineStruct.hasReHook && b.idx === 1;
@@ -429,7 +425,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                 shortLabel: String(b.idx + 1).padStart(2, '0'),
                 color: getSceneRoleColor(b.idx, isReHook, isSetup),
             };
-        }), [draft.scenes, duration, timelineStruct.hasReHook, timelineStruct.storyIdx]);
+        });
 
     const getLiveShortcutTime = () => (!isScrubbing && liveClock ? liveClock.getTime() : activeDisplayTime);
 
@@ -599,7 +595,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                             data-playing={isPlaying}
                             title={isPlaying ? "Pause Video (Spacebar)" : "Play Video (Spacebar)"}
                         >
-                            {isPlaying ? <PauseIcon width={11} height={11} fill="currentColor" aria-hidden="true" /> : <PlayIcon width={11} height={11} fill="currentColor" aria-hidden="true" />}
+                            {isPlaying ? <PauseIcon width={11} height={11} fill="currentColor" /> : <PlayIcon width={11} height={11} fill="currentColor" />}
                         </button>
                         <div aria-live="off" translate="no" className="tpe-flex-row tpe-tabular-nums tpe-transport-readout">
                             <input
@@ -636,30 +632,13 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                             </button>
                         </div>
                         {(onUndo || onRedo) && (
-                            <div className="tpe-flex-row tpe-mode-cluster tpe-transport-history" role="group" aria-label="Video undo and redo">
-                                <button
-                                    type="button"
-                                    aria-label="Undo edit"
-                                    aria-keyshortcuts="Control+Z"
-                                    disabled={!canUndo}
-                                    onClick={onUndo}
-                                    className="tpe-mode-btn tpe-transport-hist-btn"
-                                    title="Undo (Ctrl+Z)"
-                                >
-                                    ↶
-                                </button>
-                                <button
-                                    type="button"
-                                    aria-label="Redo edit"
-                                    aria-keyshortcuts="Control+Shift+Z"
-                                    disabled={!canRedo}
-                                    onClick={onRedo}
-                                    className="tpe-mode-btn tpe-transport-hist-btn"
-                                    title="Redo (Ctrl+Shift+Z)"
-                                >
-                                    ↷
-                                </button>
-                            </div>
+                            <HistoryStepButtons
+                                canUndo={canUndo}
+                                canRedo={canRedo}
+                                onUndo={onUndo}
+                                onRedo={onRedo}
+                                ariaLabel="Video undo and redo"
+                            />
                         )}
                     </div>
                     <div className="tpe-flex-row tpe-transport-volume" data-keep-tool-tab="true" role="group" aria-label="Master volume">
@@ -672,7 +651,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                             data-muted={volumePercent === 0 || undefined}
                             title={volumePercent === 0 ? "Unmute Audio" : "Mute Audio"}
                         >
-                            {volumePercent === 0 ? <VolumeMuteIcon width={12} height={12} aria-hidden="true" /> : <VolumeIcon width={12} height={12} aria-hidden="true" />}
+                            {volumePercent === 0 ? <VolumeMuteIcon width={12} height={12} /> : <VolumeIcon width={12} height={12} />}
                         </button>
                         <input
                             type="range"

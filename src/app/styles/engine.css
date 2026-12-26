@@ -16,10 +16,6 @@
   position: relative;
 }
 
-.command-ribbon > .tpe-flex-row {
-  flex: 1;
-}
-
 .sandbox-grid {
   display: flex;
   flex: 1;
@@ -72,10 +68,10 @@
 .tpe-storyboard-pane {
   container: storyboard / inline-size;
   background: oklch(from var(--ui-bg) l c h / 0.95);
-  width: 420px;
-  min-width: 0;
-  max-width: 460px;
-  height: 100%;
+  inline-size: 420px;
+  min-inline-size: 0;
+  max-inline-size: 460px;
+  block-size: 100%;
   padding: 14px 16px;
   gap: 12px;
   flex-shrink: 0;
@@ -117,7 +113,7 @@
 }
 
 .tpe-monitor-platform-logo-image {
-  width: 52px;
+  inline-size: 52px;
   block-size: 14px;
   display: block;
   object-fit: contain;
@@ -163,7 +159,7 @@
   }
   &[data-tone="crop"] {
     background: oklch(from var(--ui-accent) l c h / 0.08);
-    border: 1px solid oklch(from var(--ui-accent) l c h / 0.45);
+    border: 1px solid var(--ui-accent-border);
     color: var(--ui-text-dim);
     cursor: pointer;
     &:hover {
@@ -205,12 +201,11 @@
 }
 
 .tpe-storyboard-slide {
-  min-width: 0;
+  min-inline-size: 0;
 }
 
 .tpe-mobile-scenes-control,
-.tpe-mobile-scenes-header,
-.tpe-mobile-scenes-backdrop {
+.tpe-mobile-scenes-header {
   display: none;
 }
 
@@ -254,9 +249,9 @@
   }
 
   .tpe-storyboard-pane {
-    width: 100%;
-    max-width: none;
-    height: auto;
+    inline-size: 100%;
+    max-inline-size: none;
+    block-size: auto;
     border-inline-end: 0;
     scrollbar-gutter: auto;
 
@@ -268,7 +263,7 @@
       border: 0;
       border-block-start: 1px solid var(--ui-border);
       color: var(--ui-text);
-      max-height: 72dvh;
+      max-block-size: 72dvh;
       padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
       border-radius: 12px 12px 0 0;
       overflow: hidden auto;
@@ -333,7 +328,7 @@
 
   .tpe-storyboard-slide {
     flex: 0 0 100%;
-    max-width: 100%;
+    max-inline-size: 100%;
     scroll-snap-align: start;
     scroll-snap-stop: always;
   }
@@ -346,7 +341,7 @@
   .tpe-monitor-status-row { gap: 4px; }
   .tpe-mode-cluster.tpe-monitor-aspect-switcher { padding-inline: 2px; }
   .tpe-monitor-platform-logo { padding-inline: 4px; }
-  .tpe-monitor-platform-logo-image { width: 40px; }
+  .tpe-monitor-platform-logo-image { inline-size: 40px; }
   .tpe-mode-btn.tpe-monitor-aspect-button, .tpe-monitor-status-pill { padding-inline: 6px; }
 }
 }

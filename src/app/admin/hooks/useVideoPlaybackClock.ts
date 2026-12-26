@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
     clamp,
     findSubtitleAtMediaTime,
@@ -26,7 +26,8 @@ type VideoPlaybackMode = "play-all" | "loop-angle";
 const resolveActiveSubtitleId = (
     draft: VideoDraft,
     timelineTime: number,
-    sceneState: ReturnType<typeof getActiveSceneAtTime>
+    sceneState: ReturnType<typeof getActiveSceneAtTime>,
+    bounds?: ReturnType<typeof getSceneBoundaries>
 ): string => {
     if (sceneState.isOutro) return "";
     const sc = sceneState.scene;
@@ -39,8 +40,9 @@ const resolveActiveSubtitleId = (
     const show2 = Boolean(cc2Subs.length > 0 && draft.secondarySubtitles && shouldShowSceneSubtitles(sc, draft.secondarySubtitles.enabled !== false, draft.scenes));
     if (!show1 && !show2) return "";
 
+    const sceneBounds = bounds ?? getSceneBoundaries(draft.scenes);
     const mediaTime = customSubSource && sc
-        ? getSceneLocalMediaTime({ ...sc, mediaDuration: customSubSource.mediaDuration }, timelineTime, getSceneBoundaries(draft.scenes)[sceneState.sceneIndex]?.start ?? 0)
+        ? getSceneLocalMediaTime({ ...sc, mediaDuration: customSubSource.mediaDuration }, timelineTime, sceneBounds[sceneState.sceneIndex]?.start ?? 0)
         : wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft));
     const id1 = show1 ? (findSubtitleAtMediaTime(cc1Subs, mediaTime)?.id ?? "") : "";
     const id2 = show2 ? (findSubtitleAtMediaTime(cc2Subs, mediaTime)?.id ?? "") : "";
@@ -80,7 +82,7 @@ export function useVideoPlaybackClock({
     );
 
     const sceneBoundsRef = useRef(getSceneBoundaries(videoDraft.scenes));
-    const rVfcAnchorRef = useRef<{ time: number; perfNow: number } | null>(null);
+    const playbackAnchorRef = useRef<{ time: number; perfNow: number } | null>(null);
     const lockedLoopSceneIdRef = useRef<string | null>(null);
     const lastDiscreteKeyRef = useRef("");
     const currentTimeRef = useRef(currentTime);
@@ -103,23 +105,28 @@ export function useVideoPlaybackClock({
 
     useLayoutEffect(() => {
         sceneBoundsRef.current = getSceneBoundaries(videoDraft.scenes);
+    }, [videoDraft.scenes]);
+
+    useLayoutEffect(() => {
         isPlayingRef.current = isPlaying;
         playbackModeRef.current = playbackMode;
         totalDurationRef.current = totalDuration;
-        currentTimeRef.current = currentTime;
         if (seekNonce !== lastSyncedSeekNonceRef.current) {
             lastSyncedSeekNonceRef.current = seekNonce;
-            rVfcAnchorRef.current = { time: currentTime, perfNow: performance.now() };
+            currentTimeRef.current = currentTime;
+            playbackAnchorRef.current = { time: currentTime, perfNow: performance.now() };
             liveClock.emit(currentTime);
+        } else if (!isPlaying) {
+            currentTimeRef.current = currentTime;
         }
     });
 
-    const lockLoopSceneAt = useCallback((t: number) => {
+    const lockLoopSceneAt = (t: number) => {
         const freshBounds = getSceneBoundaries(videoDraftRef.current.scenes);
         sceneBoundsRef.current = freshBounds;
         const active = freshBounds.find((b) => !b.hidden && t >= b.start && t < b.end);
         lockedLoopSceneIdRef.current = active?.id ?? null;
-    }, [videoDraftRef]);
+    };
 
     const resolveLockedLoopBound = (t: number) => {
         const isValidBound = (b: { hidden?: boolean; start: number; end: number }) => !b.hidden && b.end > b.start;
@@ -136,7 +143,7 @@ export function useVideoPlaybackClock({
     const resetPlaybackState = () => {
         isPlayingRef.current = false;
         currentTimeRef.current = 0;
-        rVfcAnchorRef.current = null;
+        playbackAnchorRef.current = null;
         lockedLoopSceneIdRef.current = null;
         lastDiscreteKeyRef.current = "";
         liveClock.emit(0);
@@ -156,7 +163,7 @@ export function useVideoPlaybackClock({
     // During native video playback, `useSmoothFramingLoop` is the single 120Hz rAF PLL emitting directly to `liveClock`.
     useEffect(() => {
         if (!isPlaying) {
-            rVfcAnchorRef.current = null;
+            playbackAnchorRef.current = null;
             return;
         }
         if (activeSceneHasVideo) return;
@@ -166,7 +173,7 @@ export function useVideoPlaybackClock({
         const initTime = currentTimeRef.current;
         const initScene = getActiveSceneAtTime(videoDraftRef.current, initTime);
         let lastSceneIdx = initScene.sceneIndex;
-        let lastSubId = resolveActiveSubtitleId(videoDraftRef.current, initTime, initScene);
+        let lastSubId = resolveActiveSubtitleId(videoDraftRef.current, initTime, initScene, sceneBoundsRef.current);
 
         const tick = (now: number) => {
             const dt = clamp((now - lastNow) / 1000, 0, 0.05);
@@ -199,12 +206,12 @@ export function useVideoPlaybackClock({
 
             const curDraft = videoDraftRef.current;
             const nextScene = getActiveSceneAtTime(curDraft, resolved);
-            const nextSubId = resolveActiveSubtitleId(curDraft, resolved, nextScene);
+            const nextSubId = resolveActiveSubtitleId(curDraft, resolved, nextScene, sceneBoundsRef.current);
             if (wrapped || nextScene.sceneIndex !== lastSceneIdx || nextSubId !== lastSubId) {
                 lastSceneIdx = nextScene.sceneIndex;
                 lastSubId = nextSubId;
                 if (wrapped) {
-                    rVfcAnchorRef.current = { time: resolved, perfNow: performance.now() };
+                    playbackAnchorRef.current = { time: resolved, perfNow: performance.now() };
                     setSeekNonce((n) => n + 1);
                 }
                 setCurrentTime(resolved);
@@ -216,7 +223,7 @@ export function useVideoPlaybackClock({
         return () => cancelAnimationFrame(animId);
     }, [isPlaying, activeSceneHasVideo, isOutroActive, activeSceneIsImage, liveClock, videoDraftRef]);
 
-    const pause = useCallback(() => {
+    const pause = () => {
         if (!isPlayingRef.current) return;
         const rawPaused = liveClock.getTime();
         const exactPausedTime = Number.isFinite(rawPaused) ? Math.max(0, rawPaused) : currentTimeRef.current;
@@ -225,25 +232,25 @@ export function useVideoPlaybackClock({
         lockedLoopSceneIdRef.current = null;
         isPlayingRef.current = false;
         setIsPlaying(false);
-    }, [liveClock]);
+    };
 
-    const play = useCallback(() => {
+    const play = () => {
         if (isPlayingRef.current) return;
         if (playbackModeRef.current === "loop-angle") {
             lockLoopSceneAt(currentTimeRef.current);
         }
         isPlayingRef.current = true;
         setIsPlaying(true);
-    }, [lockLoopSceneAt]);
+    };
 
-    const togglePlay = useCallback(() => {
+    const togglePlay = () => {
         if (isPlayingRef.current) pause();
         else play();
-    }, [pause, play]);
+    };
 
     const seekTo = (time: number) => {
         const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
-        rVfcAnchorRef.current = { time: safeTime, perfNow: performance.now() };
+        playbackAnchorRef.current = { time: safeTime, perfNow: performance.now() };
         currentTimeRef.current = safeTime;
         if (playbackModeRef.current === "loop-angle") lockLoopSceneAt(safeTime);
         else lockedLoopSceneIdRef.current = null;
@@ -272,18 +279,18 @@ export function useVideoPlaybackClock({
         }
 
         const now = performance.now();
-        const prevAnchor = rVfcAnchorRef.current;
+        const prevAnchor = playbackAnchorRef.current;
         // Widen elapsed clamp to 1.0s so a single 350ms 4K decode hiccup doesn't trigger `isJump` root re-renders (`A17`)
         const expectedT = prevAnchor
             ? prevAnchor.time + clamp((now - prevAnchor.perfNow) / 1000, 0, 1.0)
             : currentTimeRef.current;
         const isJump = Math.abs(safeTime - expectedT) >= 0.35;
-        rVfcAnchorRef.current = { time: safeTime, perfNow: now };
+        playbackAnchorRef.current = { time: safeTime, perfNow: now };
         currentTimeRef.current = safeTime;
 
         const curDraft = videoDraftRef.current;
         const sceneState = getActiveSceneAtTime(curDraft, safeTime);
-        const activeSubId = resolveActiveSubtitleId(curDraft, safeTime, sceneState);
+        const activeSubId = resolveActiveSubtitleId(curDraft, safeTime, sceneState, sceneBoundsRef.current);
         const discreteKey = `${sceneState.sceneIndex}:${sceneState.isOutro ? 1 : 0}:${activeSubId}:${safeTime < 1.8 ? 1 : 0}`;
 
         if (isJump || discreteKey !== lastDiscreteKeyRef.current) {

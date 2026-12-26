@@ -4,7 +4,7 @@ import "./globals.css";
 
 // Disable synthetic Arial/Times fallbacks so Urdu/Arabic glyphs fall straight through to Noto Nastaliq Urdu (400–700)
 const geistSans = Geist({ subsets: ["latin"], variable: "--font-geist-sans", display: "swap", adjustFontFallback: false });
-const plusJakarta = Plus_Jakarta_Sans({ subsets: ["latin"], style: ["normal", "italic"], variable: "--font-plus-jakarta", display: "swap", adjustFontFallback: false });
+const plusJakarta = Plus_Jakarta_Sans({ subsets: ["latin"], style: ["normal", "italic"], variable: "--font-plus-jakarta", display: "swap", preload: false, adjustFontFallback: false });
 const onest = Onest({ subsets: ["latin"], variable: "--font-onest", display: "swap", preload: false, adjustFontFallback: false });
 const dmSans = DM_Sans({ subsets: ["latin"], style: ["normal", "italic"], variable: "--font-dm-sans", display: "swap", preload: false, adjustFontFallback: false });
 const interTight = Inter_Tight({ subsets: ["latin"], style: ["normal", "italic"], variable: "--font-inter-tight", display: "swap", adjustFontFallback: false });
@@ -62,7 +62,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={FONT_VARS} suppressHydrationWarning>
-      <body className={interTight.className} suppressHydrationWarning>
+      <body suppressHydrationWarning>
         {children}
       </body>
     </html>

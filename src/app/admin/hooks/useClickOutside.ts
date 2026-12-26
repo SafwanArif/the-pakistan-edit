@@ -5,15 +5,7 @@ import { hasOpenTopLayer } from "../utils/domUtils";
 
 export type CloseReason = "outside" | "escape";
 
-const escapeStack: Array<() => void> = [];
-const handleGlobalEscape = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || hasOpenTopLayer()) return;
-    if (escapeStack.length === 0) return;
-    e.preventDefault();
-    escapeStack[escapeStack.length - 1]?.();
-};
-
-/** Closes popovers on outside pointerdown or LIFO Escape; attaches zero listeners when disabled. */
+/** Closes popovers on outside pointerdown or Escape; attaches zero listeners when disabled. */
 export const useClickOutside = <T extends HTMLElement = HTMLDivElement>(
     handler: (reason?: CloseReason) => void,
     ignoreSelector?: string,
@@ -31,21 +23,18 @@ export const useClickOutside = <T extends HTMLElement = HTMLDivElement>(
         handler("outside");
     });
 
-    const onEscape = useEffectEvent(() => handler("escape"));
+    const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
+        if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || hasOpenTopLayer()) return;
+        e.preventDefault();
+        handler("escape");
+    });
 
     useEffect(() => {
         if (!enabled) return;
         const ac = new AbortController();
-        const escapeEntry = () => onEscape();
         document.addEventListener("pointerdown", onPointerDown, { signal: ac.signal });
-        if (escapeStack.push(escapeEntry) === 1) document.addEventListener("keydown", handleGlobalEscape);
-
-        return () => {
-            ac.abort();
-            const idx = escapeStack.indexOf(escapeEntry);
-            if (idx !== -1) escapeStack.splice(idx, 1);
-            if (escapeStack.length === 0) document.removeEventListener("keydown", handleGlobalEscape);
-        };
+        document.addEventListener("keydown", onKeyDown, { signal: ac.signal });
+        return () => ac.abort();
     }, [enabled]);
 
     return ref;

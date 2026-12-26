@@ -5,7 +5,7 @@ import { DEFAULT_OUTRO_CTA, DEFAULT_OUTRO_PROMPT, type VideoAspectRatio } from "
 import { TPEVectorLogo, type LogoExportMask, type LogoMotionConfig } from "../TPEVectorLogo";
 import { HighlightedText } from "../NewsCard/HighlightedText";
 
-const URDU_SCRIPT_RE = /[\u0600-\u06FF]/;
+import { URDU_SCRIPT_RE } from "@/utils/primitives";
 const ZERO_LS_STYLE = { "--ls": "0px", letterSpacing: 0 } as React.CSSProperties;
 
 interface VideoOutroCardProps {

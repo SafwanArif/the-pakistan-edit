@@ -2,14 +2,15 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { del } from "idb-keyval";
-import { type PostMode, type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
+import { type PostMode } from "@/types/carousel";
+import { type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
 import { downloadKeyframesJsonFile } from "@/utils/videoKeyframes";
 import { isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHelpers";
 import { STORAGE_KEYS } from "../utils/storageKeys";
-import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, hidePopover, useNativePopover } from "./EditorialTools";
+import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, useNativePopover } from "./EditorialTools";
 import { CommandRibbonMenu, type CommandHistoryController, type CommandProjectController } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
@@ -37,15 +38,15 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
 
     const exportPop = useNativePopover();
-    const exportMenuRef = useRef<HTMLDivElement>(null);
     const probeAbortRef = useRef<AbortController | null>(null);
     useEffect(() => () => {
         probeAbortRef.current?.abort();
         probeAbortRef.current = null;
     }, []);
+    const { hide: hideExportPop } = exportPop;
     useEffect(() => {
-        if (isExporting) hidePopover(exportMenuRef.current);
-    }, [isExporting]);
+        if (isExporting) hideExportPop();
+    }, [isExporting, hideExportPop]);
 
     const isAnchoredReHook = !isOutro && isSharedReHookScene(draft.scenes, activeSceneIndex);
     const textSceneIndex = isAnchoredReHook ? 0 : activeSceneIndex;
@@ -246,18 +247,18 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         {isExporting ? "EXPORTING..." : "EXPORT"}
                     </button>
 
-                    <div ref={exportMenuRef} id={exportPop.popoverId} popover="auto" role="menu" aria-label="Export options" onToggle={exportPop.onToggle} data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu" style={exportPop.popoverStyle}>
-                        <button type="button" role="menuitem" onClick={() => { hidePopover(exportMenuRef.current); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
+                    <div id={exportPop.popoverId} popover="auto" role="menu" aria-label="Export options" onToggle={exportPop.onToggle} data-anchor-pos="bottom-end" className="tpe-popover-surface tpe-flex-col tpe-export-menu" style={exportPop.popoverStyle}>
+                        <button type="button" role="menuitem" onClick={() => { exportPop.hide(); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
                             🎬 FINAL VIDEO (.MP4)
                         </button>
-                        <button type="button" role="menuitem" onClick={() => { hidePopover(exportMenuRef.current); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
+                        <button type="button" role="menuitem" onClick={() => { exportPop.hide(); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
                             🖼️ PNG OVERLAYS (.ZIP)
                         </button>
                         <button
                             type="button"
                             role="menuitem"
                             disabled={timelineFileCount === 0}
-                            onClick={() => { hidePopover(exportMenuRef.current); downloadAllSrtFiles(draft); }}
+                            onClick={() => { exportPop.hide(); downloadAllSrtFiles(draft); }}
                             className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
                             title={
                                 timelineFileCount > 1
@@ -273,7 +274,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             type="button"
                             role="menuitem"
                             disabled={sourceFileCount === 0}
-                            onClick={() => { hidePopover(exportMenuRef.current); downloadAllSourceSrtFiles(draft); }}
+                            onClick={() => { exportPop.hide(); downloadAllSourceSrtFiles(draft); }}
                             className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
                             title={
                                 sourceFileCount > 1
@@ -285,7 +286,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         >
                             📄 SOURCE SUBTITLES ({sourceFileCount > 1 ? `${sourceFileCount}× .SRT` : ".SRT"})
                         </button>
-                        <button type="button" role="menuitem" disabled={!draft.keyframes?.length} onClick={() => { hidePopover(exportMenuRef.current); downloadKeyframesJsonFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.keyframes?.length ? "Export keyframe curve & SNAP PRE/POST states as reusable .JSON" : "Add camera keyframes first in the Keyframes drawer"}>
+                        <button type="button" role="menuitem" disabled={!draft.keyframes?.length} onClick={() => { exportPop.hide(); downloadKeyframesJsonFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.keyframes?.length ? "Export keyframe curve & SNAP PRE/POST states as reusable .JSON" : "Add camera keyframes first in the Keyframes drawer"}>
                             🎯 KEYFRAMES (.JSON)
                         </button>
                     </div>

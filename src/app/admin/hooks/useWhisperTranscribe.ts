@@ -5,6 +5,7 @@ import {
     applyUrduDefaultsIfTransitioned, createSecondarySubtitleTrackFromPrimary, getSceneRoleLabel,
     type SubtitleSegment, type SubtitleTrackId, type TranscribeLanguageMode, type VideoDraft,
 } from "@/types/news";
+import { isAbortError } from "../utils/exportStatus";
 import { consumeNdjsonStream } from "../utils/ndjsonStream";
 import { useLatestRef } from "./useTimelinePrimitives";
 
@@ -193,7 +194,7 @@ export function useWhisperTranscribe(
                 }
                 if (!excludeRanges && resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
             } catch (err) {
-                if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+                if (controller.signal.aborted || isAbortError(err)) return;
                 setErrorMsg(err instanceof Error ? err.message : "Transcription failed");
             } finally {
                 if (!activeRunRef.current || activeRunRef.current.controller === controller) {

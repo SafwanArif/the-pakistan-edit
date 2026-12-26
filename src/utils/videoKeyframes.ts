@@ -1,8 +1,8 @@
 import { getSplitPrePostThreshold, type RationalFps } from "./mediaClock";
 import type { VideoAspectRatio, VideoDraft, VideoFraming, VideoKeyframe, VideoKeyframeState } from "../types/news";
 import { is45LetterboxZoom } from "./videoFraming";
-import { generateShortId } from "./idUtils";
-import { clamp, finiteOr } from "./primitives";
+import { dedupeId, generateShortId } from "./idUtils";
+import { clamp, finiteOr, isPlainRecord, type ParseResult } from "./primitives";
 import { clampSortedKeyframePreTimes } from "./sceneRipple";
 import { downloadBlob } from "./downloadBlob";
 import { getVideoExportBaseName } from "./subtitleSrt";
@@ -202,9 +202,6 @@ export const downloadKeyframesJsonFile = (draft: Pick<VideoDraft, "aspectRatio" 
     );
 };
 
-const isPlainRecord = (val: unknown): val is Record<string, unknown> =>
-    Boolean(val) && typeof val === "object" && !Array.isArray(val);
-
 const hasForbiddenKey = (obj: Record<string, unknown>): boolean =>
     Object.keys(obj).some((k) => FORBIDDEN_PROTO_KEYS.has(k));
 
@@ -220,7 +217,7 @@ const validateZoom = (val: unknown, aspectRatio: VideoAspectRatio): number | nul
 export const parseKeyframesJson = (
     raw: string,
     opts: { aspectRatio: VideoAspectRatio; maxDuration?: number }
-): { ok: true; keyframes: VideoKeyframe[]; warnings: string[] } | { ok: false; error: string } => {
+): ParseResult<{ keyframes: VideoKeyframe[]; warnings: string[] }> => {
     if (typeof raw !== "string") return { ok: false, error: "Invalid keyframe file." };
     if (raw.length > MAX_KEYFRAMES_JSON_BYTES) return { ok: false, error: "Keyframe .JSON file exceeds 1 MB limit." };
 
@@ -408,11 +405,7 @@ export const sanitizeHydratedKeyframes = (
         const posX = clamp(k.posX, 0, 100);
         const posY = typeof k.posY === "number" && Number.isFinite(k.posY) ? clamp(k.posY, 0, 100) : undefined;
         const panY = typeof k.panY === "number" && Number.isFinite(k.panY) ? clamp(k.panY, 0, 100) : undefined;
-        const rawId = typeof k.id === "string" && k.id.trim() ? k.id.trim() : `kf-${i + 1}`;
-        let id = rawId;
-        let suffix = 2;
-        while (seenIds.has(id)) id = `${rawId}-${suffix++}`;
-        seenIds.add(id);
+        const id = dedupeId(seenIds, k.id, `kf-${i + 1}`);
 
         if (k.easing === "snap") {
             let pre: VideoKeyframeState | undefined;

@@ -3,16 +3,6 @@ import type { VideoAspectRatio } from "../config/omnichannel";
 import { DEFAULT_HEADING_SCRIM, type HeadingScrimMode } from "./carousel";
 
 export type { VideoAspectRatio } from "../config/omnichannel";
-export {
-    DEFAULT_HEADING_SCRIM,
-    createDefaultDraft,
-    getSlideCount,
-    resolveHeadingScrim,
-    type Draft,
-    type HeadingScrimMode,
-    type PostMode,
-    type SlideAsset,
-} from "./carousel";
 
 // ---------------------------------------------------------------------------
 // Video Timeline, Keyframes & Star Motion Domain Types
@@ -94,10 +84,10 @@ export interface SourceMediaInfo {
     width: number; height: number; exactFps: number; nominalFps: number; fpsNum?: number; fpsDen?: number;
     videoCodec?: string; audioCodec?: string; hasAudio?: boolean;
     videoBitrate?: number; isHdr: boolean;
-    audioSampleRate?: number; audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
+    audioChannels?: number; audioDelaySec?: number; avDurationDeltaSec?: number;
     maxGopSec?: number; isVfr?: boolean; isFragmented?: boolean; moovBeforeMdat?: boolean;
     hasPreviewProxy?: boolean;
-    container?: "mp4" | "mov" | "webm" | "mkv" | "unknown"; fileSize?: number;
+    fileSize?: number;
     detectedCrop?: DetectedCropRect;
     cropDetectVersion?: number;
 }
@@ -126,7 +116,7 @@ export interface VideoDraft {
     cropBarTrim?: CropEdgeTrim;
     category: string; headline: string; subtitle?: string;
     sourceName?: string; sourcePrefix?: string; creditName?: string; creditPrefix?: string;
-    aspectRatio: VideoAspectRatio; headlinePreset: VideoHeadlinePreset;
+    aspectRatio: VideoAspectRatio;
     headingPresets?: Partial<Record<VideoAspectRatio, VideoHeadlinePreset>>;
     headingOffsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
     headingScrim?: HeadingScrimMode;
@@ -258,7 +248,7 @@ export const createDefaultVideoDraft = (): VideoDraft => {
         videoUrl: "", videoName: "", category: "BREAKING",
         headline: scenes[0]?.title || "", subtitle: scenes[0]?.subtitle || "",
         sourceName: "", sourcePrefix: "SOURCE:", creditName: "", creditPrefix: "CREDIT:",
-        aspectRatio: "9:16", headlinePreset: "bottom", headingScrim: DEFAULT_HEADING_SCRIM,
+        aspectRatio: "9:16", headingScrim: DEFAULT_HEADING_SCRIM,
         defaultFramingByRatio: {
             "9:16": { zoom: 100, posX: 50, posY: 100 },
             "4:5": { zoom: 0, posX: 50, posY: 50 },

@@ -197,10 +197,10 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (!deepEqual(prev.defaultFramingByRatio, next.defaultFramingByRatio)) {
         return "Default framing updated";
     }
-    if (prev.headlinePreset !== next.headlinePreset
+    if (prev.headingScrim !== next.headingScrim
         || !deepEqual(prev.headingPresets, next.headingPresets)
         || !deepEqual(prev.headingOffsetYByRatio, next.headingOffsetYByRatio)) {
-        return "Heading layout updated";
+        return prev.headingScrim !== next.headingScrim ? "Heading scrim updated" : "Heading layout updated";
     }
     if (Boolean(prev.cropBlackBars) !== Boolean(next.cropBlackBars)) return `Black-bar crop ${next.cropBlackBars ? "ON" : "OFF"}`;
     if (!deepEqual(prev.cropBarTrim, next.cropBarTrim)) return "Crop bar edge trim updated";
@@ -254,16 +254,25 @@ export const pushVideoHistoryEntry = (
 };
 
 const RATIOS: readonly VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
-const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
-    "category", "headline", "subtitle", "sourceName", "sourcePrefix", "creditName", "creditPrefix",
-    "aspectRatio", "headlinePreset", "volume", "isMuted", "normalizeAudio",
-    "gradeGamma", "gradeContrast", "gradeSaturation", "gradeSharpenMode", "gradeSharpen",
-    "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection", "outroAudioCarry", "outroAudioFade", "outroAudioDuration",
-    "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleColor", "subtitleBold", "subtitleGrow", "subtitleSpeakerColor", "subtitleIgnoreSafeZone", "subtitleTranslation",
-    "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
-    "starCues", "sheenCues", "sheenDirection", "starMorphDuration", "starHoldDuration", "starScale",
-    "starSpinMode", "starSequence", "starHoldFeel", "enableAmbientBlur", "cropBlackBars", "cropBarTrim",
-];
+const REVERTABLE_SCALAR_KEY_MAP = {
+    category: true, headline: true, subtitle: true, sourceName: true, sourcePrefix: true, creditName: true, creditPrefix: true,
+    aspectRatio: true, headingScrim: true, volume: true, isMuted: true, normalizeAudio: true,
+    gradeGamma: true, gradeContrast: true, gradeSaturation: true, gradeSharpenMode: true, gradeSharpen: true,
+    enableOutro: true, outroDuration: true, outroCta: true, outroPrompt: true, outroKicker: true, outroFiledUnder: true,
+    outroSheen: true, outroSheenDirection: true, outroAudioCarry: true, outroAudioFade: true, outroAudioDuration: true,
+    showSubtitles: true, subtitlePosition: true, subtitleFontSize: true, subtitleFont: true, subtitleBackdrop: true,
+    subtitleColor: true, subtitleBold: true, subtitleGrow: true, subtitleSpeakerColor: true, subtitleIgnoreSafeZone: true,
+    subtitleTranslation: true,
+    enableMotion: true, enableLogo: true, motionWordmark: true, motionText: true, showProgressBar: true, progressBarAnchor: true,
+    starCues: true, sheenCues: true, sheenDirection: true, starMorphDuration: true, starHoldDuration: true, starScale: true,
+    starSpinMode: true, starSequence: true, starHoldFeel: true, enableAmbientBlur: true, cropBlackBars: true, cropBarTrim: true,
+} satisfies Record<Exclude<keyof VideoDraft,
+    "id" | "videoUrl" | "videoName" | "videoDuration" | "sourceFps" | "sourceMediaInfo" | "sourceFrameLogUrl" | "sourceFrameIndex" | "sourceKeyframeTimes"
+    | "scenes" | "keyframes" | "subtitles" | "secondarySubtitles"
+    | "defaultFramingByRatio" | "headingPresets" | "headingOffsetYByRatio" | "subtitleOffsetYByRatio"
+    | "createdAt" | "updatedAt"
+>, true>;
+const REVERTABLE_SCALAR_KEYS = Object.keys(REVERTABLE_SCALAR_KEY_MAP) as (keyof typeof REVERTABLE_SCALAR_KEY_MAP)[];
 const SCENE_KEY_MAP = {
     title: true, subtitle: true, duration: true, mediaType: true, mediaUrl: true, mediaName: true, mediaDuration: true,
     mediaWidth: true, mediaHeight: true,
@@ -272,6 +281,11 @@ const SCENE_KEY_MAP = {
     headingStart: true, headingEnd: true, headingTransition: true, subtitles: true, secondarySubtitles: true,
 } satisfies Record<Exclude<keyof TimelineScene, "id">, true>;
 const SCENE_KEYS = Object.keys(SCENE_KEY_MAP) as (keyof typeof SCENE_KEY_MAP)[];
+
+const copyKey = <T extends object, K extends keyof T>(target: T, source: T, key: K): void => {
+    if (source[key] === undefined) delete target[key];
+    else target[key] = source[key];
+};
 
 const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[], nextScenes: TimelineScene[]): TimelineScene[] => {
     const prevById = new Map(prevScenes.map((s, idx) => [s.id, { scene: s, idx }]));
@@ -305,10 +319,7 @@ const revertSceneList = (curScenes: TimelineScene[], prevScenes: TimelineScene[]
         if (!pEntry || !ns || deepEqual(pEntry.scene, ns)) return cs;
         const patched: TimelineScene = { ...cs };
         for (const key of SCENE_KEYS) {
-            if (!deepEqual(pEntry.scene[key], ns[key])) {
-                if (pEntry.scene[key] === undefined) delete patched[key];
-                else (patched as unknown as Record<string, unknown>)[key] = pEntry.scene[key];
-            }
+            if (!deepEqual(pEntry.scene[key], ns[key])) copyKey(patched, pEntry.scene, key);
         }
         return patched;
     });
@@ -392,12 +403,8 @@ const revertSecondaryTrack = (
     if (!curSec) return prevSec;
 
     const patched: SecondarySubtitleTrack = { ...curSec };
-    const patchedRec = patched as unknown as Record<string, unknown>;
     for (const key of SECONDARY_TRACK_SCALAR_KEYS) {
-        if (!deepEqual(prevSec[key], nextSec[key])) {
-            if (prevSec[key] === undefined) delete patchedRec[key];
-            else patchedRec[key] = prevSec[key];
-        }
+        if (!deepEqual(prevSec[key], nextSec[key])) copyKey(patched, prevSec, key);
     }
     if (!deepEqual(prevSec.offsetYByRatio, nextSec.offsetYByRatio)) {
         const nextOff = revertRatioMap(curSec.offsetYByRatio, prevSec.offsetYByRatio, nextSec.offsetYByRatio);

@@ -5,9 +5,7 @@ export default function NotFound() {
   return (
     <div className="tpe-landing-shell">
       <main className="tpe-landing-main">
-        <div className="tpe-landing-logo-row">
-          <LandingLogo />
-        </div>
+        <LandingLogo />
 
         <div className="tpe-landing-copy">
           <h1 className="tpe-landing-title">Route Not Found</h1>

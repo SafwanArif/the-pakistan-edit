@@ -1,8 +1,6 @@
-import { createDefaultVideoDraft, type VideoDraft, type VideoFraming } from "@/types/news";
+import { createDefaultVideoDraft, type VideoDraft } from "@/types/news";
 import type { buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
 import type { resolvePlaybackSyncAction } from "@/components/templates/VideoCard/avSyncHelpers";
-
-export const DEFAULT_916_FRAMING: VideoFraming = { zoom: 100, posX: 50, posY: 100 };
 
 export const makeVideoDraft = (overrides: Partial<VideoDraft> = {}): VideoDraft => ({
     ...createDefaultVideoDraft(),
@@ -74,7 +72,7 @@ export const makeMvhd = (timescale: number, duration: number): Uint8Array => {
     return makeBox("mvhd", body);
 };
 
-export const makeTkhd = (width: number, height: number): Uint8Array => {
+const makeTkhd = (width: number, height: number): Uint8Array => {
     const body = new Uint8Array(84);
     const view = new DataView(body.buffer);
     view.setUint32(76, width * 65536, false);
@@ -82,7 +80,7 @@ export const makeTkhd = (width: number, height: number): Uint8Array => {
     return makeBox("tkhd", body);
 };
 
-export const makeMdhd = (timescale: number, duration: number): Uint8Array => {
+const makeMdhd = (timescale: number, duration: number): Uint8Array => {
     const body = new Uint8Array(24);
     const view = new DataView(body.buffer);
     view.setUint32(12, timescale, false);
@@ -96,7 +94,7 @@ export const makeHdlr = (kind: "vide" | "soun"): Uint8Array => {
     return makeBox("hdlr", body);
 };
 
-export const makeVisualStsd = (codec: string, width: number, height: number): Uint8Array => {
+const makeVisualStsd = (codec: string, width: number, height: number): Uint8Array => {
     const entry = new Uint8Array(40);
     const view = new DataView(entry.buffer);
     view.setUint32(0, entry.length, false);
@@ -108,7 +106,7 @@ export const makeVisualStsd = (codec: string, width: number, height: number): Ui
     return makeBox("stsd", header, entry);
 };
 
-export const makeAudioStsd = (codec: string, channels: number, sampleRate: number): Uint8Array => {
+const makeAudioStsd = (codec: string, channels: number, sampleRate: number): Uint8Array => {
     const entry = new Uint8Array(36);
     const view = new DataView(entry.buffer);
     view.setUint32(0, entry.length, false);
@@ -135,6 +133,39 @@ export const makeStss = (indices: number[]): Uint8Array => {
     view.setUint32(4, indices.length, false);
     indices.forEach((idx, i) => view.setUint32(8 + i * 4, idx, false));
     return makeBox("stss", body);
+};
+
+export const makeStsc = (): Uint8Array => {
+    const body = new Uint8Array(20);
+    const view = new DataView(body.buffer);
+    view.setUint32(4, 1, false);
+    view.setUint32(8, 1, false);
+    view.setUint32(12, 1, false);
+    view.setUint32(16, 1, false);
+    return makeBox("stsc", body);
+};
+
+export const makeStsz = (sizes: number[] | number): Uint8Array => {
+    if (typeof sizes === "number") {
+        const body = new Uint8Array(12);
+        const view = new DataView(body.buffer);
+        view.setUint32(4, sizes, false);
+        view.setUint32(8, 1, false);
+        return makeBox("stsz", body);
+    }
+    const body = new Uint8Array(12 + sizes.length * 4);
+    const view = new DataView(body.buffer);
+    view.setUint32(8, sizes.length, false);
+    sizes.forEach((sz, i) => view.setUint32(12 + i * 4, sz, false));
+    return makeBox("stsz", body);
+};
+
+export const makeStco = (offsets: number[]): Uint8Array => {
+    const body = new Uint8Array(8 + offsets.length * 4);
+    const view = new DataView(body.buffer);
+    view.setUint32(4, offsets.length, false);
+    offsets.forEach((off, i) => view.setUint32(8 + i * 4, off, false));
+    return makeBox("stco", body);
 };
 
 export const makeVideoTrak = (

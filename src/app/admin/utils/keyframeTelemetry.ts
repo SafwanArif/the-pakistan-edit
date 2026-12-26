@@ -87,13 +87,12 @@ export function resolveKeyframeJumpStop(
     stops.sort((a, b) => a.time - b.time);
     if (!stops.length) return null;
     if (direction === "prev") {
-        for (let i = stops.length - 1; i >= 0; i--) {
-            const s = stops[i]!;
+        const prev = stops.findLast((s, i) => {
             const nextStop = stops[i + 1];
             const effTol = nextStop ? Math.min(resolvedTol, Math.max(0.001, (nextStop.time - s.time) * 0.45)) : resolvedTol;
-            if (s.time < safeTime - effTol) return s;
-        }
-        return stops[stops.length - 1] ?? null;
+            return s.time < safeTime - effTol;
+        });
+        return prev ?? stops[stops.length - 1] ?? null;
     }
     for (let i = 0; i < stops.length; i++) {
         const s = stops[i]!;

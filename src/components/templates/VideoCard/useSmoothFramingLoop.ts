@@ -350,6 +350,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 lastHeadingVis = "";
                 lastMediaEl = null;
                 lastClipPath = null;
+                lastHeadingScrimEl = null;
                 if (o.clipWrapperRef.current?.style.clipPath) o.clipWrapperRef.current.style.clipPath = "";
                 staticFramingApplied = false;
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, o.is45, true, o.dimensions.height));
@@ -433,6 +434,7 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 lastHasActiveCrop = Boolean(o.hasActiveCrop);
                 lastMediaEl = null;
                 lastClipPath = null;
+                lastHeadingScrimEl = null;
                 staticFramingApplied = false;
                 topWrapCache.el = null;
                 botWrapCache.el = null;
@@ -443,7 +445,8 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
 
             // Skip redundant 120Hz framing geometry math when static video framing is already applied to this element
             const barWrapReady = !o.progressWrapRef?.current || Boolean(o.progressWrapRef.current.style.transform);
-            if (!hasKeyframes && !o.isImage && staticFramingApplied && mediaEl === lastMediaEl && mediaEl.style.transform && barWrapReady) {
+            const headingScrimReady = !o.is45 || !o.headingScrimRef?.current || o.headingScrimRef.current === lastHeadingScrimEl;
+            if (!hasKeyframes && !o.isImage && staticFramingApplied && mediaEl === lastMediaEl && mediaEl.style.transform && barWrapReady && headingScrimReady) {
                 if (o.isCameraGlidingRef) o.isCameraGlidingRef.current = false;
                 return;
             }

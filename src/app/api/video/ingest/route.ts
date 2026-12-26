@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
     assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, buildPreviewProxyFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
-    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
+    createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, HttpRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
     pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, probeMp4EditListPreroll, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
 } from "@/lib/server/videoMedia";
 import { CROP_DETECT_VERSION, LONG_GOP_PROXY_THRESHOLD_SEC, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
@@ -176,12 +176,12 @@ const extractAudioSidecar = async (mp4Path: string, signal?: AbortSignal): Promi
     }
 };
 
-const extractPreviewProxy = async (mp4Path: string, fps: number, hasAudio: boolean, signal?: AbortSignal): Promise<boolean> => {
+const extractPreviewProxy = async (mp4Path: string, fps: number, hasAudio: boolean, isHdr = false, signal?: AbortSignal): Promise<boolean> => {
     if (await resolvePreviewProxy(mp4Path)) return true;
     const proxyPath = `${mp4Path}${PREVIEW_PROXY_SUFFIX}`;
     const tmpPath = `${proxyPath}.tmp-${crypto.randomUUID()}.mp4`;
     try {
-        await spawnExec("ffmpeg", buildPreviewProxyFfmpegArgs(mp4Path, tmpPath, fps, hasAudio), { signal, timeoutMs: 120_000 });
+        await spawnExec("ffmpeg", buildPreviewProxyFfmpegArgs(mp4Path, tmpPath, fps, hasAudio, isHdr), { signal, timeoutMs: 120_000 });
         await fs.promises.rename(tmpPath, proxyPath);
         return true;
     } catch (err) {
@@ -256,25 +256,28 @@ const detectBlackBars = async (
         ? CROPDETECT_SAMPLE_RATIOS.map((r) => Math.max(0, Math.round(durationSec * r * 1000) / 1000))
         : [0];
     const boxes: DetectedCropRect[] = [];
-    await Promise.all(sampleTimes.map(async (t) => {
-        try {
-            await spawnExec("ffmpeg", [
-                "-hide_banner", "-loglevel", "info", "-nostats",
-                "-ss", String(t), "-i", mp4Path,
-                "-an", "-sn", "-dn", "-vframes", "3", "-vf", "cropdetect=limit=24:round=2:reset=0:skip=0",
-                "-f", "null", "-",
-            ], {
-                signal,
-                timeoutMs: 6_000,
-                onStderrLine: (line) => {
-                    const parsed = parseCropdetectBoxes(line);
-                    if (parsed.length) boxes.push(...parsed);
-                },
-            });
-        } catch (err) {
-            if (signal?.aborted) throw err;
-        }
-    }));
+    for (let i = 0; i < sampleTimes.length; i += 3) {
+        const batch = sampleTimes.slice(i, i + 3);
+        await Promise.all(batch.map(async (t) => {
+            try {
+                await spawnExec("ffmpeg", [
+                    "-hide_banner", "-loglevel", "info", "-nostats",
+                    "-ss", String(t), "-i", mp4Path,
+                    "-an", "-sn", "-dn", "-vframes", "3", "-vf", "cropdetect=limit=24:round=2:reset=0:skip=0",
+                    "-f", "null", "-",
+                ], {
+                    signal,
+                    timeoutMs: 6_000,
+                    onStderrLine: (line) => {
+                        const parsed = parseCropdetectBoxes(line);
+                        if (parsed.length) boxes.push(...parsed);
+                    },
+                });
+            } catch (err) {
+                if (signal?.aborted) throw err;
+            }
+        }));
+    }
     return resolveDetectedLetterboxCrop(boxes, srcWidth, srcHeight);
 };
 
@@ -369,7 +372,7 @@ const runLosslessVideoIngest = async (
     let hasPreviewProxy = false;
     if ((gopStats.maxGopSec ?? 0) > LONG_GOP_PROXY_THRESHOLD_SEC) {
         onStage?.("BUILDING FAST-SCRUB PREVIEW (1S GOP)...");
-        hasPreviewProxy = await withExportSlot(() => extractPreviewProxy(outputPath, gopFps, Boolean(mediaInfo.hasAudio), signal), signal);
+        hasPreviewProxy = await withExportSlot(() => extractPreviewProxy(outputPath, gopFps, Boolean(mediaInfo.hasAudio), Boolean(mediaInfo.isHdr), signal), signal);
     }
     return {
         fps: mediaInfo.exactFps,
@@ -382,7 +385,6 @@ const runLosslessVideoIngest = async (
             ...gopStats,
             ...(hasPreviewProxy ? { hasPreviewProxy: true } : {}),
             moovBeforeMdat: true,
-            container: "mp4",
             detectedCrop,
             cropDetectVersion: CROP_DETECT_VERSION,
         },
@@ -559,28 +561,49 @@ const serveFrameIndexRequest = async (request: Request, frameIndexName: string, 
     const mediaId = frameIndexName.endsWith(FRAME_LOG_SUFFIX) ? frameIndexName.slice(0, -FRAME_LOG_SUFFIX.length) : "";
     if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid frame index name" }, 400);
     const fullPath = path.join(CACHE_DIR, path.basename(frameIndexName));
-    const stat = await fs.promises.stat(fullPath).catch(() => null);
-    if (!stat?.isFile()) return jsonNoStore({ error: "Frame index not found" }, 404);
-    const etag = formatMediaEtag(fullPath, stat.size);
-    if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
-        return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+    if (headOnly) {
+        const stat = await fs.promises.stat(fullPath).catch(() => null);
+        if (!stat?.isFile()) return jsonNoStore({ error: "Frame index not found" }, 404);
+        const etag = formatMediaEtag(fullPath, stat.size);
+        if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+            return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+        }
+        return new Response(null, {
+            status: 200,
+            headers: {
+                "Content-Type": "application/json",
+                "Content-Length": String(stat.size),
+                "ETag": etag,
+                "Cache-Control": IMMUTABLE_CACHE_CONTROL,
+            },
+        });
     }
-    const headers = {
-        "Content-Type": "application/json",
-        "Content-Length": String(stat.size),
-        "ETag": etag,
-        "Cache-Control": IMMUTABLE_CACHE_CONTROL,
-    };
-    if (headOnly) return new Response(null, { status: 200, headers });
     try {
-        const contents = await fs.promises.readFile(fullPath, "utf8");
-        return new Response(contents, { headers });
+        const buf = await fs.promises.readFile(fullPath);
+        const etag = formatMediaEtag(fullPath, buf.byteLength);
+        if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+            return new Response(null, { status: 304, headers: { "ETag": etag, "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
+        }
+        return new Response(buf, {
+            headers: {
+                "Content-Type": "application/json",
+                "Content-Length": String(buf.byteLength),
+                "ETag": etag,
+                "Cache-Control": IMMUTABLE_CACHE_CONTROL,
+            },
+        });
     } catch {
         return jsonNoStore({ error: "Frame index not found" }, 404);
     }
 };
 
-const serveWaveformRequest = async (request: Request, mediaId: string): Promise<Response> => {
+const withPinnedCachedVideo = async (
+    request: Request,
+    mediaId: string,
+    logTag: string,
+    fallbackMessage: string,
+    fn: (mp4Path: string, stat: fs.Stats, baseName: string) => Promise<Response>
+): Promise<Response> => {
     const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
     if (blocked) return blocked;
     if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
@@ -588,6 +611,18 @@ const serveWaveformRequest = async (request: Request, mediaId: string): Promise<
     try {
         const baseName = path.basename(mediaId);
         const mp4Path = path.join(CACHE_DIR, baseName);
+        const stat = await fs.promises.stat(mp4Path).catch(() => null);
+        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
+        return await fn(mp4Path, stat, baseName);
+    } catch (error) {
+        return handleRouteError(request, error, logTag, fallbackMessage);
+    } finally {
+        unpin();
+    }
+};
+
+const serveWaveformRequest = (request: Request, mediaId: string): Promise<Response> =>
+    withPinnedCachedVideo(request, mediaId, "WAVEFORM_EXTRACT_ERROR", "Waveform extraction failed", async (mp4Path, _stat, baseName) => {
         const frameIndexPath = path.join(CACHE_DIR, `${baseName}${FRAME_LOG_SUFFIX}`);
         let parsedFrameIndex: (SourceFrameIndex & Record<string, unknown>) | null = null;
         try {
@@ -597,9 +632,6 @@ const serveWaveformRequest = async (request: Request, mediaId: string): Promise<
                 return NextResponse.json({ peaks: parsedFrameIndex.audioPeaks }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
             }
         } catch { /* no cached frame index yet */ }
-
-        const stat = await fs.promises.stat(mp4Path).catch(() => null);
-        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
 
         const knownDur = parsedFrameIndex && Number.isFinite(parsedFrameIndex.duration) && parsedFrameIndex.duration > 0
             ? parsedFrameIndex.duration
@@ -618,63 +650,36 @@ const serveWaveformRequest = async (request: Request, mediaId: string): Promise<
             { peaks: peaks ?? [] },
             { headers: { "Cache-Control": peaks?.length ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
         );
-    } catch (error) {
-        return handleRouteError(request, error, "WAVEFORM_EXTRACT_ERROR", "Waveform extraction failed");
-    } finally {
-        unpin();
-    }
-};
+    });
 
-const serveCropDetectRequest = async (request: Request, mediaId: string): Promise<Response> => {
-    const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
-    if (blocked) return blocked;
-    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
-    const unpin = pinCachedMedia([mediaId]);
-    try {
-        const mp4Path = path.join(CACHE_DIR, path.basename(mediaId));
-        const stat = await fs.promises.stat(mp4Path).catch(() => null);
-        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
+const serveCropDetectRequest = (request: Request, mediaId: string): Promise<Response> =>
+    withPinnedCachedVideo(request, mediaId, "CROPDETECT_ERROR", "Black-bar detection failed", async (mp4Path, stat) => {
         const { durationSec, mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
         const detectedCrop = await detectBlackBars(mp4Path, durationSec, mediaInfo.width, mediaInfo.height, request.signal);
         return NextResponse.json(
             { detectedCrop: detectedCrop ?? null },
             { headers: { "Cache-Control": detectedCrop ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
         );
-    } catch (error) {
-        return handleRouteError(request, error, "CROPDETECT_ERROR", "Black-bar detection failed");
-    } finally {
-        unpin();
-    }
-};
+    });
 
-const servePreviewProxyRequest = async (request: Request, mediaId: string): Promise<Response> => {
-    const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
-    if (blocked) return blocked;
-    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
-    const unpin = pinCachedMedia([mediaId]);
-    try {
-        const mp4Path = path.join(CACHE_DIR, path.basename(mediaId));
-        const stat = await fs.promises.stat(mp4Path).catch(() => null);
-        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
+const servePreviewProxyRequest = (request: Request, mediaId: string): Promise<Response> =>
+    withPinnedCachedVideo(request, mediaId, "PREVIEW_PROXY_ERROR", "Preview proxy generation failed", async (mp4Path, stat) => {
         if (await resolvePreviewProxy(mp4Path)) {
             return NextResponse.json({ hasPreviewProxy: true }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
         }
         const hasPreviewProxy = await withExportSlot(async () => {
             if (await resolvePreviewProxy(mp4Path)) return true;
             await assertDiskHeadroom();
-            const { mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
-            return extractPreviewProxy(mp4Path, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), request.signal);
+            const probe = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
+            if (!probe.probeOk) throw new HttpRouteError("Unable to probe video", 422);
+            const { mediaInfo } = probe;
+            return extractPreviewProxy(mp4Path, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), Boolean(mediaInfo.isHdr), request.signal);
         }, request.signal);
         return NextResponse.json(
             { hasPreviewProxy },
             { headers: { "Cache-Control": hasPreviewProxy ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
         );
-    } catch (error) {
-        return handleRouteError(request, error, "PREVIEW_PROXY_ERROR", "Preview proxy generation failed");
-    } finally {
-        unpin();
-    }
-};
+    });
 
 /** Handles metadata preflight probes without allocating a file stream. */
 export async function HEAD(request: Request) {

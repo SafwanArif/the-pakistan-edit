@@ -2,7 +2,7 @@
 
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
 import {
-    type DetectedCropRect, findSceneSpanAtTime, getPausedFrameBias, getSceneMediaSpans, getStandbyReadyTolerance,
+    type DetectedCropRect, evaluateOutroAudioGain, findSceneSpanAtTime, getPausedFrameBias, getSceneMediaSpans, getStandbyReadyTolerance,
     resolveOutroCarryPlayableDur, resolveRationalFps, type VideoDraft, wrapMediaTime, wrapMediaToLoopAnchor, mediaTimeToTimelineTime, type PlaybackSyncProfile,
 } from "@/types/news";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
@@ -172,7 +172,7 @@ export const useVideoElementSync = ({
             : baseTol;
         pendingStandbyTargetRef.current = null;
         if (standby && standby.readyState >= 1) lastStandbyTargetRef.current = target;
-        preParkStandbyDeck(standby, target, effectiveTol);
+        preParkStandbyDeck(standby, target, effectiveTol, standby ? (getFiniteDuration(standby, ctx.draft) ?? undefined) : undefined);
     };
 
     /** Plays a `<video>` natively with consistent `AbortSignal` / `engineStateRef` / diagnostic error handling. */
@@ -264,7 +264,7 @@ export const useVideoElementSync = ({
         wasPlayingRef.current = false;
         resetForNewSource();
         resetDecksToPrimary();
-        if (srcChanged && Boolean(videoSrc)) {
+        if (srcChanged && Boolean(videoSrc) && ctxRef.current.hasVideoElement) {
             awaitingSourceLoadRef.current = true;
             try { videoRef.current?.load(); } catch { /* ignore detached load error */ }
             if (standbyVideoRef.current) {
@@ -305,7 +305,12 @@ export const useVideoElementSync = ({
         const video = getActiveVideo();
         const audio = companionAudioRef.current;
         const decoupled = isDecoupledActive() && Boolean(audio);
-        const targetVol = computeEffectiveVolume(ctxRef.current.draft, currentTimeRef.current);
+        const ctx = ctxRef.current;
+        const baseVol = computeEffectiveVolume(ctx.draft, currentTimeRef.current);
+        const liveDur = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+        const targetVol = isOutroTimelineRef.current && ctx.outroAudioCarry
+            ? Math.max(0, Math.min(1, (ctx.draft.volume ?? 1) * evaluateOutroAudioGain(ctx.draft, currentTimeRef.current, liveDur)))
+            : baseVol;
         if (video) {
             video.muted = decoupled ? true : effectiveMuted;
             video.volume = targetVol;
@@ -353,7 +358,7 @@ export const useVideoElementSync = ({
                     ? Math.min(baseTol, 0.001)
                     : baseTol;
                 if (standby.readyState >= 1) lastStandbyTargetRef.current = pendingStandby;
-                preParkStandbyDeck(standby, pendingStandby, effectiveTol);
+                preParkStandbyDeck(standby, pendingStandby, effectiveTol, getFiniteDuration(standby, ctxRef.current.draft) ?? undefined);
             }
             return;
         }
@@ -512,7 +517,7 @@ export const useVideoElementSync = ({
     const transitionToMediaTime = (outgoing: HTMLVideoElement, targetMediaTime: number, nextTimelineTime: number) => {
         currentTimeRef.current = nextTimelineTime;
         const standby = getStandbyVideo();
-        if (standby && standby !== outgoing && isStandbyReadyAt(standby, targetMediaTime, getStandbyReadyTolerance(resolveRationalFps(ctxRef.current.draft)))) {
+        if (standby && standby !== outgoing && isStandbyReadyAt(standby, targetMediaTime, getStandbyReadyTolerance(resolveRationalFps(ctxRef.current.draft)), getFiniteDuration(standby, ctxRef.current.draft) ?? undefined)) {
             cancelActiveOp();
             standby.style.transform = outgoing.style.transform;
             setDeckVisibility(standby, true);

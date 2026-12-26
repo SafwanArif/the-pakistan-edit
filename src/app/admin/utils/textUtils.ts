@@ -12,9 +12,10 @@ export const OUTRO_TAG_COUNT = 4;
 
 const NON_ALPHANUM_RE = /[^a-z0-9]+/g;
 const EDGE_HYPHENS_RE = /^-+|-+$/g;
-const GOLD_MATCH_RE = /==([\s\S]*?)==|<gold>([\s\S]*?)<\/gold>/g;
+const GOLD_MATCH_RE = /==([\s\S]*?)==/g;
 const WHITESPACE_SPLIT_RE = /\s+/;
-const EDITORIAL_MARKUP_RE = /(==|~~|\^\^|&&|\*\*)([\s\S]*?)\1|<gold>([\s\S]*?)<\/gold>/g;
+const EDITORIAL_MARKUP_RE = /(==|~~|\^\^|&&|\*\*)([\s\S]*?)\1/g;
+const ITALIC_STAR_RE = /(?<!\*)\*(?!\*)([\s\S]*?)(?<!\*)\*(?!\*)/g;
 const FLAG_ONLY_RE = /^(?:(?:\p{Regional_Indicator}{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]+\u{E007F})\s*)*$/u;
 const ANCHOR_NUMBER_RE = /[\d۰-۹]|[$£€₨%]/u;
 const PAKISTAN_WORD_RE = /\bPakistani?\b/gi;
@@ -32,19 +33,21 @@ export const sanitize = (text: string): string =>
 export const getAnchorKeyword = (headline: string): string => {
     if (!headline) return "news";
     for (const match of headline.matchAll(GOLD_MATCH_RE)) {
-        const slug = sanitize(match[1] ?? match[2] ?? "");
+        const slug = sanitize(match[1] ?? "");
         if (slug) return slug;
     }
     const words = headline.trim().split(WHITESPACE_SPLIT_RE).slice(0, 3).join("-");
     return sanitize(words) || "news";
 };
 
-/** Strips closed editorial highlight markup (`==`, `~~`, `^^`, `&&`, `**`, `<gold>`) while preserving visible text. */
+/** Strips closed editorial highlight markup (`==`, `~~`, `^^`, `&&`, `**`, `*italic*`) while preserving visible text. */
 export const stripEditorialMarkup = (raw: string): string => {
     if (!raw) return "";
     let cur = raw.replace(/\r\n?/g, "\n");
     for (let i = 0; i < 4; i++) {
-        const next = cur.replace(EDITORIAL_MARKUP_RE, (_m, _tag, inner?: string, goldInner?: string) => inner ?? goldInner ?? "");
+        const next = cur
+            .replace(EDITORIAL_MARKUP_RE, "$2")
+            .replace(ITALIC_STAR_RE, "$1");
         if (next === cur) break;
         cur = next;
     }

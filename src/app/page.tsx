@@ -8,9 +8,7 @@ export default function Home() {
   return (
     <div className="tpe-landing-shell">
       <main className="tpe-landing-main">
-        <div className="tpe-landing-logo-row">
-          <LandingLogo />
-        </div>
+        <LandingLogo />
 
         <div className="tpe-landing-copy">
           <h1 className="tpe-landing-title">

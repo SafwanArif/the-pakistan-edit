@@ -183,7 +183,7 @@ export const runVideoMP4Export = async (
 
     assertNotAborted(signal);
     setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
-    if (!draft.videoUrl?.includes("/api/video/ingest")) {
+    if (!draft.videoUrl?.startsWith("/api/video/ingest")) {
         throw new Error(
             draft.videoUrl?.startsWith("blob:")
                 ? "Final MP4 compositing requires the local FFmpeg studio server — use PNG Overlays (.ZIP) or run locally for MP4 export."

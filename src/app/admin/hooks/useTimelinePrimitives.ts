@@ -51,7 +51,6 @@ export function useLiveClockEffect(
 
     useEffect(() => {
         if (!active || !liveClock) return;
-        handleFrame(liveClock.getFrame(), true);
         const unsub = liveClock.subscribe((frame) => handleFrame(frame, false));
         return () => {
             unsub();

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useRef, useState, type ComponentProps } from "react";
+import React, { useCallback, useId, useRef, useState, type ComponentProps } from "react";
 import dynamic from "next/dynamic";
 import { SOCIAL_ICONS } from "@/config/editorial";
 import { UploadIcon, LinkIcon, CloseIcon } from "@/components/icons/TPEIcons";
@@ -53,7 +53,12 @@ export function useNativePopover(onOpenChange?: (open: boolean) => void) {
         onOpenChange?.(next);
     };
 
+    const hide = useCallback(() => {
+        hidePopover(document.getElementById(popoverId));
+    }, [popoverId]);
+
     return {
+        hide,
         popoverId,
         open,
         triggerStyle: { anchorName } as React.CSSProperties,
@@ -69,13 +74,14 @@ interface FormatButtonProps {
     fieldId: string;
     value?: string;
     onUpdate: (v: string) => void;
-    color: string;
+    fx?: string;
+    color?: string;
     effectStyle?: React.CSSProperties;
 }
 
 /** Wraps the active selection in `fieldId` with editorial formatting syntax. */
 export const FormatButton: React.FC<FormatButtonProps> = ({
-    label, syntaxOpen, syntaxClose, fieldId, value, onUpdate, color, effectStyle,
+    label, syntaxOpen, syntaxClose, fieldId, value, onUpdate, fx, color, effectStyle,
 }) => {
     const apply = () => wrapSelectionWithSyntax(fieldId, value ?? "", syntaxOpen, syntaxClose, onUpdate);
     return (
@@ -83,7 +89,8 @@ export const FormatButton: React.FC<FormatButtonProps> = ({
             type="button"
             aria-label={`Format ${label}`}
             className="tpe-format-btn"
-            style={{ color, ...effectStyle }}
+            data-fx={fx}
+            style={fx ? undefined : { color, ...effectStyle }}
             onPointerDown={(e) => { if (isPrimaryPointer(e)) { e.preventDefault(); apply(); } }}
             onKeyDown={(e) => { if (isActivationKey(e.key)) { e.preventDefault(); apply(); } }}
         >
@@ -97,7 +104,6 @@ export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: 
     fieldId, value, onUpdate, popDirection = "up",
 }) => {
         const pop = useNativePopover();
-        const popoverRef = useRef<HTMLDivElement>(null);
         const isMobile = useMediaQuery("(max-width: 768px)");
 
         return (
@@ -116,7 +122,6 @@ export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: 
                     🙂
                 </button>
                 <div
-                    ref={popoverRef}
                     id={pop.popoverId}
                     popover="auto"
                     role="dialog"
@@ -129,7 +134,7 @@ export const EmojiToolbar: React.FC<{ fieldId: string; value: string; onUpdate: 
                 >
                     {pop.open && (
                         <LazyEmojiPicker
-                            onEmojiClick={(emojiData) => { insertTextAtCursor(fieldId, value, emojiData.emoji, onUpdate); hidePopover(popoverRef.current); }}
+                            onEmojiClick={(emojiData) => { insertTextAtCursor(fieldId, value, emojiData.emoji, onUpdate); pop.hide(); }}
                             theme={"dark" as EmojiPickerProps["theme"]}
                             emojiStyle={"apple" as EmojiPickerProps["emojiStyle"]}
                             searchPlaceHolder="Search emojis..."
@@ -179,7 +184,6 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
     prefix, onPrefixChange, options,
 }) => {
     const pop = useNativePopover();
-    const popoverRef = useRef<HTMLDivElement>(null);
 
     return (
         <div className="tpe-tool-wrap">
@@ -195,7 +199,6 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                 {prefix}
             </button>
             <div
-                ref={popoverRef}
                 id={pop.popoverId}
                 popover="auto"
                 role="dialog"
@@ -216,7 +219,7 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                         onClick={(e) => {
                             e.preventDefault();
                             if (opt !== prefix) onPrefixChange(opt);
-                            hidePopover(popoverRef.current);
+                            pop.hide();
                         }}
                     >
                         {opt}
@@ -238,7 +241,7 @@ const PrefixToolbar: React.FC<PrefixToolbarPublicProps & { options: readonly str
                         const custom = normalizeEditorialPrefix(e.currentTarget.value);
                         if (custom && custom !== prefix) onPrefixChange(custom);
                         e.currentTarget.value = "";
-                        hidePopover(popoverRef.current);
+                        pop.hide();
                     }}
                 />
             </div>
@@ -279,9 +282,8 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
     const [showLinkInput, setShowLinkInput] = useState(false);
     const [urlInput, setUrlInput] = useState("");
     const linkBtnRef = useRef<HTMLButtonElement>(null);
-    const trayPopoverRef = useRef<HTMLDivElement>(null);
     const tray = useNativePopover((open) => { if (!open) setShowLinkInput(false); });
-    const hideTray = () => hidePopover(trayPopoverRef.current);
+    const hideTray = tray.hide;
 
     const submitLink = (): boolean => {
         if (onSubmitLink(urlInput, hideTray)) {
@@ -309,7 +311,6 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
             </button>
 
             <div
-                ref={trayPopoverRef}
                 id={tray.popoverId}
                 popover="auto"
                 role="dialog"

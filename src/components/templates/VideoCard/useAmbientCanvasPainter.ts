@@ -36,12 +36,12 @@ const paintTieredStack = (
     mid: HTMLCanvasElement | null,
     far: HTMLCanvasElement | null,
     sx: number, sy: number, sw: number, sh: number,
-    paintMid: boolean, paintFar: boolean
+    paintFar: boolean
 ): void => {
     const nearCtx = getFlipped2dCtx(near);
     if (!near || !nearCtx) return;
     nearCtx.drawImage(video, sx, sy, sw, sh, 0, 0, near.width, near.height);
-    if (paintMid) get2dCtx(mid)?.drawImage(near, 0, 0);
+    get2dCtx(mid)?.drawImage(near, 0, 0);
     if (paintFar) get2dCtx(far)?.drawImage(near, 0, 0);
 };
 
@@ -149,7 +149,6 @@ export const useAmbientCanvasPainter = ({
         lastCrop.yFrac = cropNow.yFrac;
         lastCrop.hFrac = cropNow.hFrac;
         const tick = ++ambientTickCountRef.current;
-        const paintMid = true;
         const paintFar = !heavy || force || (tick % 2 === 0);
 
         try {
@@ -169,11 +168,11 @@ export const useAmbientCanvasPainter = ({
 
             if (botVisible) {
                 const botSrcY = visY + visH * 0.55;
-                paintTieredStack(video, near.current, mid.current, far.current, sx, botSrcY, sw, Math.max(1, visY + visH - botSrcY), paintMid || needBotReveal, paintFar || needBotReveal);
+                paintTieredStack(video, near.current, mid.current, far.current, sx, botSrcY, sw, Math.max(1, visY + visH - botSrcY), paintFar || needBotReveal);
                 paintedBotRef.current = true;
             }
             if (topVisible) {
-                paintTieredStack(video, topNear.current, topMid.current, topFar.current, sx, visY, sw, Math.max(1, visH * 0.45), paintMid || needTopReveal, paintFar || needTopReveal);
+                paintTieredStack(video, topNear.current, topMid.current, topFar.current, sx, visY, sw, Math.max(1, visH * 0.45), paintFar || needTopReveal);
                 paintedTopRef.current = true;
             }
         } catch { /* ignore cross-origin canvas taint */ }

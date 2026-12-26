@@ -2,7 +2,6 @@ import type { PlaybackSyncProfile, SourceFrameIndex, SourceMediaInfo } from "@/t
 import { rationalFromFloat } from "@/utils/mediaClock";
 
 export interface LocatedIsoBmffMoov {
-    container: "mp4" | "mov";
     moovBuf: ArrayBuffer;
     moovBeforeMdat: boolean;
 }
@@ -122,7 +121,6 @@ interface ParsedTrackSummary {
     durationSec: number;
     width: number;
     height: number;
-    sampleRate?: number;
     channels?: number;
     elstMediaTimeTicks: number;
     elstEmptyDelayMovieTicks: number;
@@ -219,9 +217,7 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
                             }
                         } else if (out.kind === "soun") {
                             const channels = view.getUint16(entryStart + 24, false);
-                            const sampleRate = view.getUint32(entryStart + 32, false) >>> 16;
                             if (channels > 0 && channels <= 16) out.channels = channels;
-                            if (sampleRate >= 8000 && sampleRate <= 192000) out.sampleRate = sampleRate;
                         }
                     }
                 }
@@ -306,7 +302,7 @@ const parseTrackBox = (view: DataView, trakStart: number, trakEnd: number): Pars
 /** Parses an ISO-BMFF `moov` box ArrayBuffer into normalized video/audio metadata and exact keyframe timestamps. */
 export const parseMoovBuffer = (
     moovBuf: ArrayBuffer,
-    options?: { container?: "mp4" | "mov"; moovBeforeMdat?: boolean; fileSize?: number }
+    options?: { moovBeforeMdat?: boolean; fileSize?: number }
 ): ClientMediaInspectionResult | null => {
     if (moovBuf.byteLength < 16) return null;
     const view = new DataView(moovBuf);
@@ -358,7 +354,6 @@ export const parseMoovBuffer = (
             videoCodec: videoTrack.codec ? normalizeVideoCodec(videoTrack.codec) : undefined,
             audioCodec: audioTrack?.codec ? normalizeAudioCodec(audioTrack.codec) : undefined,
             hasAudio: Boolean(audioTrack),
-            audioSampleRate: audioTrack?.sampleRate,
             audioChannels: audioTrack?.channels,
             audioDelaySec: Number.isFinite(resolvedAudioDelaySec) ? resolvedAudioDelaySec : 0,
             avDurationDeltaSec: Number.isFinite(avDurationDeltaSec) ? avDurationDeltaSec : 0,
@@ -366,29 +361,26 @@ export const parseMoovBuffer = (
             isVfr: videoTrack.isVfr,
             isFragmented: isFragmented || undefined,
             moovBeforeMdat: options?.moovBeforeMdat,
-            container: options?.container ?? "mp4",
             isHdr: false,
             fileSize: options?.fileSize,
         },
     };
 };
 
-const inspectEbmlHeader = (headerBytes: Uint8Array, fileSize: number, fileName?: string): ClientMediaInspectionResult => {
+const inspectEbmlHeader = (headerBytes: Uint8Array, fileSize: number): ClientMediaInspectionResult => {
     const ascii = new TextDecoder("latin1").decode(headerBytes);
-    const isMatroska = ascii.includes("matroska") || Boolean(fileName && /\.mkv$/i.test(fileName));
     const videoCodec = EBML_VIDEO_CODECS.find(([marker]) => ascii.includes(marker))?.[1];
     const audioCodec = EBML_AUDIO_CODECS.find(([marker]) => ascii.includes(marker))?.[1];
     return {
         keyframeTimes: [],
         mediaInfo: {
             width: 0, height: 0, exactFps: 30, nominalFps: 30,
-            videoCodec, audioCodec, hasAudio: Boolean(audioCodec), container: isMatroska ? "mkv" : "webm", isHdr: false, fileSize,
+            videoCodec, audioCodec, hasAudio: Boolean(audioCodec), isHdr: false, fileSize,
         },
     };
 };
 
 export const locateIsoBmffMoov = async (blob: Blob): Promise<LocatedIsoBmffMoov | null> => {
-    let container: "mp4" | "mov" = "mp4";
     let moovOffset = -1;
     let moovSize = 0;
     let mdatOffset = -1;
@@ -402,9 +394,7 @@ export const locateIsoBmffMoov = async (blob: Blob): Promise<LocatedIsoBmffMoov 
         const hdr = readBoxHeader(hv, 0, hdrBuf.byteLength, blob.size - pos);
         if (!hdr) break;
 
-        if (hdr.type === "ftyp" && hdrBuf.byteLength >= 12) {
-            if (readFourCC(hv, 8).toLowerCase() === "qt  ") container = "mov";
-        } else if (hdr.type === "moov") {
+        if (hdr.type === "moov") {
             moovOffset = pos;
             moovSize = hdr.size;
             if (mdatOffset >= 0) break;
@@ -417,7 +407,7 @@ export const locateIsoBmffMoov = async (blob: Blob): Promise<LocatedIsoBmffMoov 
 
     if (moovOffset < 0 || moovSize < 16 || moovSize > MAX_MOOV_BYTES) return null;
     const moovBuf = await blob.slice(moovOffset, moovOffset + moovSize).arrayBuffer();
-    return { container, moovBuf, moovBeforeMdat: mdatOffset < 0 || moovOffset < mdatOffset };
+    return { moovBuf, moovBeforeMdat: mdatOffset < 0 || moovOffset < mdatOffset };
 };
 
 /** Inspects an uploaded `Blob` / `File` locally in `< 5ms` by reading only its container header (`moov` or EBML). */
@@ -427,13 +417,12 @@ export const inspectVideoBlob = async (blob: Blob): Promise<ClientMediaInspectio
         const probeHead = await blob.slice(0, Math.min(blob.size, 64)).arrayBuffer();
         if (new DataView(probeHead).getUint32(0, false) === 0x1a45dfa3) {
             const ebmlSlice = await blob.slice(0, Math.min(blob.size, 65536)).arrayBuffer();
-            const fileName = blob instanceof File ? blob.name : undefined;
-            return inspectEbmlHeader(new Uint8Array(ebmlSlice), blob.size, fileName);
+            return inspectEbmlHeader(new Uint8Array(ebmlSlice), blob.size);
         }
         const located = await locateIsoBmffMoov(blob);
         if (!located) return null;
         const parsed = parseMoovBuffer(located.moovBuf, {
-            container: located.container, moovBeforeMdat: located.moovBeforeMdat, fileSize: blob.size,
+            moovBeforeMdat: located.moovBeforeMdat, fileSize: blob.size,
         });
         return parsed ? { ...parsed, locatedMoov: located } : null;
     } catch {

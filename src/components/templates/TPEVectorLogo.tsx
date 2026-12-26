@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffectEvent, useId, useLayoutEffect, useRef } from "react";
+import React, { useEffectEvent, useId, useLayoutEffect, useRef } from "react";
 import {
     CIRCLE_PATH_R3, DEFAULT_STAR_CUES, REST_CUE_STATE, WORDMARK_SHEEN_DURATION, WORDMARK_WIPE_DURATION,
     buildLogoEmblemPath, clamp01, easeInOutCubic, evaluateEmblemCue, evaluateWordmarkWipe,
@@ -139,12 +139,12 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
     const sg1StopsRef = useRef<Array<SVGStopElement | null>>([null, null, null]);
     const sg2StopsRef = useRef<Array<SVGStopElement | null>>([null, null, null]);
 
-    const readSheenRefs = useCallback((): SheenDomRefs => ({
+    const readSheenRefs = useEffectEvent((): SheenDomRefs => ({
         t1: text1Ref.current, t2: text2Ref.current,
         g1: grad1Ref.current, g2: grad2Ref.current,
         sg1: sg1StopsRef.current, sg2: sg2StopsRef.current,
         activeRef: sheenActiveRef, uid,
-    }), [uid]);
+    }));
 
     const wordmarkClipOn = animateWordmark && (motionConfig?.enableWordmark !== false);
 
@@ -182,7 +182,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
 
         rafId = requestAnimationFrame(tickSheen);
         return () => { cancelAnimationFrame(rafId); restoreSheenPreview(); };
-    }, [motionConfig?.sheenPreviewNonce, motionConfig?.sheenDirection, showWordmark, readSheenRefs]);
+    }, [motionConfig?.sheenPreviewNonce, motionConfig?.sheenDirection, showWordmark]);
 
     const restoreDotAfterPreview = useEffectEvent((dotEl: SVGPathElement) => {
         isPreviewingRef.current = false;
@@ -305,7 +305,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
         rafId = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(rafId);
     }, [
-        animateWordmark, showWordmark, wordmarkClipOn, externalDriveRef, readSheenRefs,
+        animateWordmark, showWordmark, wordmarkClipOn, externalDriveRef,
         motionConfig?.enableLogo, motionConfig?.enableWordmark,
         motionConfig?.starScale, motionConfig?.sheenDirection, motionConfig?.sheenCues?.length,
     ]);
@@ -320,7 +320,7 @@ export const TPEVectorLogo: React.FC<TPEVectorLogoProps> = ({
             applySheenDom(readSheenRefs(), st.progress, st.direction);
         }
     }, [
-        animateWordmark, showWordmark, wordmarkStartTime, motionConfig, readSheenRefs,
+        animateWordmark, showWordmark, wordmarkStartTime, motionConfig,
     ]);
 
     const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;

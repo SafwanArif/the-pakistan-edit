@@ -12,10 +12,12 @@ export const shouldUseStandbyDeck = (draft: VideoDraft, isCompactOrTouch: boolea
 };
 
 /** Safely clamps/wraps a source-media seek timestamp inside `[0, duration - 0.01]`. */
-export const clampMediaTarget = (targetMediaTime: number, duration: number): number => {
+export const clampMediaTarget = (targetMediaTime: number, duration: number, fallbackDurationSec?: number): number => {
     if (!Number.isFinite(targetMediaTime) || targetMediaTime <= 0) return 0;
-    const vDur = Number.isFinite(duration) && duration > 0.05 ? duration : 10;
-    return targetMediaTime >= vDur ? Math.max(0, vDur - 0.01) : targetMediaTime;
+    const resolvedDur = Number.isFinite(duration) && duration > 0.05
+        ? duration
+        : (fallbackDurationSec !== undefined && Number.isFinite(fallbackDurationSec) && fallbackDurationSec > 0.05 ? fallbackDurationSec : 10);
+    return targetMediaTime >= resolvedDur ? Math.max(0, resolvedDur - 0.01) : targetMediaTime;
 };
 
 /** Computes the next cut's source-media timestamp so the standby deck can pre-decode frame 0 ahead of time. */
@@ -34,12 +36,13 @@ export const getNextCutMediaTarget = (
 
     const curPos = visibleSpans.findIndex((sp) => sp.idx === curSpan.idx);
     const curSrc = resolveEffectiveSceneMedia(scenes, scenes[curSpan.idx]).mediaUrl || draft.videoUrl || "";
+    let iterSrc = curSrc;
     for (let i = Math.max(0, curPos); i < visibleSpans.length - 1; i++) {
+        if (iterSrc !== curSrc) break;
         const cur = visibleSpans[i]!;
         const next = visibleSpans[i + 1]!;
-        const iterSrc = resolveEffectiveSceneMedia(scenes, scenes[cur.idx]).mediaUrl || draft.videoUrl || "";
         const nextSrc = resolveEffectiveSceneMedia(scenes, scenes[next.idx]).mediaUrl || draft.videoUrl || "";
-        if (iterSrc !== curSrc) break;
+        iterSrc = nextSrc;
         if (nextSrc !== curSrc) continue;
         if (Math.abs(next.mediaStart - (cur.mediaStart + cur.duration)) > 0.05) {
             return next.mediaStart;
@@ -51,9 +54,9 @@ export const getNextCutMediaTarget = (
 };
 
 /** Pre-parks a paused, muted standby `<video>` at `targetMediaTime` so the upcoming cut swaps with 0ms seek latency. */
-export const preParkStandbyDeck = (standby: HTMLVideoElement | null, targetMediaTime: number, toleranceSec = 0.04): void => {
+export const preParkStandbyDeck = (standby: HTMLVideoElement | null, targetMediaTime: number, toleranceSec = 0.04, fallbackDurationSec?: number): void => {
     if (!standby || standby.readyState < 1) return;
-    const clamped = clampMediaTarget(targetMediaTime, standby.duration);
+    const clamped = clampMediaTarget(targetMediaTime, standby.duration, fallbackDurationSec);
     standby.muted = true;
     if (!standby.paused) standby.pause();
     if (!standby.seeking && Math.abs(standby.currentTime - clamped) > toleranceSec) {
@@ -62,8 +65,8 @@ export const preParkStandbyDeck = (standby: HTMLVideoElement | null, targetMedia
 };
 
 /** Returns true if the standby deck has already decoded `targetMediaTime` and can swap in 0ms. */
-export const isStandbyReadyAt = (standby: HTMLVideoElement | null, targetMediaTime: number, toleranceSec = 0.04): boolean => {
+export const isStandbyReadyAt = (standby: HTMLVideoElement | null, targetMediaTime: number, toleranceSec = 0.04, fallbackDurationSec?: number): boolean => {
     if (!standby || standby.readyState < 2 || standby.seeking) return false;
-    const clamped = clampMediaTarget(targetMediaTime, standby.duration);
+    const clamped = clampMediaTarget(targetMediaTime, standby.duration, fallbackDurationSec);
     return Math.abs(standby.currentTime - clamped) <= toleranceSec;
 };

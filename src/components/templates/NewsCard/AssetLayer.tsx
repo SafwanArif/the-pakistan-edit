@@ -72,13 +72,13 @@ export const AssetLayer: React.FC<AssetLayerProps> = ({
         <div style={containerStyle}>
             {!coversCanvas && (
                 <Image
-                    src={safeSrc} alt="" aria-hidden="true" fill unoptimized loading="eager"
+                    src={safeSrc} alt="" aria-hidden="true" fill loading="eager"
                     decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer" sizes="100vw"
                     style={blurStyle}
                 />
             )}
             <Image
-                src={safeSrc} alt="" fill unoptimized loading="eager"
+                src={safeSrc} alt="" fill loading="eager"
                 decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer" sizes="100vw"
                 style={{
                     objectFit,

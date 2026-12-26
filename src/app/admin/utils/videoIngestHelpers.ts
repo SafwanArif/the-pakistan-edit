@@ -1,8 +1,6 @@
 import {
     createDefaultVideoDraft,
-    DEFAULT_OUTRO_CTA,
     ensureUniqueSceneIds,
-    getDefaultVideoFraming,
     resolveHookLinkedScene,
     type SourceMediaInfo,
     type SubtitleSegment,
@@ -10,11 +8,29 @@ import {
     type VideoDraft,
     type VideoFraming,
 } from "@/types/news";
+import { dedupeId } from "@/utils/idUtils";
 import { sanitizeHydratedKeyframes } from "@/utils/videoKeyframes";
 import { isSafeMediaUrl } from "./domUtils";
 import { postFormDataNdjson } from "./ndjsonStream";
 
-const LEGACY_DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
+/** Clears all master media metadata fields cleanly (used on 404 self-heal, project load, and clear). */
+export const clearMasterMediaFields = (draft: VideoDraft, options?: { clearName?: boolean }): VideoDraft => ({
+    ...draft,
+    videoUrl: "",
+    ...(options?.clearName ? { videoName: "" } : {}),
+    sourceFrameLogUrl: undefined,
+    sourceFrameIndex: undefined,
+    sourceMediaInfo: undefined,
+    sourceFps: undefined,
+    sourceKeyframeTimes: undefined,
+});
+
+/** Returns a shallow clone of `scene` with `mediaUrl` removed (preserving `mediaName`/`mediaType` for relinking). */
+export const stripSceneMediaUrl = <T extends { mediaUrl?: string }>(scene: T): T => {
+    const copy = { ...scene };
+    delete copy.mediaUrl;
+    return copy;
+};
 
 /** Clears clip-specific state (subtitles, keyframes, star cues, master clipStartOffsets, probe metadata) when loading a new video. */
 export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => {
@@ -44,17 +60,6 @@ export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => {
             return copy;
         }),
     };
-};
-
-/** Migrates legacy `/api/video/ingest/frame-index?name=...` URLs to the active `?frameIndex=...` route. */
-const normalizeFrameLogUrl = (raw?: string): string | undefined => {
-    if (!raw || !URL.canParse(raw, "http://localhost")) return raw;
-    const parsed = new URL(raw, "http://localhost");
-    if (parsed.pathname === "/api/video/ingest/frame-index") {
-        const name = parsed.searchParams.get("name");
-        return name ? `/api/video/ingest?frameIndex=${encodeURIComponent(name)}` : undefined;
-    }
-    return raw;
 };
 
 /** Strips bulky in-memory PTS & keyframe timestamp arrays before writing drafts to IndexedDB. */
@@ -156,11 +161,7 @@ const sanitizeSubtitleList = (raw: unknown): SubtitleSegment[] => {
         const end = typeof rec.end === "number" ? rec.end : Number.NaN;
         const safeStart = Math.max(0, start);
         if (!Number.isFinite(start) || !Number.isFinite(end) || end <= safeStart) continue;
-        const rawId = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `sub-${idx + 1}`;
-        let id = rawId;
-        let suffix = 2;
-        while (seenSubIds.has(id)) id = `${rawId}-${suffix++}`;
-        seenSubIds.add(id);
+        const id = dedupeId(seenSubIds, rec.id, `sub-${idx + 1}`);
         out.push({
             id,
             start: safeStart,
@@ -175,18 +176,17 @@ const sanitizeSubtitleList = (raw: unknown): SubtitleSegment[] => {
 
 /** Normalizes hydrated IndexedDB drafts by restoring missing/duplicate scenes and sorting keyframes and star cues ascending by time. */
 export const normalizeHydratedVideoDraft = (
-    savedDraft: Omit<Partial<VideoDraft>, "aspectRatio"> & { aspectRatio?: VideoAspectRatio | "1:1"; zoom?: number; posX?: number; posY?: number },
+    savedDraft: Partial<VideoDraft>,
     baseDraft: VideoDraft = createDefaultVideoDraft()
 ): VideoDraft => {
-    const { zoom: legacyZoom, posX: legacyPosX, posY: legacyPosY, ...restSaved } = savedDraft;
-    const rawRatio = savedDraft.aspectRatio === "1:1" ? "16:9" : savedDraft.aspectRatio;
+    const rawRatio = savedDraft.aspectRatio;
     const validRatio: VideoAspectRatio = rawRatio === "4:5" || rawRatio === "9:16" || rawRatio === "16:9"
         ? rawRatio
         : baseDraft.aspectRatio;
     const draft: VideoDraft = {
         ...baseDraft,
-        ...restSaved,
-        videoUrl: typeof restSaved.videoUrl === "string" ? restSaved.videoUrl : "",
+        ...savedDraft,
+        videoUrl: typeof savedDraft.videoUrl === "string" ? savedDraft.videoUrl : "",
         aspectRatio: validRatio,
     };
     if (draft.videoUrl && !isSafeMediaUrl(draft.videoUrl, true)) {
@@ -197,26 +197,14 @@ export const normalizeHydratedVideoDraft = (
         draft.sourceMediaInfo = undefined;
         draft.sourceFps = undefined;
     }
-    if (draft.outroCta === LEGACY_DEFAULT_OUTRO_CTA) {
-        draft.outroCta = DEFAULT_OUTRO_CTA;
-    }
     const defaultFramingByRatio: Partial<Record<VideoAspectRatio, VideoFraming>> = {
         ...baseDraft.defaultFramingByRatio,
         ...(savedDraft.defaultFramingByRatio && typeof savedDraft.defaultFramingByRatio === "object" && !Array.isArray(savedDraft.defaultFramingByRatio)
             ? savedDraft.defaultFramingByRatio
             : {}),
     };
-    const hasLegacyFraming = legacyZoom !== undefined || legacyPosX !== undefined || legacyPosY !== undefined;
-    if (!savedDraft.defaultFramingByRatio?.[draft.aspectRatio] && hasLegacyFraming) {
-        const base = getDefaultVideoFraming(baseDraft, draft.aspectRatio);
-        defaultFramingByRatio[draft.aspectRatio] = {
-            zoom: legacyZoom ?? base.zoom,
-            posX: legacyPosX ?? base.posX,
-            posY: legacyPosY ?? base.posY,
-        };
-    }
     draft.defaultFramingByRatio = defaultFramingByRatio;
-    draft.sourceFrameLogUrl = typeof draft.sourceFrameLogUrl === "string" ? normalizeFrameLogUrl(draft.sourceFrameLogUrl) : undefined;
+    draft.sourceFrameLogUrl = typeof draft.sourceFrameLogUrl === "string" ? draft.sourceFrameLogUrl : undefined;
     const validSceneRecords = Array.isArray(draft.scenes)
         ? draft.scenes.filter((s): s is NonNullable<typeof s> => Boolean(s) && typeof s === "object" && !Array.isArray(s)).map((s) => ({
             ...s,

@@ -782,25 +782,17 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                         );
                     })}
                     {draft.enableOutro && (
-                        <div
-                            role="group"
-                            aria-roledescription="slide"
-                            aria-label={`${String(visibleSceneCount + 1).padStart(2, '0')}. OUTRO, slide ${scenes.length + 1} of ${carouselItemCount}`}
-                            aria-current={isOutroActive ? "step" : undefined}
-                            className="tpe-storyboard-slide"
-                        >
-                            <TimelineOutroCard
-                                draft={draft}
-                                sceneCount={visibleSceneCount}
-                                outroStart={outroStart}
-                                isOutroActive={isOutroActive}
-                                outroAudioAvailable={hasOutroAudioSource(draft)}
-                                outroAudioMaxDuration={resolveOutroCarryMaxDur(draft)}
-                                onSeekOutro={seekTo}
-                                onUpdateOutro={(patch) => onChange({ ...draftRef.current, ...patch })}
-                                onRemoveOutro={handleRemoveOutro}
-                            />
-                        </div>
+                        <TimelineOutroCard
+                            draft={draft}
+                            sceneCount={visibleSceneCount}
+                            outroStart={outroStart}
+                            isOutroActive={isOutroActive}
+                            outroAudioAvailable={hasOutroAudioSource(draft)}
+                            outroAudioMaxDuration={resolveOutroCarryMaxDur(draft)}
+                            onSeekOutro={seekTo}
+                            onUpdateOutro={(patch) => onChange({ ...draftRef.current, ...patch })}
+                            onRemoveOutro={handleRemoveOutro}
+                        />
                     )}
                 </div>
                 <div className="tpe-storyboard-footer-controls">

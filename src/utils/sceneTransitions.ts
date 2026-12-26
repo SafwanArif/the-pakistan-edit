@@ -227,6 +227,3 @@ export const evaluateSceneTransition = (draft: VideoDraft, currentTime: number):
     evaluateSceneTransitionInto(draft, currentTime, out);
     return out.fade === 0 && out.audioGain === 1 ? NO_TRANSITION : out;
 };
-
-export const getHookTransitionFade = (draft: VideoDraft, currentTime: number): number =>
-    evaluateSceneTransition(draft, currentTime).fade;

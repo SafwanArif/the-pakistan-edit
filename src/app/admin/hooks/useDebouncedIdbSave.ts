@@ -34,15 +34,13 @@ export const useDebouncedIdbSave = <T,>(
     const channelRef = useRef<BroadcastChannel | null>(null);
     const transformRef = useRef(transform);
     const onSaveErrorRef = useRef(opts.onSaveError);
-    const onRemoteSaveRef = useRef(opts.onRemoteSave);
     const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
     const safeDelay = Number.isFinite(opts.delayMs) && (opts.delayMs ?? 400) >= 0 ? (opts.delayMs ?? 400) : 400;
 
     useLayoutEffect(() => {
         transformRef.current = transform;
         onSaveErrorRef.current = opts.onSaveError;
-        onRemoteSaveRef.current = opts.onRemoteSave;
-    }, [transform, opts.onSaveError, opts.onRemoteSave]);
+    }, [transform, opts.onSaveError]);
 
     const persist = (value: T): Promise<void> => {
         const gen = writeGenRef.current;
@@ -99,7 +97,7 @@ export const useDebouncedIdbSave = <T,>(
             writeGenRef.current += 1;
             isSupersededByRemoteRef.current = true;
             cancel();
-            onRemoteSaveRef.current?.();
+            opts.onRemoteSave?.();
         }
     });
 

@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useLayoutEffect, useMemo, useRef, useCallback } from "react";
-import { type PostMode, getSceneBoundaries, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
+import { useState, useLayoutEffect, useRef } from "react";
+import { type PostMode } from "@/types/carousel";
+import { getSceneBoundaries, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
 import { useExportController } from "../hooks/useExportController";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -85,24 +86,24 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         audioUnlockRef.current = unlock;
     };
 
-    const handlePlay = useCallback(() => {
+    const handlePlay = () => {
         audioUnlockRef.current?.();
         play();
-    }, [play]);
+    };
 
-    const handleTogglePlay = useCallback(() => {
+    const handleTogglePlay = () => {
         if (!isPlaying) audioUnlockRef.current?.();
         togglePlay();
-    }, [isPlaying, togglePlay]);
+    };
 
-    const handleCardScrubStart = useCallback(() => {
+    const handleCardScrubStart = () => {
         isCardScrubbingRef.current = true;
         setIsCardScrubbing(true);
         wasPlayingBeforeCardScrubRef.current = isPlaying;
         pause();
-    }, [isPlaying, pause]);
+    };
 
-    const handleCardScrubEnd = useCallback((finalTime: number) => {
+    const handleCardScrubEnd = (finalTime: number) => {
         isCardScrubbingRef.current = false;
         setCardScrubTime(null);
         setIsCardScrubbing(false);
@@ -111,7 +112,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
             wasPlayingBeforeCardScrubRef.current = false;
             handlePlay();
         }
-    }, [seekTo, handlePlay]);
+    };
 
     const runVideoExport = (kind: 'overlay' | 'mp4') => {
         void runExport(
@@ -155,7 +156,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const totalVideoDuration = getTotalVideoDuration(videoDraft);
     const activeCompanionAudioUrl = videoDraft.videoUrl?.startsWith("blob:") ? companionAudioUrl : undefined;
     const isOverlayOpen = Boolean(exportStatus);
-    const ribbonHistory = useMemo(() => ({
+    const ribbonHistory = {
         items: historyEntries.map((entry, idx) => ({
             id: entry.id,
             label: entry.label,
@@ -172,24 +173,24 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         onJumpTo: jumpToHistoryIndex,
         onRevertItem: revertHistoryItem,
         onOpenHistory: () => { void flushPendingHistory(); },
-    }), [historyEntries, historyIndex, canUndo, canRedo, undo, redo, jumpToHistoryIndex, revertHistoryItem, flushPendingHistory]);
+    };
 
-    const handleSaveProject = useCallback(() => {
+    const handleSaveProject = () => {
         setProjectError(null);
         downloadVideoProjectFile(videoDraftRef.current);
-    }, []);
+    };
 
-    const handleLoadProjectFile = useCallback(async (file: File) => {
+    const handleLoadProjectFile = async (file: File) => {
         setProjectError(null);
         const res = await loadVideoProject(file);
         if (!res.ok) setProjectError(res.error || "Failed to load project file.");
         return res;
-    }, [loadVideoProject]);
+    };
 
-    const ribbonProject = useMemo<CommandProjectController>(() => ({
+    const ribbonProject: CommandProjectController = {
         onSave: handleSaveProject,
         onLoadFile: handleLoadProjectFile,
-    }), [handleSaveProject, handleLoadProjectFile]);
+    };
 
     const handleTriggerRelink = (item: PendingMediaRelink) => {
         setProjectError(null);
@@ -205,24 +206,22 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     return (
         <>
             <header className="command-ribbon" inert={isOverlayOpen}>
-                <div className="tpe-flex-row">
-                    <VideoDraftForm
-                        draft={videoDraft}
-                        onChange={updateVideoDraft}
-                        onExportOverlay={handleExportVideoOverlay}
-                        onExportMP4={handleExportVideoMP4}
-                        onClearVideo={clearVideo}
-                        onReset={resetVideoDraft}
-                        onUploadVideo={ingestVideoBlob}
-                        isExporting={isExporting}
-                        mode={mode}
-                        onModeChange={onModeChange}
-                        activeSceneIndex={activeVideoScene.sceneIndex}
-                        isOutro={activeVideoScene.isOutro}
-                        history={ribbonHistory}
-                        project={ribbonProject}
-                    />
-                </div>
+                <VideoDraftForm
+                    draft={videoDraft}
+                    onChange={updateVideoDraft}
+                    onExportOverlay={handleExportVideoOverlay}
+                    onExportMP4={handleExportVideoMP4}
+                    onClearVideo={clearVideo}
+                    onReset={resetVideoDraft}
+                    onUploadVideo={ingestVideoBlob}
+                    isExporting={isExporting}
+                    mode={mode}
+                    onModeChange={onModeChange}
+                    activeSceneIndex={activeVideoScene.sceneIndex}
+                    isOutro={activeVideoScene.isOutro}
+                    history={ribbonHistory}
+                    project={ribbonProject}
+                />
             </header>
 
             {exportStatus && (

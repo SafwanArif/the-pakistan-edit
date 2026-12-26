@@ -49,15 +49,17 @@ interface UseCompanionAudioLockOptions {
     releaseDetachedDeck: (el: HTMLMediaElement | null) => void;
 }
 
-const getSafeDuration = (el: HTMLMediaElement | null, fallback?: HTMLMediaElement | null): number => {
+const getSafeDuration = (el: HTMLMediaElement | null, fallback?: HTMLMediaElement | null, draft?: VideoDraft): number => {
     if (el && Number.isFinite(el.duration) && el.duration > 0.05) return el.duration;
     if (fallback && Number.isFinite(fallback.duration) && fallback.duration > 0.05) return fallback.duration;
+    const draftDur = draft?.videoDuration ?? draft?.sourceFrameIndex?.duration;
+    if (draftDur !== undefined && Number.isFinite(draftDur) && draftDur > 0.05) return draftDur;
     return 10;
 };
 
-const snapAudioToTime = (audio: HTMLAudioElement, video: HTMLVideoElement, targetSec: number, resetVideoRate = true): void => {
+const snapAudioToTime = (audio: HTMLAudioElement, video: HTMLVideoElement, targetSec: number, resetVideoRate = true, draft?: VideoDraft): void => {
     if (resetVideoRate) video.playbackRate = 1;
-    safeSetMediaTime(audio, clampMediaTarget(targetSec, getSafeDuration(audio, video)));
+    safeSetMediaTime(audio, clampMediaTarget(targetSec, getSafeDuration(audio, video, draft)));
 };
 
 /**
@@ -281,7 +283,7 @@ export const useCompanionAudioLock = ({
         if (!isDecoupledActive()) return false;
         if (!audio.paused) audio.pause();
         if (audio.readyState >= 1) {
-            const initialTarget = clampMediaTarget(exactTargetMediaTime ?? video.currentTime, getSafeDuration(audio, video));
+            const initialTarget = clampMediaTarget(exactTargetMediaTime ?? video.currentTime, getSafeDuration(audio, video, ctxRef.current.draft));
             if (!(await waitStep(seekMediaElement(audio, initialTarget, { signal, toleranceSec: exactTargetMediaTime !== undefined ? 0.002 : 0.045, timeoutMs: 2000 })))) return true;
         }
         if (!isDecoupledActive()) return false;
@@ -314,7 +316,7 @@ export const useCompanionAudioLock = ({
         unlockedAudioElsRef.current.add(audio);
         if (audio.readyState < 3 && !(await waitStep(waitForMediaEvent(audio, ["playing", "canplay"], { signal, timeoutMs: 600, predicate: () => !audio.paused && audio.readyState >= 3 })))) return true;
         // Align paused <video> if audio ticked past cold-start before launching muted <video>
-        const liveAudioPos = clampMediaTarget(audio.currentTime, getSafeDuration(video, audio));
+        const liveAudioPos = clampMediaTarget(audio.currentTime, getSafeDuration(video, audio, ctxRef.current.draft));
         if (video.readyState >= 1 && Math.abs(video.currentTime - liveAudioPos) > 0.045) {
             if (!(await waitStep(seekMediaElement(video, liveAudioPos, { signal, toleranceSec: 0.04, timeoutMs: 1200 })))) return true;
         }
@@ -338,7 +340,7 @@ export const useCompanionAudioLock = ({
         const paintedTime = await waitForNextVideoFrame(video, { signal, timeoutMs: 1200 });
         if (stopIfInactive()) return true;
         if (paintedTime !== null && !audio.paused && !audio.seeking && Math.abs(paintedTime - audio.currentTime) > 0.25) {
-            snapAudioToTime(audio, video, paintedTime, false);
+            snapAudioToTime(audio, video, paintedTime, false, ctxRef.current.draft);
         }
 
         audioMasterStartedAtRef.current = performance.now();
@@ -355,7 +357,7 @@ export const useCompanionAudioLock = ({
         const audioRolling = Boolean(decoupled && engineStateRef.current === 'playing' && audio && audio.readyState >= 1 && !audio.paused && !audio.seeking);
         if (decoupled && audio && video.readyState >= 2 && engineStateRef.current === 'playing') {
             video.muted = true;
-            const frameTime = clampMediaTarget(safeFrameTime, getSafeDuration(video));
+            const frameTime = clampMediaTarget(safeFrameTime, getSafeDuration(video, audio, ctxRef.current.draft));
             const nowMs = performance.now();
             if (audioRolling && audioMasterStartedAtRef.current > 0 && nowMs - audioMasterStartedAtRef.current >= AUDIO_MASTER_GRACE_MS) {
                 const adj = computeVideoToAudioClockAdjustment(frameTime, audio.currentTime);
@@ -366,7 +368,7 @@ export const useCompanionAudioLock = ({
                         consecutiveSnapFramesRef.current = 0;
                         lastAudioSnapAtRef.current = nowMs;
                         avDiagRef.current.audioSnaps += 1;
-                        snapAudioToTime(audio, video, adj.targetAudioTime);
+                        snapAudioToTime(audio, video, adj.targetAudioTime, true, ctxRef.current.draft);
                     }
                 } else {
                     consecutiveSnapFramesRef.current = 0;

@@ -3,6 +3,7 @@
 import React from "react";
 import type { Draft } from "@/types/carousel";
 import { DraftResolver } from "../utils/carouselDataAccessors";
+import { blurOnEnter } from "../utils/domUtils";
 import { EmojiToolbar } from "./EditorialTools";
 
 interface EditorialFieldProps {
@@ -44,7 +45,7 @@ export const EditorialField: React.FC<EditorialFieldProps> = ({
                     autoCapitalize="characters"
                     spellCheck={false}
                     onChange={(e) => handleChange(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+                    onKeyDown={blurOnEnter}
                 />
             ) : (
                 <>

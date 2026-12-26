@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
+import { useSafeRaf } from "./useTimelinePrimitives";
 
 interface UseBufferedInputOptions {
     /** Called on blur / Enter with the uncommitted text when edit was not cancelled. */
@@ -22,7 +23,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
     const draftTextRef = useRef<string | null>(null);
     const cancelRef = useRef(false);
     const isDirtyRef = useRef(false);
-    const selectRafRef = useRef<number | null>(null);
+    const scheduleSelect = useSafeRaf();
 
     if (resetKey !== prevResetKey) {
         setPrevResetKey(resetKey);
@@ -34,10 +35,6 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         cancelRef.current = false;
         isDirtyRef.current = false;
     }, [resetKey]);
-
-    useEffect(() => () => {
-        if (selectRafRef.current !== null) cancelAnimationFrame(selectRafRef.current);
-    }, []);
 
     const startEdit = (initialValue: string) => {
         cancelRef.current = false;
@@ -62,9 +59,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         }
         const el = e.currentTarget;
         if (deferSelect) {
-            if (selectRafRef.current !== null) cancelAnimationFrame(selectRafRef.current);
-            selectRafRef.current = requestAnimationFrame(() => {
-                selectRafRef.current = null;
+            scheduleSelect(() => {
                 if (document.activeElement === el) el.select();
             });
         } else {
@@ -81,10 +76,7 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
 
     const handleBlur = () => {
         if (cancelRef.current) {
-            cancelRef.current = false;
-            isDirtyRef.current = false;
-            draftTextRef.current = null;
-            setDraftText(null);
+            clearEdit();
             return;
         }
         const raw = draftTextRef.current;
@@ -105,10 +97,8 @@ export function useBufferedInput({ onCommit, sanitize, onExit, resetKey, deferSe
         } else if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
+            clearEdit();
             cancelRef.current = true;
-            isDirtyRef.current = false;
-            draftTextRef.current = null;
-            setDraftText(null);
             e.currentTarget.blur();
             onExit?.();
         }

@@ -51,7 +51,7 @@ const evaluateBoundaryContext = (draft: VideoDraft, activeTime: number, isLoop: 
     const isSourceSwitch = Boolean(next && nextSrc !== curSrc);
     const isDiscontinuousNext = Boolean(next && (isSourceSwitch || Math.abs(next.mediaStart - curMediaEnd) > 0.05));
     const ownedByVideoSync = isDiscontinuousNext || (isPreStory && isLoop);
-    return { scenes, cur, next, curMediaEnd, isPreStory, effCur, isSourceSwitch, isDiscontinuousNext, ownedByVideoSync };
+    return { cur, next, curMediaEnd, isPreStory, effCur, isSourceSwitch, isDiscontinuousNext, ownedByVideoSync };
 };
 
 /** Single source of truth for whether `useVideoElementSync.resolveBoundaryCut` exclusively owns loop/cut transitions at `activeTime`. */
@@ -67,7 +67,7 @@ export const resolveBoundaryCut = (
 ): BoundaryCutDecision => {
     const ctx = evaluateBoundaryContext(draft, activeTime, isLoop);
     if (!ctx) return null;
-    const { scenes, cur, next, curMediaEnd, isPreStory, effCur, isSourceSwitch, isDiscontinuousNext, ownedByVideoSync } = ctx;
+    const { cur, next, curMediaEnd, isPreStory, effCur, isSourceSwitch, isDiscontinuousNext, ownedByVideoSync } = ctx;
 
     const lookahead = getBoundaryCutLookahead(resolveRationalFps(draft));
     const curClipDur = effCur.mediaUrl ? (effCur.mediaDuration || 0) : (draft.sourceFrameIndex?.duration || draft.videoDuration || 0);
@@ -87,7 +87,6 @@ export const resolveBoundaryCut = (
         }
     }
 
-    void scenes;
     if (!isPreStory && cur.loopAnchorStart > 0 && mediaTime < cur.loopAnchorStart - 0.15) {
         return { kind: 'realign', targetMediaTime: cur.loopAnchorStart };
     }

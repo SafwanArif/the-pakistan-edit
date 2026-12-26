@@ -1,7 +1,7 @@
 import type { SubtitleSegment, TimelineScene, VideoDraft } from "../types/news";
-import { finiteOr, roundMs } from "./primitives";
+import { cleanCueText, finiteOr, roundMs } from "./primitives";
 import { buildWrappedMediaSlices } from "./sceneHeadingAndHook";
-import { findSceneSpanAtTime, getMasterClipDuration, getSceneBoundaries, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration, resolveHookLinkedScene, wrapMediaToLoopAnchor } from "./sceneTimeline";
+import { findSceneSpanAtTime, getMasterClipDuration, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration, resolveHookLinkedScene, wrapMediaToLoopAnchor } from "./sceneTimeline";
 import { isCustomVideoScene, MIN_PROJECTED_CUE_SEC, shouldShowSceneSubtitles, type SubtitleTrackId } from "./subtitleLayout";
 import { timelineTimeToMediaTime, wrapMediaTime } from "./videoTimeline";
 
@@ -25,8 +25,6 @@ const getSubtitleArrayMeta = (subtitles: readonly SubtitleSegment[]): { sorted: 
     return meta;
 };
 
-const cleanCueText = (text: unknown): string => (typeof text === "string" ? text.trim() : "");
-
 /** Finds the active non-empty subtitle cue at `mediaTime` using `[start, end)` with 2ms tolerance (O(log N) when sorted). */
 export const findSubtitleAtMediaTime = (subtitles: readonly SubtitleSegment[] | undefined, mediaTime: number): SubtitleSegment | undefined => {
     if (!subtitles?.length || !Number.isFinite(mediaTime)) return undefined;
@@ -46,11 +44,7 @@ export const findSubtitleAtMediaTime = (subtitles: readonly SubtitleSegment[] | 
             return undefined;
         }
     }
-    for (let i = subtitles.length - 1; i >= 0; i--) {
-        const seg = subtitles[i]!;
-        if (isMatch(seg)) return seg;
-    }
-    return undefined;
+    return subtitles.findLast(isMatch);
 };
 
 export interface SceneMediaSlice {
@@ -116,8 +110,8 @@ export const getMediaSubtitleTimelineTime = (
 ): number => {
     const safeStart = Math.max(0, finiteOr(mediaStart, 0));
     const scenes = draft.scenes || [];
-    const bounds = getSceneBoundaries(scenes);
     const spans = getSceneMediaSpans(scenes);
+    const bounds = spans;
     const { preStoryDur, storyOffset, hasPreStoryCut } = getTimelineStructure(scenes);
     const masterDuration = getMasterClipDuration(draft);
     const globalCcOn = draft.showSubtitles !== false;
@@ -209,11 +203,11 @@ export const projectSubtitleListToTimeline = (
     }
 
     const effectiveDraft = options?.scenes ? { ...draft, scenes } : draft;
-    const bounds = options?.bounds ?? getSceneBoundaries(scenes);
+    const spans = getSceneMediaSpans(scenes);
+    const bounds = options?.bounds ?? spans;
     const rawMaster = options?.masterDuration ?? getMasterClipDuration(draft);
     const masterDuration = Number.isFinite(rawMaster) && rawMaster > 0 ? rawMaster : 0;
     const minCueDuration = options?.minCueDuration ?? 0;
-    const spans = getSceneMediaSpans(scenes);
     const projected: SubtitleSegment[] = [];
 
     for (let i = 0; i < scenes.length; i++) {
@@ -321,5 +315,5 @@ export const getActiveSubtitleTimelineTimes = (draft: VideoDraft): number[] => {
         const sProj = projectSubtitleListToTimeline(draft, sec?.subtitles || [], true, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "secondary" });
         for (const c of sProj) times.add(c.start);
     }
-    return times.size ? Array.from(times).sort((a, b) => a - b) : [];
+    return times.size ? [...times].toSorted((a, b) => a - b) : [];
 };

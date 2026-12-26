@@ -23,7 +23,6 @@ import {
     canCarryOutroAudio,
     evaluateOutroAudioGain,
     evaluateSceneTransition,
-    getHookTransitionFade,
     hasOutroAudioSource,
     resolveAudioBoundaryModes,
     resolveOutroAudioFadeSec,
@@ -307,12 +306,12 @@ describe("getTopBoxOffsetY", () => {
     });
 });
 
-describe("getHookTransitionFade", () => {
+describe("evaluateSceneTransition fade", () => {
     it("returns micro-dip fade near anchored Hook -> Re-Hook boundary and 0 mid-scene", () => {
         const draft = makeDraft();
-        expect(getHookTransitionFade(draft, 2)).toBe(0);
-        expect(getHookTransitionFade(draft, 3.99)).toBeGreaterThan(0.5);
-        expect(getHookTransitionFade(draft, 4.0)).toBeCloseTo(1, 5);
+        expect(evaluateSceneTransition(draft, 2).fade).toBe(0);
+        expect(evaluateSceneTransition(draft, 3.99).fade).toBeGreaterThan(0.5);
+        expect(evaluateSceneTransition(draft, 4.0).fade).toBeCloseTo(1, 5);
     });
 });
 
@@ -830,13 +829,6 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         }
     });
 
-    it("migrates legacy /api/video/ingest/frame-index?name=... URLs on draft hydration", () => {
-        const hydrated = normalizeHydratedVideoDraft({
-            sourceFrameLogUrl: "/api/video/ingest/frame-index?name=media-123.mp4.tpe-frame-index.json",
-        });
-        expect(hydrated.sourceFrameLogUrl).toBe("/api/video/ingest?frameIndex=media-123.mp4.tpe-frame-index.json");
-    });
-
     it("deactivates 4:5 ambient blur completely in FILL (>=100%) across DOM detection and FFmpeg filtergraph", () => {
         const fillDraft = makeDraft({
             aspectRatio: "4:5",
@@ -970,7 +962,7 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         expect(resolveAudioBoundaryModes(draft.scenes, 2, false)).toEqual({ inAudioMode: "breath", outAudioMode: "full" });
 
         // Preview audio gain matches: mid-scene returns 1, symmetric internal peak dips to 0.25 (-12dB), outer fade-in dips to 0.0
-        expect(getHookTransitionFade(draft, 15)).toBe(0);
+        expect(evaluateSceneTransition(draft, 15).fade).toBe(0);
         expect(evaluateSceneTransition(draft, 15).audioGain).toBe(1);
         expect(evaluateSceneTransition(draft, 4.0).audioGain).toBeCloseTo(0.25, 5);
 
@@ -980,7 +972,7 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
                 { id: "scene-2", title: "Story", subtitle: "S", duration: 20, fadeIn: false },
             ],
         });
-        expect(getHookTransitionFade(outerFadeInDraft, 0)).toBeCloseTo(1, 5);
+        expect(evaluateSceneTransition(outerFadeInDraft, 0).fade).toBeCloseTo(1, 5);
         expect(evaluateSceneTransition(outerFadeInDraft, 0).audioGain).toBeCloseTo(0, 5);
         // One-sided internal fade (Hook out ON, Story in OFF) uses declick -> steady 1.0 audio gain
         expect(resolveAudioBoundaryModes(outerFadeInDraft.scenes, 0, false).outAudioMode).toBe("declick");

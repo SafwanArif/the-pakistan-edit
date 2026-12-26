@@ -2,13 +2,11 @@ import { describe, expect, it } from "vitest";
 import { resolveFlagSrc, tokenize } from "@/components/templates/NewsCard/HighlightedText";
 
 describe("HighlightedText tokenize — editorial syntax, multiline, flags & social badges", () => {
-    it("tokenizes bold, italic, gold, green, black-box, white-box, and legacy <gold> spans", () => {
-        expect(tokenize("**Bold** ==Gold== <gold>Legacy</gold> ~~Green~~ ^^Black^^ &&White&& *Italic*")).toEqual([
+    it("tokenizes bold, italic, gold, green, black-box, and white-box spans", () => {
+        expect(tokenize("**Bold** ==Gold== ~~Green~~ ^^Black^^ &&White&& *Italic*")).toEqual([
             { type: "bold", value: "Bold" },
             { type: "text", value: " " },
             { type: "gold", value: "Gold" },
-            { type: "text", value: " " },
-            { type: "gold", value: "Legacy" },
             { type: "text", value: " " },
             { type: "green", value: "Green" },
             { type: "text", value: " " },
@@ -46,11 +44,11 @@ describe("HighlightedText tokenize — editorial syntax, multiline, flags & soci
     });
 
     it("preserves empty delimiters, repeated runs, and unclosed tags as coalesced plain text (P234, P251)", () => {
-        expect(tokenize("==== **** <gold>unclosed")).toEqual([
-            { type: "text", value: "==== **** <gold>unclosed" },
+        expect(tokenize("==== ****")).toEqual([
+            { type: "text", value: "==== ****" },
         ]);
-        expect(tokenize("foo ****** bar ====== ===gold=== ~~~~~~ <gold></gold>")).toEqual([
-            { type: "text", value: "foo ****** bar ====== ===gold=== ~~~~~~ <gold></gold>" },
+        expect(tokenize("foo ****** bar ====== ===gold=== ~~~~~~")).toEqual([
+            { type: "text", value: "foo ****** bar ====== ===gold=== ~~~~~~" },
         ]);
     });
 

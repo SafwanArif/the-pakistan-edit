@@ -21,14 +21,13 @@ interface Token { type: TokenType; value: string; }
 const DELIMITERS: readonly (readonly [open: string, close: string, type: StyledTokenType])[] = [
     ['**', '**', 'bold'],
     ['==', '==', 'gold'],
-    ['<gold>', '</gold>', 'gold'],
     ['~~', '~~', 'green'],
     ['^^', '^^', 'highlight'],
     ['&&', '&&', 'whiteHighlight'],
     ['*', '*', 'italic'],
 ];
 
-const TOKEN_RE = /(\*\*[\s\S]+?\*\*(?!\*)|(?<!=)==(?!=)[\s\S]+?(?<!=)==(?!=)|<gold>[\s\S]+?<\/gold>|(?<!~)~~(?!~)[\s\S]+?(?<!~)~~(?!~)|(?<!\^)\^\^(?!\^)[\s\S]+?(?<!\^)\^\^(?!\^)|(?<!&)&&(?!&)[\s\S]+?(?<!&)&&(?!&)|\*(?!\*)[\s\S]+?(?<!\*)\*(?!\*)|\[tt\]|\[yt\]|\[ig\]|\[x\]|\[fb\]|[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,6}\u{E007F})/gu;
+const TOKEN_RE = /(\*\*[\s\S]+?\*\*(?!\*)|(?<!=)==(?!=)[\s\S]+?(?<!=)==(?!=)|(?<!~)~~(?!~)[\s\S]+?(?<!~)~~(?!~)|(?<!\^)\^\^(?!\^)[\s\S]+?(?<!\^)\^\^(?!\^)|(?<!&)&&(?!&)[\s\S]+?(?<!&)&&(?!&)|\*(?!\*)[\s\S]+?(?<!\*)\*(?!\*)|\[tt\]|\[yt\]|\[ig\]|\[x\]|\[fb\]|[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,6}\u{E007F})/gu;
 const MAX_NEST_DEPTH = 4;
 
 const pushText = (tokens: Token[], value: string) => {
@@ -86,7 +85,6 @@ const TOKEN_STYLES: Record<StyledTokenType, React.CSSProperties> = {
 const FLAG_IMG_STYLE: React.CSSProperties = { blockSize: '1.05em', inlineSize: 'auto', verticalAlign: '-0.18em', display: 'inline-block', marginInline: '4px' };
 const SOCIAL_IMG_STYLE: React.CSSProperties = { blockSize: '1em', inlineSize: 'auto', verticalAlign: '-0.15em', display: 'inline-block', marginInlineEnd: '4px' };
 const TEXT_SPAN_STYLE: React.CSSProperties = { position: 'relative', zIndex: 2 };
-const AT_GLYPH_STYLE: React.CSSProperties = { position: 'relative', insetBlockStart: '-0.07em' };
 const HANDLE_AT_RE = /(^|\s)(@)(?=\S)/g;
 
 const renderTextContent = (value: string): React.ReactNode => {
@@ -96,7 +94,7 @@ const renderTextContent = (value: string): React.ReactNode => {
     for (const m of value.matchAll(HANDLE_AT_RE)) {
         const atIdx = (m.index ?? 0) + m[1]!.length;
         if (atIdx > last) parts.push(value.slice(last, atIdx));
-        parts.push(<span key={atIdx} style={AT_GLYPH_STYLE}>@</span>);
+        parts.push(<span key={atIdx} className="tpe-at-glyph">@</span>);
         last = atIdx + 1;
     }
     if (last === 0) return value;
@@ -119,7 +117,6 @@ const InlineFlagImg: React.FC<{ src: string; emoji: string; style: React.CSSProp
             aria-hidden="true"
             width={24}
             height={24}
-            unoptimized
             loading="eager"
             decoding="sync"
             crossOrigin="anonymous"
@@ -131,7 +128,7 @@ const InlineFlagImg: React.FC<{ src: string; emoji: string; style: React.CSSProp
 };
 
 const renderInlineBadge = (key: string, src: string | undefined, style: React.CSSProperties) =>
-    src ? <Image key={key} src={src} alt="" aria-hidden="true" width={24} height={24} unoptimized loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer" style={style} /> : null;
+    src ? <Image key={key} src={src} alt="" aria-hidden="true" width={24} height={24} loading="eager" decoding="sync" crossOrigin="anonymous" referrerPolicy="no-referrer" style={style} /> : null;
 
 const renderTokens = (text: string, depth = 0): React.ReactNode => {
     if (depth >= MAX_NEST_DEPTH) return <span style={TEXT_SPAN_STYLE}>{renderTextContent(text)}</span>;

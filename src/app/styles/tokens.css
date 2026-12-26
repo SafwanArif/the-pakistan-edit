@@ -1,35 +1,15 @@
 /* Global Brand & Design Tokens */
-@property --brand-pine {
-  syntax: '<color>';
-  initial-value: oklch(20% 0.02 165);
-  inherits: true;
-}
-@property --brand-lime {
-  syntax: '<color>';
-  initial-value: oklch(85% 0.23 135);
-  inherits: true;
-}
-@property --brand-green {
-  syntax: '<color>';
-  initial-value: oklch(55% 0.12 150);
-  inherits: true;
-}
-@property --brand-gold {
-  syntax: '<color>';
-  initial-value: oklch(75% 0.12 85);
-  inherits: true;
-}
-@property --brand-mist {
-  syntax: '<color>';
-  initial-value: oklch(96% 0.01 160);
-  inherits: true;
-}
-
 @layer tokens {
 :root {
   color-scheme: only dark;
   accent-color: var(--ui-accent);
   interpolate-size: allow-keywords;
+
+  --brand-pine: oklch(20% 0.02 165);
+  --brand-lime: oklch(85% 0.23 135);
+  --brand-green: oklch(55% 0.12 150);
+  --brand-gold: oklch(75% 0.12 85);
+  --brand-mist: oklch(96% 0.01 160);
 
   --ui-bg: var(--brand-pine);
   --ui-primary: var(--brand-lime);
@@ -46,12 +26,12 @@
   --ui-pre-border: oklch(from var(--ui-pre) l c h / 0.45);
   --ui-bg-popover: oklch(from var(--ui-bg) l c h / 0.95);
   --ui-border: oklch(from var(--ui-text) l c h / 0.1);
-  --ui-pre: #38bdf8;
-  --ui-outro: #fb7185;
+  --ui-pre: oklch(75% 0.15 232);
+  --ui-outro: oklch(71% 0.19 13);
   --ui-danger: oklch(65% 0.22 25);
-  --ui-ok: #4ade80;
-  --ui-warn: #facc15;
-  --ui-caution: #fb923c;
+  --ui-ok: oklch(80% 0.18 150);
+  --ui-warn: oklch(86% 0.17 92);
+  --ui-caution: oklch(76% 0.16 55);
 
   --tpe-font-inter: var(--font-inter-tight), sans-serif;
   --tpe-font-playfair: var(--font-playfair-display), serif;

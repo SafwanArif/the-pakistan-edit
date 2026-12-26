@@ -30,7 +30,7 @@ const makeSocialIcon = (token: keyof typeof SOCIAL_LOGO_PATHS, label: string, co
     label,
     icon: `${token} `,
     color,
-    logo: <Image src={SOCIAL_LOGO_PATHS[token]} alt="" aria-hidden="true" width={14} height={14} unoptimized style={SOCIAL_LOGO_STYLE} />,
+    logo: <Image src={SOCIAL_LOGO_PATHS[token]} alt="" aria-hidden="true" width={14} height={14} style={SOCIAL_LOGO_STYLE} />,
 });
 
 /** Social network quick-insert options backed by official Brand Asset SVGs in public/assets/social/icons-trimmed/. */

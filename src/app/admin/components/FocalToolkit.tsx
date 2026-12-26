@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useEffect, useEffectEvent, useRef } from "react";
-import { resolveHeadingScrim, type Draft, type HeadingScrimMode } from "@/types/carousel";
+import React, { useEffect, useEffectEvent } from "react";
+import { HEADING_SCRIM_OPTIONS, resolveHeadingScrim, type Draft } from "@/types/carousel";
 import { clamp } from "@/utils/primitives";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
 import { FocalSlider } from "./FocalSlider";
-import { hidePopover, useNativePopover } from "./EditorialTools";
+import { useNativePopover } from "./EditorialTools";
 import { UndoIcon, RedoIcon, FitWidthIcon, CoverGridIcon, FitHeightIcon } from "@/components/icons/TPEIcons";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
@@ -14,11 +14,6 @@ const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
     width: 'FIT W',
     grid: 'COVER',
 };
-const SCRIM_OPTIONS: { id: HeadingScrimMode; label: string; title: string }[] = [
-    { id: 'off', label: 'OFF', title: 'No backdrop scrim (text shadow only)' },
-    { id: 'soft', label: 'SOFT', title: 'Smooth eased pine-black scrim (default)' },
-    { id: 'deep', label: 'DEEP', title: 'Deep pine-black scrim for pure white / blown-out backgrounds' },
-];
 
 interface FocalToolkitProps {
     activeDraft: Draft;
@@ -38,8 +33,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
     activeDraft, updateDraft, currentStep, setStep, undo, redo, canUndo, canRedo,
 }) => {
     const hudPop = useNativePopover();
-    const hudPopRef = useRef<HTMLDivElement>(null);
-    const onAutoHideHud = useEffectEvent(() => hidePopover(hudPopRef.current));
+    const onAutoHideHud = useEffectEvent(() => hudPop.hide());
     const asset = getEffectiveSlideAsset(currentStep, activeDraft);
     const hasImage = Boolean(asset.image);
     useEffect(() => {
@@ -159,7 +153,6 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
             </div>
 
             <div
-                ref={hudPopRef}
                 id={hudPop.popoverId}
                 popover="auto"
                 role="dialog"
@@ -192,15 +185,15 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                         <div className="tpe-focal-scrim-wrap" role="group" aria-label="Slide scrim intensity">
                             <span className="tpe-focal-slider-label">SCRIM</span>
                             <div className="tpe-nested-action-row">
-                                {SCRIM_OPTIONS.map((opt) => (
+                                {HEADING_SCRIM_OPTIONS.map((opt) => (
                                     <button
-                                        key={opt.id}
+                                        key={opt.mode}
                                         type="button"
-                                        aria-pressed={currentScrim === opt.id}
+                                        aria-pressed={currentScrim === opt.mode}
                                         className="tpe-mode-btn tpe-nested-action"
-                                        data-active={currentScrim === opt.id}
+                                        data-active={currentScrim === opt.mode}
                                         title={opt.title}
-                                        onClick={() => updateDraft(DraftResolver.patchSlide(currentStep, { scrim: opt.id }, activeDraft))}
+                                        onClick={() => updateDraft(DraftResolver.patchSlide(currentStep, { scrim: opt.mode }, activeDraft))}
                                     >
                                         {opt.label}
                                     </button>

@@ -4,6 +4,12 @@ export const DEFAULT_HEADING_SCRIM: HeadingScrimMode = "soft";
 export const resolveHeadingScrim = (mode?: HeadingScrimMode): HeadingScrimMode =>
     mode === "off" || mode === "deep" ? mode : DEFAULT_HEADING_SCRIM;
 
+export const HEADING_SCRIM_OPTIONS: readonly { mode: HeadingScrimMode; label: string; title: string }[] = [
+    { mode: "off", label: "OFF", title: "No scrim behind heading" },
+    { mode: "soft", label: "SOFT", title: "Soft scrim behind heading (default)" },
+    { mode: "deep", label: "DEEP", title: "Deep scrim for bright/white backgrounds" },
+];
+
 export interface SlideAsset {
     image?: string;
     imagePosX?: number;
@@ -41,10 +47,8 @@ export const createDefaultDraft = (): Draft => ({
 export const getSlideCount = (draft: Draft): number => {
     const count = draft.summary?.trim() ? 2 : 1;
     if (Array.isArray(draft.extraSlides)) {
-        for (let i = draft.extraSlides.length - 1; i >= 0; i--) {
-            const slide = draft.extraSlides[i];
-            if (slide?.content?.trim() || slide?.heading?.trim()) return Math.max(count, i + 3);
-        }
+        const lastIdx = draft.extraSlides.findLastIndex((s) => Boolean(s?.content?.trim() || s?.heading?.trim()));
+        if (lastIdx >= 0) return Math.max(count, lastIdx + 3);
     }
     return count;
 };

@@ -86,7 +86,7 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
             : localTime
     );
     const outSnapRef = useRef<HTMLSpanElement>(null);
-    useLiveClockEffect(isSceneActive, liveClock, (frame) => {
+    useLiveClockEffect(isSceneActive && timingPop.open, liveClock, (frame) => {
         if (sceneStart === undefined) return;
         setTextFast(outSnapRef.current, `🎯 @ ${round1(clamp(frame.time - sceneStart, 0, sceneDur))}s`);
     });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, type CSSProperties } from "react";
+import { useState, useEffect, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import { get, set } from "idb-keyval";
 import type { PostMode } from "@/types/carousel";
@@ -17,24 +17,17 @@ const CAPTURE_SURFACE_STYLE: CSSProperties = { position: 'fixed', insetInlineSta
  */
 export default function AdminDashboard() {
     const [postMode, setPostMode] = useState<PostMode | null>(null);
-    const postModeRef = useRef<PostMode | null>(null);
 
     useEffect(() => {
         let cancelled = false;
-        const commit = (mode: PostMode) => {
-            if (cancelled) return;
-            postModeRef.current = mode;
-            setPostMode(mode);
-        };
         void get<PostMode>(STORAGE_KEYS.POST_MODE)
-            .then((savedMode) => commit(savedMode === 'video' ? 'video' : 'carousel'))
-            .catch(() => commit('carousel'));
+            .then((savedMode) => { if (!cancelled) setPostMode(savedMode === 'video' ? 'video' : 'carousel'); })
+            .catch(() => { if (!cancelled) setPostMode('carousel'); });
         return () => { cancelled = true; };
     }, []);
 
     const handleSetPostMode = (mode: PostMode) => {
-        if (postModeRef.current === mode) return;
-        postModeRef.current = mode;
+        if (postMode === mode) return;
         setPostMode(mode);
         void set(STORAGE_KEYS.POST_MODE, mode).catch(() => {});
     };

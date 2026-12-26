@@ -4,6 +4,7 @@ import React, { Activity, useRef, useState } from "react";
 import { getActiveSceneAtTime, getTotalSubtitleCount, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoKeyframe } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
+import { isPrimaryPointer } from "../utils/domUtils";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { useLiveLetterbox } from "./FramingToolbarPrimitives";
@@ -141,7 +142,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                 {toolTabs.filter((item) => activeToolTab === null || activeToolTab === item.tab).map((item) => (
                     <div key={item.tab} className="tpe-mode-cluster tpe-framing-tab-cluster">
                         {(item.navCount ?? 0) > 0 && item.onJump && (
-                            <button type="button" aria-label={item.prevLabel} onMouseDown={(e) => e.preventDefault()} onClick={() => item.onJump?.('prev')} className="tpe-cycle-arrow" title={item.prevTitle}>
+                            <button type="button" aria-label={item.prevLabel} onPointerDown={(e) => { if (isPrimaryPointer(e)) e.preventDefault(); }} onClick={() => item.onJump?.('prev')} className="tpe-cycle-arrow" title={item.prevTitle}>
                                 <ChevronLeftIcon />
                             </button>
                         )}
@@ -149,7 +150,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                             ref={(el) => { tabBtnRefs.current[item.tab] = el; }}
                             type="button"
                             aria-expanded={item.isActive}
-                            onMouseDown={(e) => e.preventDefault()}
+                            onPointerDown={(e) => { if (isPrimaryPointer(e)) e.preventDefault(); }}
                             onClick={() => onToggleToolTab(item.tab)}
                             className="tpe-tab-btn tpe-tabular-nums tpe-framing-tab-btn"
                             data-active={item.isActive}
@@ -158,7 +159,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                             {item.label}{(item.count ?? 0) > 0 ? ` (${item.count})` : ''}
                         </button>
                         {(item.navCount ?? 0) > 0 && item.onJump && (
-                            <button type="button" aria-label={item.nextLabel} onMouseDown={(e) => e.preventDefault()} onClick={() => item.onJump?.('next')} className="tpe-cycle-arrow" title={item.nextTitle}>
+                            <button type="button" aria-label={item.nextLabel} onPointerDown={(e) => { if (isPrimaryPointer(e)) e.preventDefault(); }} onClick={() => item.onJump?.('next')} className="tpe-cycle-arrow" title={item.nextTitle}>
                                 <ChevronRightIcon />
                             </button>
                         )}

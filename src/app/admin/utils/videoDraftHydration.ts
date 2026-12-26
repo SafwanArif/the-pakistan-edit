@@ -8,6 +8,7 @@ import {
 import { extractIngestMediaId, revokeBlobUrl } from "@/utils/idUtils";
 import { inspectVideoBlob, type LocatedIsoBmffMoov } from "./clientMediaInspector";
 import { canUseServerIngest } from "./serverCapabilities";
+import { clearMasterMediaFields, stripSceneMediaUrl } from "./videoIngestHelpers";
 
 export interface SidecarHydrationDeps {
     draft: VideoDraft;
@@ -15,11 +16,10 @@ export interface SidecarHydrationDeps {
     savedBlob: Blob | undefined;
     pendingMigrationBlob: Blob | undefined;
     signal: AbortSignal;
-    isCancelled: () => boolean;
     hasUserMutated: () => boolean;
     getLiveDraft: () => VideoDraft;
     fetchSourceFrameIndex: (url: string, signal: AbortSignal) => Promise<SourceFrameIndex | undefined>;
-    patchDraftAtomically: (updater: (curr: VideoDraft) => VideoDraft, skipHistory?: boolean) => void;
+    patchDraftAtomically: (updater: (curr: VideoDraft) => VideoDraft, persist?: boolean) => void;
     createCompanionAudio: (blob: Blob, moov?: LocatedIsoBmffMoov | null) => Promise<string | undefined>;
     replaceCompanionAudio: (nextUrl: string | undefined) => void;
     syncHistoryVideoClear: (clearedUrl: string) => void;
@@ -32,7 +32,7 @@ export interface SidecarHydrationDeps {
 /** Lazily rehydrates IDB blob inspection, companion audio, frame index, waveform, cropdetect, proxy, and missing-cache self-healing. */
 export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void {
     const {
-        draft, hydratedUrl, savedBlob, pendingMigrationBlob, signal, isCancelled,
+        draft, hydratedUrl, savedBlob, pendingMigrationBlob, signal,
         hasUserMutated, getLiveDraft, fetchSourceFrameIndex, patchDraftAtomically, createCompanionAudio,
         replaceCompanionAudio, syncHistoryVideoClear, syncHistorySceneMediaClear,
         shouldStartMigration, markMigrationStarted, ingestVideoBlob,
@@ -43,7 +43,7 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
     if (savedBlob && (needsAudioRail || needsInspection)) {
         void (async () => {
             const inspected = await inspectVideoBlob(savedBlob).catch(() => null);
-            if (isCancelled()) return;
+            if (signal.aborted) return;
             if (needsInspection && inspected) {
                 patchDraftAtomically((curr) => {
                     if (curr.videoUrl !== hydratedUrl) return curr;
@@ -60,7 +60,7 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
             if (needsAudioRail && inspected?.mediaInfo.hasAudio !== false) {
                 const audioUrl = await createCompanionAudio(savedBlob, inspected?.locatedMoov).catch(() => undefined);
                 if (!audioUrl) return;
-                if (isCancelled() || getLiveDraft().videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
+                if (signal.aborted || getLiveDraft().videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
                 replaceCompanionAudio(audioUrl);
             }
         })();
@@ -69,14 +69,14 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
     if (draft.sourceFrameLogUrl && !draft.sourceFrameIndex) {
         const frameUrl = draft.sourceFrameLogUrl;
         void fetchSourceFrameIndex(frameUrl, signal).then(async (idx) => {
-            if (isCancelled() || !idx) return;
+            if (signal.aborted || !idx) return;
             patchDraftAtomically((curr) => (curr.sourceFrameLogUrl === frameUrl ? { ...curr, sourceFrameIndex: idx } : curr));
             if (!idx.audioPeaks?.length && draft.videoUrl?.startsWith("/api/video/ingest")) {
                 const mediaId = extractIngestMediaId(draft.videoUrl);
                 if (!mediaId) return;
                 try {
                     const res = await fetch(`/api/video/ingest?waveform=${encodeURIComponent(mediaId)}`, { signal });
-                    if (!res.ok || isCancelled()) return;
+                    if (!res.ok || signal.aborted) return;
                     const body = await res.json() as { peaks?: number[] };
                     const peaks = Array.isArray(body.peaks) && body.peaks.length ? body.peaks : undefined;
                     if (!peaks) return;
@@ -96,9 +96,9 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
             void (async () => {
                 try {
                     const res = await fetch(`/api/video/ingest?cropdetect=${encodeURIComponent(mediaId)}&v=${CROP_DETECT_VERSION}`, { signal });
-                    if (!res.ok || isCancelled()) return;
+                    if (!res.ok || signal.aborted) return;
                     const body = await res.json() as { detectedCrop?: SourceMediaInfo["detectedCrop"] | null };
-                    if (isCancelled()) return;
+                    if (signal.aborted) return;
                     patchDraftAtomically((curr) => {
                         if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.cropDetectVersion === CROP_DETECT_VERSION) return curr;
                         return {
@@ -121,9 +121,9 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
             void (async () => {
                 try {
                     const res = await fetch(`/api/video/ingest?proxy=${encodeURIComponent(mediaId)}`, { signal });
-                    if (!res.ok || isCancelled()) return;
+                    if (!res.ok || signal.aborted) return;
                     const body = await res.json() as { hasPreviewProxy?: boolean };
-                    if (isCancelled() || !body.hasPreviewProxy) return;
+                    if (signal.aborted || !body.hasPreviewProxy) return;
                     patchDraftAtomically((curr) => {
                         if (curr.videoUrl !== hydratedUrl || !curr.sourceMediaInfo || curr.sourceMediaInfo.hasPreviewProxy) return curr;
                         return {
@@ -139,15 +139,9 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
     if (draft.videoUrl?.startsWith("/api/video/ingest")) {
         const cachedUrl = draft.videoUrl;
         void fetch(cachedUrl, { method: "HEAD", signal }).then((res) => {
-            if (isCancelled() || res.status !== 404 || getLiveDraft().videoUrl !== cachedUrl) return;
+            if (signal.aborted || res.status !== 404 || getLiveDraft().videoUrl !== cachedUrl) return;
             patchDraftAtomically((curr) => (
-                curr.videoUrl !== cachedUrl
-                    ? curr
-                    : {
-                        ...curr, videoUrl: "", videoName: "",
-                        sourceFrameLogUrl: undefined, sourceFrameIndex: undefined,
-                        sourceMediaInfo: undefined, sourceFps: undefined, sourceKeyframeTimes: undefined,
-                    }
+                curr.videoUrl !== cachedUrl ? curr : clearMasterMediaFields(curr, { clearName: true })
             ), true);
             syncHistoryVideoClear(cachedUrl);
         }).catch(() => {});
@@ -158,18 +152,13 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
         const scId = sc.id;
         const scUrl = sc.mediaUrl;
         void fetch(scUrl, { method: "HEAD", signal }).then((res) => {
-            if (isCancelled() || res.status !== 404) return;
+            if (signal.aborted || res.status !== 404) return;
             patchDraftAtomically((curr) => {
                 const scenes = curr.scenes || [];
                 if (!scenes.some((s) => s.id === scId && s.mediaUrl === scUrl)) return curr;
                 return {
                     ...curr,
-                    scenes: scenes.map((s) => {
-                        if (s.id !== scId || s.mediaUrl !== scUrl) return s;
-                        const copy = { ...s };
-                        delete copy.mediaUrl;
-                        return copy;
-                    }),
+                    scenes: scenes.map((s) => (s.id !== scId || s.mediaUrl !== scUrl ? s : stripSceneMediaUrl(s))),
                 };
             }, true);
             syncHistorySceneMediaClear(scId, scUrl);
@@ -178,7 +167,7 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
 
     if (pendingMigrationBlob && shouldStartMigration()) {
         void canUseServerIngest().then((canIngest) => {
-            if (isCancelled() || hasUserMutated() || !canIngest || getLiveDraft().videoUrl !== hydratedUrl) return;
+            if (signal.aborted || hasUserMutated() || !canIngest || getLiveDraft().videoUrl !== hydratedUrl) return;
             markMigrationStarted();
             void ingestVideoBlob(pendingMigrationBlob, draft.videoName, { preserveScenes: true, isBackgroundMigration: true });
         });

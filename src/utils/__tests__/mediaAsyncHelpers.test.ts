@@ -204,4 +204,52 @@ describe("mediaAsyncHelpers — AbortSignal-scoped media synchronization", () =>
         target.dispatchEvent(new Event("seeked"));
         expect(currentTime).toBe(25);
     });
+
+    it("R2-0: waits for async seeked event on idle seek AND coalesced re-seek without short-circuiting", async () => {
+        const target = new EventTarget();
+        let currentTime = 0;
+        let seeking = false;
+        const writes: number[] = [];
+        let seekedListenersAtWrite = 0;
+        const origAdd = target.addEventListener.bind(target);
+        let activeSeekedCount = 0;
+        target.addEventListener = (type, listener, options) => {
+            if (type === "seeked") activeSeekedCount += 1;
+            return origAdd(type, listener, options);
+        };
+        Object.defineProperties(target, {
+            readyState: { value: 4 },
+            duration: { value: 120 },
+            currentTime: {
+                get() { return currentTime; },
+                set(v: number) {
+                    writes.push(v);
+                    seekedListenersAtWrite = activeSeekedCount;
+                    currentTime = v;
+                    seeking = true;
+                    // Async macrotask mimics real browser decode completing AFTER microtasks
+                    setTimeout(() => {
+                        seeking = false;
+                        target.dispatchEvent(new Event("seeked"));
+                    }, 5);
+                },
+            },
+            seeking: { get() { return seeking; } },
+        });
+        const ac = new AbortController();
+        const ok = await seekMediaElement(target as unknown as HTMLMediaElement, 42, { signal: ac.signal, timeoutMs: 2000 });
+        expect(ok).toBe(true);
+        expect(writes).toEqual([42]);
+        expect(seekedListenersAtWrite).toBeGreaterThan(0);
+
+        // Coalesced re-seek: already seeking on attempt 0, must wait for attempt 1's async seeked too
+        seeking = true;
+        setTimeout(() => {
+            seeking = false;
+            target.dispatchEvent(new Event("seeked"));
+        }, 5);
+        const ok2 = await seekMediaElement(target as unknown as HTMLMediaElement, 88, { signal: ac.signal, timeoutMs: 2000 });
+        expect(ok2).toBe(true);
+        expect(writes).toEqual([42, 88]);
+    });
 });

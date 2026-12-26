@@ -5,7 +5,8 @@ import {
     resolveRationalFps,
     stepFrame,
 } from "./mediaClock";
-import { clamp, findAdjacentVisibleSpan, findSceneSpanAtTime, finiteOr, getActiveSceneAtTime, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration, resolveEffectiveSceneMedia, wrapMediaToLoopAnchor } from "./sceneTimeline";
+import { clamp, finiteOr } from "./primitives";
+import { findAdjacentVisibleSpan, findSceneSpanAtTime, getActiveSceneAtTime, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration, resolveEffectiveSceneMedia, wrapMediaToLoopAnchor } from "./sceneTimeline";
 
 /** Parses `HH:MM:SS(.frac)`, `MM:SS(.frac)`, or raw seconds into a non-negative number of seconds. */
 export const parseTimeInput = (raw: string): number | null => {
@@ -66,7 +67,7 @@ export const ensureSortedKeyframes = (keyframes: readonly VideoKeyframe[] | unde
     }
     const sorted = hasNonFinite
         ? keyframes.filter((k) => Number.isFinite(k.time)).sort((a, b) => a.time - b.time)
-        : (alreadySorted ? keyframes : [...keyframes].sort((a, b) => a.time - b.time));
+        : (alreadySorted ? keyframes : keyframes.toSorted((a, b) => a.time - b.time));
     sortedKeyframesCache.set(keyframes, sorted);
     return sorted;
 };

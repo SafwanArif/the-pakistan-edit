@@ -1,12 +1,10 @@
 import type { SubtitleSegment, VideoDraft } from "../types/news";
 import { downloadBlob } from "./downloadBlob";
 import { generateShortId } from "./idUtils";
-import { finiteOr } from "./primitives";
+import { cleanCueText, finiteOr } from "./primitives";
 import { resolveQuantizedExportTimeline } from "./sceneRipple";
 import { isCustomVideoScene, MIN_PROJECTED_CUE_SEC, type SubtitleTrackId } from "./subtitleLayout";
 import { projectSubtitleListToTimeline, resolveSceneSubtitleOwner } from "./subtitleTimeline";
-
-const cleanCueText = (text: unknown): string => (typeof text === "string" ? text.trim() : "");
 
 const toSrtTime = (sec: number): string => {
     const msTotal = Math.max(0, Math.round(finiteOr(sec, 0) * 1000));
@@ -72,10 +70,12 @@ const hasPlayableTranslationCue = (list?: readonly SubtitleSegment[]): boolean =
 
 /** O(scenes) summary of populated CC 1 / CC 2 tracks and custom-clip subtitle scopes for export menus. */
 export const getSubtitleTrackPresence = (draft: VideoDraft): SubtitleTrackPresence => {
-    const hasMasterCc1 = hasPlayableCue(draft.subtitles);
-    const hasMasterCc1Tr = hasPlayableTranslationCue(draft.subtitles);
-    const hasMasterCc2 = hasPlayableCue(draft.secondarySubtitles?.subtitles);
-    const hasMasterCc2Tr = hasPlayableTranslationCue(draft.secondarySubtitles?.subtitles);
+    const countPair = (list?: readonly SubtitleSegment[]) => ({
+        cue: hasPlayableCue(list) ? 1 : 0,
+        tr: hasPlayableTranslationCue(list) ? 1 : 0,
+    });
+    const m1 = countPair(draft.subtitles);
+    const m2 = countPair(draft.secondarySubtitles?.subtitles);
     const scenes = draft.scenes || [];
     const visibleOwnerIds = new Set<string>();
     let customCc1Owners = 0, customCc1TrOwners = 0, customCc2Owners = 0, customCc2TrOwners = 0;
@@ -85,29 +85,28 @@ export const getSubtitleTrackPresence = (draft: VideoDraft): SubtitleTrackPresen
             const owner = resolveSceneSubtitleOwner(scenes, sc);
             if (owner && !visibleOwnerIds.has(owner.id)) {
                 visibleOwnerIds.add(owner.id);
-                if (hasPlayableCue(owner.subtitles)) customCc1Owners += 1;
-                if (hasPlayableTranslationCue(owner.subtitles)) customCc1TrOwners += 1;
-                if (hasPlayableCue(owner.secondarySubtitles)) customCc2Owners += 1;
-                if (hasPlayableTranslationCue(owner.secondarySubtitles)) customCc2TrOwners += 1;
+                const o1 = countPair(owner.subtitles);
+                const o2 = countPair(owner.secondarySubtitles);
+                customCc1Owners += o1.cue; customCc1TrOwners += o1.tr;
+                customCc2Owners += o2.cue; customCc2TrOwners += o2.tr;
             }
         }
         if (isCustomVideoScene(sc)) {
-            if (hasPlayableCue(sc.subtitles)) sourceCustomCc1 += 1;
-            if (hasPlayableTranslationCue(sc.subtitles)) sourceCustomCc1Tr += 1;
-            if (hasPlayableCue(sc.secondarySubtitles)) sourceCustomCc2 += 1;
-            if (hasPlayableTranslationCue(sc.secondarySubtitles)) sourceCustomCc2Tr += 1;
+            const s1 = countPair(sc.subtitles);
+            const s2 = countPair(sc.secondarySubtitles);
+            sourceCustomCc1 += s1.cue; sourceCustomCc1Tr += s1.tr;
+            sourceCustomCc2 += s2.cue; sourceCustomCc2Tr += s2.tr;
         }
     }
-    const hasPrimary = hasMasterCc1 || customCc1Owners > 0;
-    const hasPrimaryTr = hasMasterCc1Tr || customCc1TrOwners > 0;
-    const hasSecondary = hasMasterCc2 || customCc2Owners > 0;
-    const hasSecondaryTr = hasMasterCc2Tr || customCc2TrOwners > 0;
+    const hasPrimary = Boolean(m1.cue || customCc1Owners);
+    const hasPrimaryTr = Boolean(m1.tr || customCc1TrOwners);
+    const hasSecondary = Boolean(m2.cue || customCc2Owners);
+    const hasSecondaryTr = Boolean(m2.tr || customCc2TrOwners);
     return {
         hasPrimary,
         hasSecondary,
         timelineFileCount: (hasPrimary ? 1 : 0) + (hasPrimaryTr ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasSecondaryTr ? 1 : 0),
-        sourceFileCount: (hasMasterCc1 ? 1 : 0) + (hasMasterCc1Tr ? 1 : 0) + (hasMasterCc2 ? 1 : 0) + (hasMasterCc2Tr ? 1 : 0)
-            + sourceCustomCc1 + sourceCustomCc1Tr + sourceCustomCc2 + sourceCustomCc2Tr,
+        sourceFileCount: m1.cue + m1.tr + m2.cue + m2.tr + sourceCustomCc1 + sourceCustomCc1Tr + sourceCustomCc2 + sourceCustomCc2Tr,
     };
 };
 

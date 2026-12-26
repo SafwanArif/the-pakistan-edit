@@ -6,26 +6,21 @@ import { useEditorialSelection } from "../hooks/useEditorialSelection";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FormatButton } from "./EditorialTools";
 
-const BOLD_EFFECT_STYLE: React.CSSProperties = { fontWeight: 800 };
-const ITALIC_EFFECT_STYLE: React.CSSProperties = { fontStyle: 'italic' };
-const LABEL_BOX_EFFECT_STYLE: React.CSSProperties = { background: '#000', padding: '2px 6px', borderRadius: '3px', fontWeight: 700, border: '1px solid var(--ui-border)' };
-const WHITE_BOX_EFFECT_STYLE: React.CSSProperties = { background: '#fff', padding: '2px 6px', borderRadius: '3px', fontWeight: 700 };
-
 const FORMAT_BUTTONS = [
-    { label: "GOLD", syntax: "==", color: "var(--ui-accent)", effectStyle: BOLD_EFFECT_STYLE },
-    { label: "BOLD", syntax: "**", color: "var(--ui-text)", effectStyle: BOLD_EFFECT_STYLE },
-    { label: "ITALIC", syntax: "*", color: "var(--ui-text-dim)", effectStyle: ITALIC_EFFECT_STYLE },
-    { label: "GREEN", syntax: "~~", color: "var(--ui-indicator)", effectStyle: BOLD_EFFECT_STYLE },
-    { label: "LABEL BOX", syntax: "^^", color: "#fff", effectStyle: LABEL_BOX_EFFECT_STYLE },
-    { label: "WHITE BOX", syntax: "&&", color: "#050505", effectStyle: WHITE_BOX_EFFECT_STYLE },
+    { label: "GOLD", syntax: "==", fx: "gold" },
+    { label: "BOLD", syntax: "**", fx: "bold" },
+    { label: "ITALIC", syntax: "*", fx: "italic" },
+    { label: "GREEN", syntax: "~~", fx: "green" },
+    { label: "LABEL BOX", syntax: "^^", fx: "black" },
+    { label: "WHITE BOX", syntax: "&&", fx: "white" },
 ] as const;
 
 interface SelectionPopoverProps {
     onUpdateField: (fieldId: string, newVal: string) => void;
 }
 
-/** Detached formatting toolbar isolated from 120Hz playback ticks via React.memo. */
-export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({ onUpdateField }) => {
+/** Detached formatting toolbar using native top-layer popover API. */
+export const SelectionPopover: React.FC<SelectionPopoverProps> = ({ onUpdateField }) => {
     const { selection } = useEditorialSelection();
     const isMobile = useMediaQuery("(max-width: 900px)");
     const popoverRef = useRef<HTMLDivElement>(null);
@@ -73,11 +68,9 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = React.memo(({ o
                     syntaxClose={btn.syntax}
                     fieldId={selection.fieldId}
                     onUpdate={handleUpdate}
-                    color={btn.color}
-                    effectStyle={btn.effectStyle}
+                    fx={btn.fx}
                 />
             ))}
         </div>
     );
-});
-SelectionPopover.displayName = "SelectionPopover";
+};

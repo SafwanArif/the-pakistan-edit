@@ -213,3 +213,16 @@ export const handleTabKeyDown = (
     e.preventDefault();
     onSelect(nextIdx);
 };
+
+/** Blurs a single-line input on Enter (ignoring IME composition so Urdu keyboards stay uninterrupted). */
+export const blurOnEnter = (e: { key: string; nativeEvent?: { isComposing?: boolean }; currentTarget: HTMLElement }): void => {
+    if (e.key === "Enter" && !e.nativeEvent?.isComposing) e.currentTarget.blur();
+};
+
+/** Blurs a textarea on unmodified Enter while preserving Shift+Enter newlines and IME composition. */
+export const blurOnSingleLineEnter = (e: { key: string; shiftKey?: boolean; nativeEvent?: { isComposing?: boolean }; preventDefault: () => void; currentTarget: HTMLElement }): void => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent?.isComposing) {
+        e.preventDefault();
+        e.currentTarget.blur();
+    }
+};

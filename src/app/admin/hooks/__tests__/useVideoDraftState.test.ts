@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields } from "../../utils/videoIngestHelpers";
 import {
     VIDEO_HISTORY_LIMIT,
@@ -15,14 +15,6 @@ import { GET as healthGet } from "@/app/api/health/route";
 import { POST as ingestPost } from "@/app/api/video/ingest/route";
 
 describe("video aspect ratio presets", () => {
-    afterEach(() => vi.unstubAllGlobals());
-
-    it("migrates saved square video drafts to the 16:9 preset", () => {
-        const draft = normalizeHydratedVideoDraft({ aspectRatio: "1:1" });
-
-        expect(draft.aspectRatio).toBe("16:9");
-    });
-
     it("detects landscape source video as 16:9", async () => {
         const video = {
             preload: "",
@@ -43,9 +35,8 @@ describe("video aspect ratio presets", () => {
         await expect(result).resolves.toMatchObject({ aspectRatio: "16:9", duration: 12 });
     });
 
-    it("resolves heading placement per ratio and falls back to the legacy preset", () => {
+    it("resolves heading placement per ratio and defaults unset ratios to bottom", () => {
         const draft = {
-            headlinePreset: "bottom" as const,
             headingPresets: {
                 "9:16": "top" as const,
                 "4:5": "center" as const,
@@ -57,12 +48,9 @@ describe("video aspect ratio presets", () => {
         expect(getVideoHeadingPreset(draft, "16:9")).toBe("bottom");
     });
 
-    it("keeps default framing independent per ratio and migrates legacy framing to the active ratio", () => {
+    it("keeps default framing independent per ratio", () => {
         const draft = normalizeHydratedVideoDraft({
             aspectRatio: "9:16",
-            zoom: 135,
-            posX: 40,
-            posY: 100,
             defaultFramingByRatio: {
                 "9:16": { zoom: 135, posX: 40, posY: 100 },
                 "4:5": { zoom: 25, posX: 60, posY: 35 },
@@ -72,15 +60,6 @@ describe("video aspect ratio presets", () => {
         expect(getDefaultVideoFraming(draft, "9:16")).toEqual({ zoom: 135, posX: 40, posY: 100 });
         expect(getDefaultVideoFraming(draft, "4:5")).toEqual({ zoom: 25, posX: 60, posY: 35 });
         expect(getDefaultVideoFraming(draft, "16:9")).toEqual({ zoom: 100, posX: 50, posY: 100 });
-
-        const legacyDraft = normalizeHydratedVideoDraft({
-            aspectRatio: "4:5",
-            zoom: 25,
-            posX: 60,
-            posY: 35,
-        });
-        expect(getDefaultVideoFraming(legacyDraft, "4:5")).toEqual({ zoom: 25, posX: 60, posY: 35 });
-        expect(getDefaultVideoFraming(legacyDraft, "9:16")).toEqual({ zoom: 100, posX: 50, posY: 100 });
     });
 
     it("strips dead ephemeral blob: URLs from scene media overrides during hydration", () => {
@@ -333,5 +312,13 @@ describe("video aspect ratio presets", () => {
 
         const restoredDifferent = { ...restoredSame, videoUrl: "/api/video/ingest?id=other.mp4" };
         expect(mergeTransientClipData(restoredDifferent, current)).toBe(restoredDifferent);
+    });
+
+    it("R2-0: diffs and selectively reverts headingScrim edits", () => {
+        const prev = { ...createDefaultVideoDraft(), headingScrim: "soft" as const };
+        const next = { ...prev, headingScrim: "deep" as const };
+        expect(describeVideoDraftDiff(toVideoHistorySnapshot(prev), toVideoHistorySnapshot(next))).toBe("Heading scrim updated");
+        const reverted = revertSingleHistoryEdit(next, toVideoHistorySnapshot(prev), toVideoHistorySnapshot(next));
+        expect(reverted.headingScrim).toBe("soft");
     });
 });

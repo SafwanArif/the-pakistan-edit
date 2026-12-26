@@ -5,7 +5,8 @@ import type { PostMode } from "@/types/carousel";
 import { CarouselIcon, VideoIcon } from "@/components/icons/TPEIcons";
 import { TPEVectorLogo, type LogoMotionConfig } from "@/components/templates/TPEVectorLogo";
 import { handleTabKeyDown } from "../utils/domUtils";
-import { hidePopover, useNativePopover } from "./EditorialTools";
+import { useNativePopover } from "./EditorialTools";
+import { HistoryStepButtons } from "./StudioPrimitives";
 
 export interface CommandHistoryItem {
     id: string;
@@ -63,8 +64,7 @@ const formatHistoryTime = (timestamp: number): string => {
 };
 
 /** Brand logo trigger and native top-layer popover menu for studio mode switching, project file save/load, formatting glossary, draft reset, and edit History. */
-export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({ mode, onModeChange, onReset, disabled = false, history, project }) => {
-    const menuRef = useRef<HTMLDivElement>(null);
+export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onModeChange, onReset, disabled = false, history, project }) => {
     const projectFileInputRef = useRef<HTMLInputElement>(null);
     const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const [confirmReset, setConfirmReset] = useState(false);
@@ -77,9 +77,10 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
     });
     const isOpen = pop.open;
 
+    const { hide: hidePop } = pop;
     useEffect(() => {
-        if (disabled) hidePopover(menuRef.current);
-    }, [disabled]);
+        if (disabled) hidePop();
+    }, [disabled, hidePop]);
 
     const logoMotionConfig: LogoMotionConfig = { previewNonce: animationNonce };
 
@@ -87,7 +88,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
         if (!onReset) return;
         if (!confirmReset) { setConfirmReset(true); return; }
         setConfirmReset(false);
-        hidePopover(menuRef.current);
+        pop.hide();
         void Promise.resolve(onReset()).catch((err) => console.error("RESET_DRAFT_ERROR:", err));
     };
 
@@ -142,7 +143,6 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
             </button>
 
             <div
-                ref={menuRef}
                 id={pop.popoverId}
                 popover="auto"
                 role="dialog"
@@ -193,28 +193,13 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                             <div role="tabpanel" aria-label="Edit history" className="tpe-flex-col tpe-history-panel">
                                 <div className="tpe-row-between tpe-history-toolbar">
                                     <span className="tpe-kicker" data-tone="accent">EDIT HISTORY</span>
-                                    <div className="tpe-flex-row tpe-mode-cluster tpe-transport-history" role="group" aria-label="Step undo or redo">
-                                        <button
-                                            type="button"
-                                            disabled={!history.canUndo}
-                                            onClick={history.onUndo}
-                                            className="tpe-mode-btn tpe-transport-hist-btn"
-                                            title="Step Undo (Ctrl+Z)"
-                                            aria-label="Step Undo"
-                                        >
-                                            ↶
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={!history.canRedo}
-                                            onClick={history.onRedo}
-                                            className="tpe-mode-btn tpe-transport-hist-btn"
-                                            title="Step Redo (Ctrl+Shift+Z)"
-                                            aria-label="Step Redo"
-                                        >
-                                            ↷
-                                        </button>
-                                    </div>
+                                    <HistoryStepButtons
+                                        canUndo={history.canUndo}
+                                        canRedo={history.canRedo}
+                                        onUndo={history.onUndo}
+                                        onRedo={history.onRedo}
+                                        ariaLabel="Step undo or redo"
+                                    />
                                 </div>
 
                                 {history.items.length <= 1 ? (
@@ -269,7 +254,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title={opt.title}
                                             onClick={() => {
-                                                hidePopover(menuRef.current);
+                                                pop.hide();
                                                 if (opt.id !== mode) onModeChange(opt.id);
                                             }}
                                         >
@@ -288,7 +273,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title="Save lightweight .tpe.json Video project (scenes, keyframes, subtitles, Outro) — Ctrl+S"
                                             onClick={() => {
-                                                hidePopover(menuRef.current);
+                                                pop.hide();
                                                 project.onSave();
                                             }}
                                         >
@@ -300,7 +285,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
                                             className="tpe-mode-btn tpe-ribbon-menu-option"
                                             title="Load a saved lightweight .tpe.json Video project"
                                             onClick={() => {
-                                                hidePopover(menuRef.current);
+                                                pop.hide();
                                                 projectFileInputRef.current?.click();
                                             }}
                                         >
@@ -338,5 +323,4 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = React.memo(({
             </div>
         </div>
     );
-});
-CommandRibbonMenu.displayName = "CommandRibbonMenu";
+};

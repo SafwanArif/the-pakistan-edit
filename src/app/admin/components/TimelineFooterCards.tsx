@@ -159,9 +159,10 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
     return (
     <div
         role="group"
-        aria-label="Outro card"
+        aria-roledescription="slide"
+        aria-label={`${String(sceneCount + 1).padStart(2, '0')}. OUTRO`}
         aria-current={isOutroActive ? "step" : undefined}
-        className="tpe-scene-card tpe-outro-card"
+        className="tpe-scene-card tpe-outro-card tpe-storyboard-slide"
         data-active={isOutroActive}
         onClick={(e) => { if (!isOutroActive && !isInteractiveTarget(e.target)) onSeekOutro(outroStart); }}
     >
@@ -184,38 +185,34 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                 {isOutroActive && <span className="tpe-scene-playing-pill">PLAYING</span>}
             </div>
             <div className="tpe-flex-row tpe-scene-card-head-left" onKeyDown={stopEventPropagation}>
-                {draft && (
-                    <>
-                        <button
-                            type="button"
-                            popoverTarget={checklistPop.popoverId}
-                            className="tpe-asset-btn tpe-icon-btn"
-                            data-active={checklistPop.open}
-                            aria-label="Outro Editorial & OCR Checklist"
-                            aria-expanded={checklistPop.open}
-                            aria-haspopup="dialog"
-                            style={checklistPop.triggerStyle}
-                            title="Outro Editorial & OCR Checklist"
-                        >
-                            <ChecklistIcon />
-                        </button>
-                        <div
-                            id={checklistPop.popoverId}
-                            popover="auto"
-                            role="dialog"
-                            aria-label="Outro Editorial & OCR Checklist"
-                            onClick={stopEventPropagation}
-                            onToggle={checklistPop.onToggle}
-                            data-anchor-pos="bottom-end"
-                            className="tpe-popover-surface tpe-scene-checklist"
-                            style={checklistPop.popoverStyle}
-                        >
-                            {checklistPop.open && (
-                                <OutroChecklistPopover draft={draft} onUpdateOutro={onUpdateOutro} />
-                            )}
-                        </div>
-                    </>
-                )}
+                <button
+                    type="button"
+                    popoverTarget={checklistPop.popoverId}
+                    className="tpe-asset-btn tpe-icon-btn"
+                    data-active={checklistPop.open}
+                    aria-label="Outro Editorial & OCR Checklist"
+                    aria-expanded={checklistPop.open}
+                    aria-haspopup="dialog"
+                    style={checklistPop.triggerStyle}
+                    title="Outro Editorial & OCR Checklist"
+                >
+                    <ChecklistIcon />
+                </button>
+                <div
+                    id={checklistPop.popoverId}
+                    popover="auto"
+                    role="dialog"
+                    aria-label="Outro Editorial & OCR Checklist"
+                    onClick={stopEventPropagation}
+                    onToggle={checklistPop.onToggle}
+                    data-anchor-pos="bottom-end"
+                    className="tpe-popover-surface tpe-scene-checklist"
+                    style={checklistPop.popoverStyle}
+                >
+                    {checklistPop.open && (
+                        <OutroChecklistPopover draft={draft} onUpdateOutro={onUpdateOutro} />
+                    )}
+                </div>
                 <div className="tpe-flex-row tpe-scene-dur-group" role="group" aria-label="Outro duration">
                     <button
                         type="button"
@@ -269,7 +266,7 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
         <div className="tpe-row-between tpe-inset-box tpe-outro-sheen-tile" onKeyDown={stopEventPropagation}>
                 <span className="tpe-kicker" data-tone="accent">✦ OUTRO SHEEN</span>
                 <div className="tpe-flex-row tpe-outro-sheen-actions">
-                    {outroSheen && onToggleOutroSheenDirection && (
+                    {outroSheen && (
                         <button
                             type="button"
                             aria-pressed={outroSheenDirection === "rtl"}
@@ -297,7 +294,7 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                 <div className="tpe-row-between">
                     <span className="tpe-kicker" data-tone="accent">🔊 OUTRO AUDIO</span>
                     <div className="tpe-flex-row tpe-outro-sheen-actions">
-                        {outroAudioCarry && outroAudioAvailable && onCycleOutroAudioFade && (
+                        {outroAudioCarry && outroAudioAvailable && (
                             <button
                                 type="button"
                                 onClick={onCycleOutroAudioFade}
@@ -323,8 +320,8 @@ export const TimelineOutroCard: React.FC<TimelineOutroCardProps> = ({
                         </button>
                     </div>
                 </div>
-                {outroAudioCarry && outroAudioAvailable && onChangeOutroAudioDuration && (() => {
-                    const maxDur = Math.round(Math.max(0, outroAudioMaxDuration ?? outroDuration) * 10) / 10;
+                {outroAudioCarry && outroAudioAvailable && (() => {
+                    const maxDur = Math.round(Math.max(0, outroAudioMaxDuration) * 10) / 10;
                     if (maxDur < 0.2) {
                         return <div className="tpe-outro-audio-eof">Clip ends at Outro (0.0s remaining)</div>;
                     }

@@ -6,6 +6,7 @@ import {
 } from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
 import { buildAudioFadeFilters, buildSceneFramingPlan, foldPiecewiseTimeExpr } from "./ffmpegFilters";
+import { INGEST_HDR_TONEMAP_VF } from "./videoMedia";
 import type { EmblemSpriteMeta, SlashMotionMeta, SpriteTrackMeta, WordmarkSpriteMeta } from "@/app/admin/utils/exportMotionSprites";
 
 interface SceneFilterContext {
@@ -43,7 +44,7 @@ interface SceneFilterContext {
 export const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
 // 1/120000 yields exact integer ticks/frame for ALL broadcast rates (23.976=5005, 24=5000, 25=4800, 29.97=4004, 30=4000, 50=2400, 59.94=2002, 60=2000)
 export const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/120000";
-const HDR_TONEMAP = ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
+const HDR_TONEMAP = `,${INGEST_HDR_TONEMAP_VF}`;
 
 /** Builds the FFmpeg `eq` colour-grade filter string matching preview SVG linear/gamma/saturate 1:1. */
 export const buildVideoGradeFilter = (
@@ -56,30 +57,6 @@ export const buildVideoGradeFilter = (
     if (grade.gammaPct !== 100) parts.push(`gamma=${grade.gamma.toFixed(2)}`);
     if (grade.saturationPct !== 100) parts.push(`saturation=${grade.saturation.toFixed(2)}`);
     return parts.length ? `,eq=${parts.join(":")}` : "";
-};
-
-/** Pre-scale `hqdn3d` denoise filter for `≤720p` clips (constant native dims, safe with dynamic 4:5 zoom). */
-export const buildVideoDenoiseFilter = (
-    draft: Pick<VideoDraft, "gradeSharpenMode" | "gradeSharpen">,
-    srcWidth?: number,
-    srcHeight?: number,
-    isImage = false
-): string => {
-    if (isImage) return "";
-    const sharpen = resolveVideoSharpen(draft, srcWidth, srcHeight);
-    return sharpen.isActive && sharpen.denoiseFilter ? `,${sharpen.denoiseFilter}` : "";
-};
-
-/** Post-scale Contrast Adaptive Sharpening (`cas`) filter applied on final `W × H` video before overlays. */
-export const buildVideoSharpenFilter = (
-    draft: Pick<VideoDraft, "gradeSharpenMode" | "gradeSharpen">,
-    srcWidth?: number,
-    srcHeight?: number,
-    isImage = false
-): string => {
-    if (isImage) return "";
-    const sharpen = resolveVideoSharpen(draft, srcWidth, srcHeight);
-    return sharpen.isActive && sharpen.casStrength > 0 ? `cas=strength=${sharpen.casStrength.toFixed(2)}` : "";
 };
 
 const snapEven = (v: number) => Math.max(2, Math.round(v / 2) * 2);
@@ -503,7 +480,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const gradeFilter = buildVideoGradeFilter(draft);
     const resolvedSharpen = isImage ? null : resolveVideoSharpen(draft, nativeSrcW, nativeSrcH);
     const denoiseFilter = resolvedSharpen?.isActive && resolvedSharpen.denoiseFilter ? `,${resolvedSharpen.denoiseFilter}` : "";
-    const sharpenFilter = resolvedSharpen?.isActive && resolvedSharpen.casStrength > 0 ? `,cas=strength=${resolvedSharpen.casStrength.toFixed(2)}` : "";
+    const sharpenFilter = resolvedSharpen?.isActive && resolvedSharpen.casStrength > 0 ? `cas=strength=${resolvedSharpen.casStrength.toFixed(2)}` : "";
     // Always setpts=PTS-STARTPTS BEFORE fps=round=near, then hard-cap at exact frameCount for zero concat drift
     const mediaPrep = isImage
         ? `fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${gradeFilter}`

@@ -215,4 +215,14 @@ describe("videoProjectFile lightweight serializer & validator", () => {
         expect(parsed2.draft.scenes[0]?.mediaUrl).toBeUndefined();
         expect(parsed2.draft.scenes[0]?.hookSourceSceneId).toBeUndefined();
     });
+
+    it("rejects legacy v1 project envelopes cleanly after Schema v2 cutover", () => {
+        const res = parseVideoProjectFile(JSON.stringify({
+            format: VIDEO_PROJECT_FORMAT,
+            version: 1,
+            draft: createDefaultVideoDraft(),
+        }));
+        expect(res.ok).toBe(false);
+        if (!res.ok) expect(res.error).toMatch(/version: 1/i);
+    });
 });

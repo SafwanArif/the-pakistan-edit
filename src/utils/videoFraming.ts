@@ -47,8 +47,8 @@ export const getActiveSourceCrop = (
 };
 
 export const getVideoHeadingPreset = (
-    draft: Pick<VideoDraft, "headlinePreset" | "headingPresets">, aspectRatio: VideoAspectRatio
-): VideoHeadlinePreset => draft.headingPresets?.[aspectRatio] ?? draft.headlinePreset ?? "bottom";
+    draft: Pick<VideoDraft, "headingPresets">, aspectRatio: VideoAspectRatio
+): VideoHeadlinePreset => draft.headingPresets?.[aspectRatio] ?? "bottom";
 
 export const getVideoHeadingScrim = (draft: Pick<VideoDraft, "headingScrim">): HeadingScrimMode =>
     resolveHeadingScrim(draft.headingScrim);
@@ -79,7 +79,7 @@ export const getHeadingOffsetBounds = (
 
 /** Resolves clamped integer vertical heading offset (px) for the active aspect ratio (0 = default preset anchor). */
 export const getVideoHeadingOffsetY = (
-    draft: Pick<VideoDraft, "headlinePreset" | "headingPresets" | "headingOffsetYByRatio">,
+    draft: Pick<VideoDraft, "headingPresets" | "headingOffsetYByRatio">,
     aspectRatio: VideoAspectRatio
 ): number => {
     const raw = draft.headingOffsetYByRatio?.[aspectRatio];

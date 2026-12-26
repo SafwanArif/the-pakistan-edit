@@ -7,7 +7,7 @@ import {
     parseMoovBuffer,
 } from "@/app/admin/utils/clientMediaInspector";
 import { extractAudioM4aBlob } from "@/app/admin/utils/m4aAudioRemuxer";
-import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeStss, makeStts, makeVideoTrak } from "@/test/fixtures";
+import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeStco, makeStsc, makeStss, makeStsz, makeStts, makeVideoTrak } from "@/test/fixtures";
 
 const makeElst = (mediaTime: number, duration: number): Uint8Array => {
     const body = new Uint8Array(20);
@@ -39,7 +39,6 @@ describe("clientMediaInspector", () => {
             height: 1920,
             exactFps: 30,
             audioChannels: 2,
-            audioSampleRate: 48000,
             maxGopSec: 7, // tail gap from 3s to 10s
             moovBeforeMdat: true,
         });
@@ -59,7 +58,7 @@ describe("clientMediaInspector", () => {
             makeVideoTrak(3840, 2160, 25000, 250000, "av01", makeStts(250, 1000), makeStss([1, 126]))
         );
         const buf = moov.buffer.slice(moov.byteOffset, moov.byteOffset + moov.byteLength) as ArrayBuffer;
-        const parsed = parseMoovBuffer(buf, { container: "mp4", moovBeforeMdat: false, fileSize: 80_000_000 });
+        const parsed = parseMoovBuffer(buf, { moovBeforeMdat: false, fileSize: 80_000_000 });
         expect(parsed!.mediaInfo.hasAudio).toBe(false);
         expect(classifyPlaybackProfile(parsed!.mediaInfo, true, true)).toBe("keyframe-scrub");
     });
@@ -106,7 +105,7 @@ describe("clientMediaInspector", () => {
             makeAudioTrak(48000, 0, "mp4a", 2, 48000)
         );
         const fragBuf = fragMoov.buffer.slice(fragMoov.byteOffset, fragMoov.byteOffset + fragMoov.byteLength) as ArrayBuffer;
-        const fragParsed = parseMoovBuffer(fragBuf, { container: "mp4", moovBeforeMdat: true });
+        const fragParsed = parseMoovBuffer(fragBuf, { moovBeforeMdat: true });
         expect(fragParsed?.mediaInfo.isFragmented).toBe(true);
         expect(classifyPlaybackProfile(fragParsed?.mediaInfo, true, true)).toBe("decoupled-audio-lock");
 
@@ -117,7 +116,7 @@ describe("clientMediaInspector", () => {
             makeAudioTrak(48000, 480000, "mp4a", 2, 48000)
         );
         const intraBuf = intraMoov.buffer.slice(intraMoov.byteOffset, intraMoov.byteOffset + intraMoov.byteLength) as ArrayBuffer;
-        const intraParsed = parseMoovBuffer(intraBuf, { container: "mp4", moovBeforeMdat: true });
+        const intraParsed = parseMoovBuffer(intraBuf, { moovBeforeMdat: true });
         expect(intraParsed?.mediaInfo.maxGopSec).toBe(0.033);
         expect(classifyPlaybackProfile(intraParsed?.mediaInfo, true, true)).toBe("standard");
     });
@@ -132,7 +131,6 @@ describe("clientMediaInspector", () => {
         ebml.set(encoder.encode("V_VP9"), 16);
         ebml.set(encoder.encode("A_OPUS"), 32);
         const res = await inspectVideoBlob(new Blob([ebml.buffer as ArrayBuffer]));
-        expect(res?.mediaInfo.container).toBe("webm");
         expect(res?.mediaInfo.videoCodec).toBe("vp9");
         expect(res?.mediaInfo.audioCodec).toBe("opus");
         expect(res?.mediaInfo.hasAudio).toBe(true);
@@ -143,7 +141,6 @@ describe("clientMediaInspector", () => {
         mkv.set(encoder.encode("V_MPEGH/ISO/HEVC"), 24);
         mkv.set(encoder.encode("A_FLAC"), 56);
         const mkvRes = await inspectVideoBlob(new Blob([mkv.buffer as ArrayBuffer]));
-        expect(mkvRes?.mediaInfo.container).toBe("mkv");
         expect(mkvRes?.mediaInfo.videoCodec).toBe("hevc");
         expect(mkvRes?.mediaInfo.audioCodec).toBe("flac");
         expect(mkvRes?.mediaInfo.hasAudio).toBe(true);
@@ -153,30 +150,6 @@ describe("clientMediaInspector", () => {
         const audioChunk1 = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
         const audioChunk2 = new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
         const videoChunk = new Uint8Array(64).fill(0xff);
-
-        const makeStsc = () => {
-            const body = new Uint8Array(20);
-            const v = new DataView(body.buffer);
-            v.setUint32(4, 1, false);
-            v.setUint32(8, 1, false);
-            v.setUint32(12, 1, false);
-            v.setUint32(16, 1, false);
-            return makeBox("stsc", body);
-        };
-        const makeStsz = (sizes: number[]) => {
-            const body = new Uint8Array(12 + sizes.length * 4);
-            const v = new DataView(body.buffer);
-            v.setUint32(8, sizes.length, false);
-            sizes.forEach((sz, i) => v.setUint32(12 + i * 4, sz, false));
-            return makeBox("stsz", body);
-        };
-        const makeStco = (offsets: number[]) => {
-            const body = new Uint8Array(8 + offsets.length * 4);
-            const v = new DataView(body.buffer);
-            v.setUint32(4, offsets.length, false);
-            offsets.forEach((off, i) => v.setUint32(8 + i * 4, off, false));
-            return makeBox("stco", body);
-        };
 
         const buildMp4WithOffsets = (off1: number, off2: number) => {
             const ftyp = makeBox("ftyp", new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]));

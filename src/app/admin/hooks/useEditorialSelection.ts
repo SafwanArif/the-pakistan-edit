@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { hasOpenTopLayer } from "../utils/domUtils";
 
 interface EditorialSelection {
     fieldId: string;
@@ -31,7 +32,7 @@ export const useEditorialSelection = () => {
         };
 
         const checkSelection = () => {
-            if (document.querySelector("dialog[open]")) { clear(); return; }
+            if (hasOpenTopLayer()) { clear(); return; }
             const activeEl = document.activeElement;
             if (!isEditorialInput(activeEl)) { clear(); return; }
 

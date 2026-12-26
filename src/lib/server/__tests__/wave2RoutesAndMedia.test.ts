@@ -17,10 +17,9 @@ import {
     probeMediaFile,
     requestMediaDelete,
     resolveAndPinCachedVideo,
-    resolveCachedVideoPath,
     spawnExec,
 } from "@/lib/server/videoMedia";
-import { MAX_FLAG_PNG_BYTES } from "@/lib/server/pngTrim";
+import { FLAG_CACHE_DIR_NAME, MAX_FLAG_PNG_BYTES } from "@/lib/server/pngTrim";
 import { GET as flagGet } from "@/app/api/assets/flag/[code]/route";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { POST as exportPost } from "@/app/api/video/export/route";
@@ -130,8 +129,10 @@ describe("Wave 2 — videoMedia runtime primitives", () => {
         await fs.promises.mkdir(CACHE_DIR, { recursive: true });
         await fs.promises.writeFile(fullPath, "0123456789");
         try {
-            expect(await resolveCachedVideoPath(`/api/video/ingest?id=${id}`)).toBe(fullPath);
-            expect(await resolveCachedVideoPath("/api/video/ingest?id=../etc/passwd")).toBeNull();
+            const pinned = await resolveAndPinCachedVideo(`/api/video/ingest?id=${id}`);
+            expect(pinned?.path).toBe(fullPath);
+            pinned?.unpin();
+            expect(await resolveAndPinCachedVideo("/api/video/ingest?id=../etc/passwd")).toBeNull();
             const sliced = await new Response(createFileWebStream(fullPath, { start: 2, end: 5 })).text();
             expect(sliced).toBe("2345");
         } finally {
@@ -305,6 +306,9 @@ describe("Wave 2 — API routes hardening (proxy/asset, ingest HTTP 206, export,
         expect(oversizedRes.status).toBe(413);
 
         // B11: flag proxy enforces MAX_FLAG_PNG_BYTES (256KB) and cancels oversized upstream stream
+        const flagCode = "1f1ff-1f1ff";
+        const flagCachePath = path.join(process.cwd(), ".next", "cache", FLAG_CACHE_DIR_NAME, `${flagCode}.png`);
+        await fs.promises.unlink(flagCachePath).catch(() => {});
         let bodyCancelled = false;
         const hugePng = new ReadableStream<Uint8Array>({
             start(controller) {
@@ -313,22 +317,19 @@ describe("Wave 2 — API routes hardening (proxy/asset, ingest HTTP 206, export,
             },
             cancel() { bodyCancelled = true; },
         });
-        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(hugePng, {
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(hugePng, {
             status: 200,
             headers: { "content-type": "image/png", "content-length": String(MAX_FLAG_PNG_BYTES + 1024) },
         }));
         try {
             const flagRes = await flagGet(
-                new Request("http://localhost/api/assets/flag/1f1f5-1f1f0"),
-                { params: Promise.resolve({ code: "1f1f5-1f1f0" }) }
+                new Request(`http://localhost/api/assets/flag/${flagCode}`),
+                { params: Promise.resolve({ code: flagCode }) }
             );
-            // If cached on disk from earlier run, skip upstream check; otherwise verify 502 + body cancel
-            if (flagRes.status !== 200) {
-                expect(flagRes.status).toBe(502);
-                expect(bodyCancelled).toBe(true);
-            }
+            expect(flagRes.status).toBe(502);
+            expect(bodyCancelled).toBe(true);
         } finally {
-            fetchSpy.mockRestore();
+            await fs.promises.unlink(flagCachePath).catch(() => {});
         }
     });
 });

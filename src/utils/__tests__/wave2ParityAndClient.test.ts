@@ -13,7 +13,7 @@ import { isSafeMediaUrl, setTextFast } from "@/app/admin/utils/domUtils";
 import { sanitize } from "@/app/admin/utils/textUtils";
 import { parseMoovBuffer } from "@/app/admin/utils/clientMediaInspector";
 import { resolveExportMotionFlags } from "@/app/admin/utils/exportMotionSprites";
-import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeSceneFilterCtx, makeStss, makeStts, makeVideoTrak } from "@/test/fixtures";
+import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeSceneFilterCtx, makeStco, makeStsc, makeStss, makeStsz, makeStts, makeVideoTrak } from "@/test/fixtures";
 
 describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
     it("emits {\\fsp0} and FSI-PDI RTL isolation on Urdu/digit-prefixed ASS cues and escapes apostrophes", () => {
@@ -225,31 +225,13 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         const ftyp = makeBox("ftyp", new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]));
         const mdatPayload = new Uint8Array(64);
         const mdat = makeBox("mdat", mdatPayload);
-        const makeStsc = () => {
-            const b = new Uint8Array(20);
-            const v = new DataView(b.buffer);
-            v.setUint32(4, 1, false); v.setUint32(8, 1, false); v.setUint32(12, 1, false); v.setUint32(16, 1, false);
-            return makeBox("stsc", b);
-        };
-        const makeStsz = (size: number) => {
-            const b = new Uint8Array(12);
-            const v = new DataView(b.buffer);
-            v.setUint32(4, size, false); v.setUint32(8, 1, false);
-            return makeBox("stsz", b);
-        };
-        const makeStco = (offset: number) => {
-            const b = new Uint8Array(12);
-            const v = new DataView(b.buffer);
-            v.setUint32(4, 1, false); v.setUint32(8, offset, false);
-            return makeBox("stco", b);
-        };
         for (const codec of ["Opus", "fLaC"]) {
             const moovProbe = makeBox("moov", makeMvhd(1000, 1000), makeAudioTrak(48000, 48000, codec, 2, 48000, {
-                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco(0)],
+                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco([0])],
             }));
             const mdatDataOffset = ftyp.length + moovProbe.length + 8;
             const moov = makeBox("moov", makeMvhd(1000, 1000), makeAudioTrak(48000, 48000, codec, 2, 48000, {
-                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco(mdatDataOffset)],
+                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco([mdatDataOffset])],
             }));
             const mp4 = concatBytes(ftyp, moov, mdat);
             const m4a = await extractAudioM4aBlob(new Blob([new Uint8Array(mp4)]));

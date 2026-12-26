@@ -1029,6 +1029,8 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         const auto1080Filters = buildSceneFilterStages(makeSceneFilterCtx(autoDraft, { srcWidth: 1920, srcHeight: 1080 })).filters;
         const auto1080Joined = auto1080Filters.join(" ");
         expect(auto1080Joined).not.toContain("hqdn3d=");
+        expect(auto1080Joined).toContain("[v_base_0]cas=strength=0.22[v_shp_0]");
+        expect(auto1080Joined).not.toContain("],cas=");
         const casIdx = auto1080Joined.indexOf("cas=strength=0.22[v_shp_0]");
         const ovIdx = auto1080Joined.indexOf("[ov_u0_0]overlay=");
         expect(casIdx).toBeGreaterThan(-1);
@@ -1143,5 +1145,32 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         ];
         expect(hasUrduScriptInSubtitles([], hiddenLinked, "primary")).toBe(true);
         expect(hasTranslationsInSubtitles([], hiddenLinked, "primary")).toBe(true);
+    });
+
+    it("R2-0: tags HDR ingest/proxy transcodes as BT.709 TV and subdivides continuous >24s speech spans", () => {
+        const hdrIngest = buildIngestFfmpegArgs({
+            inputPath: "in.mov", outputPath: "out.mp4", stripEditList: false, syncAudioFilter: false,
+            isMkv: false, startTime: 0, canCopyVideo: false, rawVideoCodec: "hevc", isHdr: true,
+            copyAudio: true, inlineAudioSidecar: false,
+        });
+        expect(hdrIngest).toContain("-colorspace");
+        expect(hdrIngest).toContain("bt709");
+        expect(hdrIngest).toContain("-color_trc");
+        expect(hdrIngest).toContain("-color_range");
+        expect(hdrIngest).toContain("tv");
+
+        const hdrProxy = buildPreviewProxyFfmpegArgs("in.mp4", "proxy.mp4", 30, true, true);
+        expect(hdrProxy.some((a) => a.includes("tonemap=hable"))).toBe(true);
+        expect(hdrProxy).toContain("-colorspace");
+        expect(hdrProxy).toContain("bt709");
+
+        const sdrProxy = buildPreviewProxyFfmpegArgs("in.mp4", "proxy.mp4", 30, true, false);
+        expect(sdrProxy.some((a) => a.includes("tonemap=hable"))).toBe(false);
+
+        const chunks = buildSpeechChunksFromSilence([], 60);
+        expect(chunks.length).toBeGreaterThanOrEqual(3);
+        for (const ch of chunks) {
+            expect(ch.end - ch.start).toBeLessThanOrEqual(24.8);
+        }
     });
 });

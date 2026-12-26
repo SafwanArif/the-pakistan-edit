@@ -11,7 +11,7 @@ import {
     type TimeRange, type WhisperJsonSegment,
 } from "@/lib/server/whisperRechunk";
 import {
-    assertDiskHeadroom, buildSpeechChunksFromSilence, buildWhisperLanguageFlags, CACHE_DIR, createFfmpegProgressListener,
+    assertDiskHeadroom, buildSpeechChunksFromSilence, buildWhisperLanguageFlags, CACHE_DIR, createByteLimitTransform, createFfmpegProgressListener,
     createNdjsonResponse, getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, HttpRouteError, jsonNoStore,
     parseFfmpegSilences, parseWhisperProgressLine, pinCachedMedia, probeMediaFile, resolveAndPinCachedVideo, resolveAudioSidecar,
     resolveWhisperDtwPreset, selectWhisperModelFilename, spawnExec, sweepStaleExportFiles,
@@ -44,17 +44,20 @@ interface WhisperSetup {
 }
 
 const findWhisperSetup = async (language: TranscribeLanguageMode): Promise<WhisperSetup | null> => {
+    const entries = await fs.promises.readdir(WHISPER_DIR).catch(() => null);
+    if (!entries?.length) return null;
+    const presentSet = new Set(entries);
     let binPath: string | null = null;
     for (const exe of WHISPER_BINS) {
+        if (!presentSet.has(exe)) continue;
         const candidate = path.join(WHISPER_DIR, exe);
         if (await isNonEmptyFile(candidate)) { binPath = candidate; break; }
     }
     if (!binPath) return null;
 
-    const presentModels: string[] = [];
-    for (const mod of WHISPER_MODEL_PRIORITY) {
-        if (await isNonEmptyFile(path.join(WHISPER_DIR, mod))) presentModels.push(mod);
-    }
+    const candidateModels = WHISPER_MODEL_PRIORITY.filter((m) => presentSet.has(m));
+    const modelChecks = await Promise.all(candidateModels.map(async (m): Promise<string | null> => ((await isNonEmptyFile(path.join(WHISPER_DIR, m))) ? m : null)));
+    const presentModels = modelChecks.filter((m): m is string => m !== null);
     const selected = selectWhisperModelFilename(presentModels, language);
     if (!selected) return null;
     return {
@@ -217,9 +220,9 @@ const runTranscriptionPipeline = async (
                 const chunkItems = Array.isArray(parsed.transcription) ? parsed.transcription : [];
                 for (const item of chunkItems) {
                     const fromSec = Number(item.offsets?.from) / 1000;
-                    const insideWindow = isGapFill
-                        ? (Number.isFinite(fromSec) && fromSec >= chunk.start - 0.15 && fromSec <= chunk.end + 0.15)
-                        : (Number.isFinite(fromSec) && fromSec <= chunk.end + 1.0);
+                    const nextStart = chunks[ci + 1]?.start;
+                    const maxSec = isGapFill ? chunk.end + 0.15 : (nextStart !== undefined ? nextStart - 0.02 : chunk.end + 0.5);
+                    const insideWindow = Number.isFinite(fromSec) && fromSec >= chunk.start - 0.15 && fromSec <= maxSec;
                     if (insideWindow) allItems.push(item);
                 }
                 completedChunkSec += chunkDur;
@@ -251,8 +254,18 @@ export async function POST(request: Request) {
             return jsonNoStore({ error: "Transcribe payload exceeds 1MB limit." }, 413);
         }
         let rawBody: string;
-        try { rawBody = await request.text(); } catch { return jsonNoStore({ error: "Invalid JSON request body." }, 400); }
-        if (rawBody.length > MAX_TRANSCRIBE_BODY_BYTES) {
+        try {
+            const limited = request.body
+                ? new Response(request.body.pipeThrough(createByteLimitTransform(MAX_TRANSCRIBE_BODY_BYTES)))
+                : request;
+            rawBody = await limited.text();
+        } catch (err) {
+            if (err instanceof Error && /exceeded|limit/i.test(err.message)) {
+                return jsonNoStore({ error: "Transcribe payload exceeds 1MB limit." }, 413);
+            }
+            return jsonNoStore({ error: "Invalid JSON request body." }, 400);
+        }
+        if (Buffer.byteLength(rawBody, "utf8") > MAX_TRANSCRIBE_BODY_BYTES) {
             return jsonNoStore({ error: "Transcribe payload exceeds 1MB limit." }, 413);
         }
         let body: unknown;

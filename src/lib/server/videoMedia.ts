@@ -193,31 +193,31 @@ const toPositiveInt = (raw?: string | number): number | undefined => {
 /** Creates a cancellation-safe NDJSON streaming Response propagating `request.signal` and `ReadableStream.cancel()`. */
 export const createNdjsonResponse = (
     requestSignal: AbortSignal | undefined,
-    run: (send: (payload: Record<string, unknown>) => void, signal: AbortSignal) => Promise<void>
+    run: (send: (payload: Record<string, unknown>) => boolean, signal: AbortSignal) => Promise<void>
 ): Response => {
     const enc = new TextEncoder();
-    const ac = new AbortController();
-    const onRequestAbort = () => ac.abort();
-    if (requestSignal) {
-        if (requestSignal.aborted) ac.abort();
-        else requestSignal.addEventListener("abort", onRequestAbort, { once: true });
-    }
+    const streamAc = new AbortController();
+    const signal = requestSignal ? AbortSignal.any([requestSignal, streamAc.signal]) : streamAc.signal;
     const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
-            const send = (payload: Record<string, unknown>) => {
-                if (ac.signal.aborted) return;
-                try { controller.enqueue(enc.encode(`${JSON.stringify(payload)}\n`)); } catch { /* stream closed */ }
+            const send = (payload: Record<string, unknown>): boolean => {
+                if (signal.aborted) return false;
+                try {
+                    controller.enqueue(enc.encode(`${JSON.stringify(payload)}\n`));
+                    return true;
+                } catch {
+                    streamAc.abort();
+                    return false;
+                }
             };
             try {
-                await run(send, ac.signal);
+                await run(send, signal);
             } finally {
-                requestSignal?.removeEventListener("abort", onRequestAbort);
                 try { controller.close(); } catch { /* stream closed */ }
             }
         },
         cancel() {
-            ac.abort();
-            requestSignal?.removeEventListener("abort", onRequestAbort);
+            streamAc.abort();
         },
     });
     return new Response(stream, {
@@ -423,35 +423,48 @@ export const spawnExec = (
 
         child.stdout.on("data", (chunk: Buffer | string) => {
             if (settled || killReason !== null) return;
-            if (options.onStdoutBuffer) {
-                options.onStdoutBuffer(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-                return;
+            try {
+                if (options.onStdoutBuffer) {
+                    options.onStdoutBuffer(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+                    return;
+                }
+                const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+                if (outSplitter) {
+                    outSplitter.push(text);
+                    return;
+                }
+                stdoutBytes += Buffer.byteLength(text, "utf8");
+                if (stdoutBytes > maxStdoutBytes) {
+                    killChild(`${bin} stdout exceeded ${Math.round(maxStdoutBytes / (1024 * 1024))}MB limit`);
+                    return;
+                }
+                stdout += text;
+            } catch (err) {
+                killChild(err instanceof Error ? err.message : "Stream callback error");
             }
-            const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-            if (outSplitter) {
-                outSplitter.push(text);
-                return;
-            }
-            stdoutBytes += Buffer.byteLength(text, "utf8");
-            if (stdoutBytes > maxStdoutBytes) {
-                killChild(`${bin} stdout exceeded ${Math.round(maxStdoutBytes / (1024 * 1024))}MB limit`);
-                return;
-            }
-            stdout += text;
         });
         child.stderr.on("data", (text: string) => {
             if (settled || killReason !== null) return;
             stderr = (stderr + text).slice(-4096);
-            errSplitter?.push(text);
+            try {
+                errSplitter?.push(text);
+            } catch (err) {
+                killChild(err instanceof Error ? err.message : "Stream callback error");
+            }
         });
         child.on("error", (err) => finishReject(killReason ? new Error(killReason) : err));
         child.on("close", (code, sig) => {
             if (settled) return;
             if (killReason !== null) { finishReject(new Error(killReason)); return; }
+            try {
+                outSplitter?.flush();
+                errSplitter?.flush();
+            } catch (err) {
+                finishReject(err instanceof Error ? err : new Error("Stream callback error"));
+                return;
+            }
             settled = true;
             cleanup();
-            outSplitter?.flush();
-            errSplitter?.flush();
             if (code === 0) resolve({ stdout, stderr });
             else reject(new Error(stderr.trim() || `${bin} exited with ${sig ? `signal ${sig}` : `code ${code}`}`));
         });
@@ -460,20 +473,6 @@ export const spawnExec = (
 /** Non-blocking existence check (supports both files and directories like `tools/fonts`). */
 export const fileExists = async (filePath: string): Promise<boolean> => {
     try { await fs.promises.access(filePath, fs.constants.F_OK); return true; } catch { return false; }
-};
-
-/** Resolves a `/api/video/ingest?id=media-*.mp4` URL to a verified on-disk cache path. */
-export const resolveCachedVideoPath = async (rawUrl?: string): Promise<string | null> => {
-    if (!rawUrl) return null;
-    try {
-        const id = extractIngestMediaId(rawUrl) || "";
-        if (!SAFE_MEDIA_ID_RE.test(id)) return null;
-        const full = path.join(CACHE_DIR, path.basename(id));
-        const st = await fs.promises.stat(full).catch(() => null);
-        return st?.isFile() ? full : null;
-    } catch {
-        return null;
-    }
 };
 
 /** Atomically pins a cached `media-*.mp4` BEFORE stat verification to eliminate TOCTOU eviction races. */
@@ -635,7 +634,6 @@ export const probeMediaFile = async (
             videoCodec: videoStream?.codec_name,
             audioCodec: audioStream?.codec_name,
             hasAudio, videoBitrate, isHdr,
-            audioSampleRate: toPositiveInt(audioStream?.sample_rate),
             audioChannels: toPositiveInt(audioStream?.channels),
             audioDelaySec: Math.abs(streamStartDeltaSec) > 0.005 ? streamStartDeltaSec : undefined,
             avDurationDeltaSec: Math.abs(avDurationDeltaSec) > 0.05 ? avDurationDeltaSec : undefined,
@@ -716,7 +714,8 @@ export interface IngestFfmpegArgsOptions {
     audioChannels?: number;
 }
 
-const INGEST_HDR_TONEMAP_VF = "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
+export const INGEST_HDR_TONEMAP_VF = "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
+const HDR_TONEMAP_BT709_ARGS = ["-vf", INGEST_HDR_TONEMAP_VF, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] as const;
 
 /** Builds deterministic FFmpeg remux/transcode arguments for ingested `.mp4`, `.mov`, `.webm`, `.mkv`, and `.m4v` files. */
 export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] => {
@@ -735,7 +734,7 @@ export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] =
         ...(opts.canCopyVideo
             ? ["-c:v", "copy", ...(opts.rawVideoCodec === "hevc" ? ["-tag:v", "hvc1"] : [])]
             : [
-                ...(opts.isHdr ? ["-vf", INGEST_HDR_TONEMAP_VF] : []),
+                ...(opts.isHdr ? HDR_TONEMAP_BT709_ARGS : []),
                 "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p",
             ]),
         ...(opts.copyAudio
@@ -758,7 +757,8 @@ export const buildPreviewProxyFfmpegArgs = (
     inputPath: string,
     outputPath: string,
     fps: number,
-    hasAudio: boolean
+    hasAudio: boolean,
+    isHdr = false
 ): string[] => {
     const gop = clamp(Math.round(Number.isFinite(fps) && fps > 0 ? fps : 30), 12, 120);
     return [
@@ -766,6 +766,7 @@ export const buildPreviewProxyFfmpegArgs = (
         "-i", inputPath, "-map", "0:V:0",
         ...(hasAudio ? ["-map", "0:a:0?", "-c:a", "copy"] : ["-an"]),
         "-sn", "-dn",
+        ...(isHdr ? HDR_TONEMAP_BT709_ARGS : []),
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode",
         "-crf", "23", "-pix_fmt", "yuv420p",
         "-g", String(gop), "-keyint_min", String(gop), "-sc_threshold", "0", "-bf", "0",
@@ -928,10 +929,35 @@ export const buildSpeechChunksFromSilence = (
     }
     if (totalDurationSec - cursor >= minSpeechSec) rawSpeech.push({ start: cursor, end: totalDurationSec });
     if (rawSpeech.length === 0) return [{ start: 0, end: roundSecMs(totalDurationSec) }];
+    if (
+        rawSpeech.length === 1
+        && rawSpeech[0]!.start < 1.2
+        && totalDurationSec - rawSpeech[0]!.end < 1.2
+        && totalDurationSec <= 28
+    ) {
+        return [{ start: 0, end: roundSecMs(totalDurationSec) }];
+    }
 
-    const grouped: SpeechWindow[] = [{ ...rawSpeech[0]! }];
-    for (let i = 1; i < rawSpeech.length; i++) {
-        const sp = rawSpeech[i]!;
+    const splitSpeech: SpeechWindow[] = [];
+    for (const sp of rawSpeech) {
+        const spanDur = sp.end - sp.start;
+        if (spanDur <= maxChunkSec) {
+            splitSpeech.push(sp);
+        } else {
+            const parts = Math.ceil(spanDur / maxChunkSec);
+            const partDur = spanDur / parts;
+            for (let k = 0; k < parts; k++) {
+                splitSpeech.push({
+                    start: sp.start + k * partDur,
+                    end: k === parts - 1 ? sp.end : sp.start + (k + 1) * partDur,
+                });
+            }
+        }
+    }
+
+    const grouped: SpeechWindow[] = [{ ...splitSpeech[0]! }];
+    for (let i = 1; i < splitSpeech.length; i++) {
+        const sp = splitSpeech[i]!;
         const cur = grouped[grouped.length - 1]!;
         const gap = sp.start - cur.end;
         if (gap >= hardSplitSilenceSec || sp.end - cur.start > maxChunkSec) {

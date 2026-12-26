@@ -6,6 +6,9 @@ export type { VideoAspectRatio } from "../config/omnichannel";
 // 1. Carousel Editorial Domain
 // ---------------------------------------------------------------------------
 
+export type HeadingScrimMode = "off" | "soft" | "deep";
+export const DEFAULT_HEADING_SCRIM: HeadingScrimMode = "soft";
+
 export interface SlideAsset {
     image?: string;
     imagePosX?: number;
@@ -13,6 +16,7 @@ export interface SlideAsset {
     imagePosY_Square?: number;
     imageZoom?: number;
     snapMode?: "height" | "width" | "grid";
+    scrim?: HeadingScrimMode;
     imageWidth?: number;
     imageHeight?: number;
     imageCredit?: string;
@@ -154,6 +158,7 @@ export const getActiveSourceCrop = (
 export interface TimelineScene {
     id: string; title: string; subtitle?: string; duration: number;
     mediaType?: "video" | "image"; mediaUrl?: string; mediaName?: string; mediaDuration?: number;
+    mediaWidth?: number; mediaHeight?: number;
     sourceName?: string; creditName?: string; clipStartOffset?: number; exportLoopAnchorOffset?: number; hookSourceSceneId?: string;
     fadeOut?: boolean; fadeOutPreset?: FadePresetMode; fadeIn?: boolean; fadeInPreset?: FadePresetMode;
     headingStart?: number; headingEnd?: number; headingTransition?: HeadingTransitionStyle;
@@ -161,7 +166,6 @@ export interface TimelineScene {
     subtitles?: SubtitleSegment[]; secondarySubtitles?: SubtitleSegment[];
 }
 
-export const LEGACY_DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
 export const DEFAULT_OUTRO_CTA = "Follow @thePakistanEdit for verified institutional intelligence";
 export const DEFAULT_OUTRO_PROMPT = "JOIN THE DISCUSSION IN THE COMMENTS";
 export const MIN_OUTRO_DURATION_SEC = 2;
@@ -178,9 +182,11 @@ export interface VideoDraft {
     aspectRatio: VideoAspectRatio; headlinePreset: VideoHeadlinePreset;
     headingPresets?: Partial<Record<VideoAspectRatio, VideoHeadlinePreset>>;
     headingOffsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
+    headingScrim?: HeadingScrimMode;
     defaultFramingByRatio?: Partial<Record<VideoAspectRatio, VideoFraming>>;
-    zoom?: number; posX?: number; posY?: number; volume?: number; isMuted?: boolean; normalizeAudio?: boolean;
+    volume?: number; isMuted?: boolean; normalizeAudio?: boolean;
     gradeGamma?: number; gradeContrast?: number; gradeSaturation?: number;
+    gradeSharpenMode?: VideoSharpenMode; gradeSharpen?: number;
     enableOutro: boolean; outroDuration: number; outroCta?: string; outroPrompt?: string; outroKicker?: string; outroFiledUnder?: string; outroSheen?: boolean; outroSheenDirection?: "ltr" | "rtl"; outroAudioCarry?: boolean; outroAudioFade?: OutroAudioFadePreset; outroAudioDuration?: number;
     scenes: TimelineScene[]; keyframes?: VideoKeyframe[]; subtitles?: SubtitleSegment[];
     showSubtitles?: boolean; subtitlePosition?: SubtitlePosition;
@@ -201,6 +207,12 @@ export interface VideoDraft {
 export const getVideoHeadingPreset = (
     draft: Pick<VideoDraft, "headlinePreset" | "headingPresets">, aspectRatio: VideoAspectRatio
 ): VideoHeadlinePreset => draft.headingPresets?.[aspectRatio] ?? draft.headlinePreset ?? "bottom";
+
+export const resolveHeadingScrim = (mode?: HeadingScrimMode): HeadingScrimMode =>
+    mode === "off" || mode === "deep" ? mode : DEFAULT_HEADING_SCRIM;
+
+export const getVideoHeadingScrim = (draft: Pick<VideoDraft, "headingScrim">): HeadingScrimMode =>
+    resolveHeadingScrim(draft.headingScrim);
 
 const HEADING_OFFSET_Y_BOUNDS: Record<VideoAspectRatio, Record<VideoHeadlinePreset, { min: number; max: number }>> = {
     "4:5": {
@@ -238,16 +250,15 @@ export const getVideoHeadingOffsetY = (
 };
 
 export const getDefaultVideoFraming = (
-    draft: Pick<VideoDraft, "aspectRatio" | "defaultFramingByRatio" | "zoom" | "posX" | "posY">,
+    draft: Pick<VideoDraft, "aspectRatio" | "defaultFramingByRatio">,
     aspectRatio: VideoAspectRatio = draft.aspectRatio
 ): VideoFraming => {
     const stored = draft.defaultFramingByRatio?.[aspectRatio];
-    const usesLegacy = aspectRatio === draft.aspectRatio;
-    const rawZoom = finiteOr(stored?.zoom ?? (usesLegacy ? draft.zoom : undefined), aspectRatio === "4:5" ? 0 : 100);
+    const rawZoom = finiteOr(stored?.zoom, aspectRatio === "4:5" ? 0 : 100);
     return {
         zoom: clamp(rawZoom, aspectRatio === "4:5" ? 0 : 100, 200),
-        posX: clamp(finiteOr(stored?.posX ?? (usesLegacy ? draft.posX : undefined), 50), 0, 100),
-        posY: clamp(finiteOr(stored?.posY ?? (usesLegacy ? draft.posY : undefined), aspectRatio === "4:5" ? 50 : 100), 0, 100),
+        posX: clamp(finiteOr(stored?.posX, 50), 0, 100),
+        posY: clamp(finiteOr(stored?.posY, aspectRatio === "4:5" ? 50 : 100), 0, 100),
         ...(stored?.panY !== undefined ? { panY: clamp(finiteOr(stored.panY, 50), 0, 100) } : {}),
     };
 };
@@ -258,7 +269,7 @@ export const is45LetterboxZoom = (aspectRatio: VideoAspectRatio, zoom: number | 
 
 /** Returns true only when a 4:5 timeline can expose top/bottom letterbox margins (< 100% zoom). */
 export const has45LetterboxFraming = (
-    draft: Pick<VideoDraft, "aspectRatio" | "defaultFramingByRatio" | "zoom" | "posX" | "posY" | "keyframes">
+    draft: Pick<VideoDraft, "aspectRatio" | "defaultFramingByRatio" | "keyframes">
 ): boolean => {
     if (draft.aspectRatio !== "4:5") return false;
     const kfs = draft.keyframes;
@@ -297,10 +308,8 @@ export const switchVideoAspectRatio = (draft: VideoDraft, nextRatio: VideoAspect
         }
         return { ...kf, zoom: nextZoom, posY: nextPosY };
     });
-    const { zoom: _z, posX: _x, posY: _y, ...cleanDraft } = draft;
-    void _z; void _x; void _y;
     return {
-        ...cleanDraft, aspectRatio: nextRatio,
+        ...draft, aspectRatio: nextRatio,
         defaultFramingByRatio: { ...framingByRatio, [nextRatio]: nextFraming },
         keyframes: nextKeyframes,
     };
@@ -383,6 +392,8 @@ export const SUBTITLE_FONT_OPTIONS = {
 } as const satisfies Record<SubtitleFontId, { label: string; cssFamily: string; assName: string; assRegularName?: string; assScale: number; assRegularScale: number }>;
 
 export type VideoGradePresetId = "original" | "mobile-pop" | "custom";
+export type VideoSharpenMode = "off" | "auto" | "custom";
+export type VideoResolutionTier = "4k" | "1080p" | "720p" | "sd" | "unknown";
 
 export const VIDEO_GRADE_BOUNDS = {
     gamma: { min: 75, max: 130, default: 100 },
@@ -419,7 +430,7 @@ export interface ResolvedVideoGrade {
     isNeutral: boolean;
 }
 
-/** Resolves clamped integer percentages and normalized FFmpeg/SVG multipliers for master color grading. */
+/** Resolves clamped integer percentages and normalized FFmpeg/SVG multipliers for master colour grading. */
 export const resolveVideoGrade = (
     draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
 ): ResolvedVideoGrade => {
@@ -437,7 +448,7 @@ export const resolveVideoGrade = (
     };
 };
 
-/** Classifies a draft's resolved color grade into a known preset or `"custom"`. */
+/** Classifies a draft's resolved colour grade into a known preset or `"custom"`. */
 export const getVideoGradePresetId = (
     draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
 ): VideoGradePresetId => {
@@ -445,6 +456,68 @@ export const getVideoGradePresetId = (
     if (grade.isNeutral) return "original";
     if (grade.gammaPct === 106 && grade.contrastPct === 105 && grade.saturationPct === 106) return "mobile-pop";
     return "custom";
+};
+
+export const VIDEO_SHARPEN_BOUNDS = { min: 0, max: 60, default: 0 } as const;
+
+export interface ResolvedVideoSharpen {
+    mode: VideoSharpenMode;
+    tier: VideoResolutionTier;
+    pct: number;
+    casStrength: number;
+    denoiseFilter: string | null;
+    isActive: boolean;
+}
+
+/** Classifies a video's resolution tier from its short side so landscape & portrait clips align cleanly. */
+export const classifyVideoResolutionTier = (width?: number, height?: number): VideoResolutionTier => {
+    if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        return "unknown";
+    }
+    const shortSide = Math.min(width, height);
+    if (shortSide > 1080) return "4k";
+    if (shortSide > 720) return "1080p";
+    if (shortSide > 480) return "720p";
+    return "sd";
+};
+
+/** Resolves 2027 Contrast Adaptive Sharpening (`cas`) + pre-scale `hqdn3d` denoise for `≤720p` clips. */
+export const resolveVideoSharpen = (
+    draft: Pick<VideoDraft, "gradeSharpenMode" | "gradeSharpen">,
+    srcWidth?: number,
+    srcHeight?: number
+): ResolvedVideoSharpen => {
+    const mode: VideoSharpenMode = draft.gradeSharpenMode === "auto" || draft.gradeSharpenMode === "custom" ? draft.gradeSharpenMode : "off";
+    const tier = classifyVideoResolutionTier(srcWidth, srcHeight);
+    if (mode === "off") return { mode, tier, pct: 0, casStrength: 0, denoiseFilter: null, isActive: false };
+
+    if (mode === "auto") {
+        if (tier === "1080p") return { mode, tier, pct: 22, casStrength: 0.22, denoiseFilter: null, isActive: true };
+        if (tier === "720p") return { mode, tier, pct: 35, casStrength: 0.35, denoiseFilter: "hqdn3d=1.2:1.2:3:3", isActive: true };
+        if (tier === "sd") return { mode, tier, pct: 45, casStrength: 0.45, denoiseFilter: "hqdn3d=2.0:1.5:4:4", isActive: true };
+        return { mode, tier, pct: 0, casStrength: 0, denoiseFilter: null, isActive: false };
+    }
+
+    const pct = Math.round(clamp(finiteOr(draft.gradeSharpen, 0), VIDEO_SHARPEN_BOUNDS.min, VIDEO_SHARPEN_BOUNDS.max));
+    if (pct <= 0) return { mode, tier, pct: 0, casStrength: 0, denoiseFilter: null, isActive: false };
+    const denoiseFilter = tier === "sd" ? "hqdn3d=2.0:1.5:4:4" : (tier === "720p" ? "hqdn3d=1.2:1.2:3:3" : null);
+    return { mode, tier, pct, casStrength: pct / 100, denoiseFilter, isActive: true };
+};
+
+const isLowResTier = (tier: VideoResolutionTier): boolean => tier === "1080p" || tier === "720p" || tier === "sd";
+
+/** True when Master or any visible custom-video angle card is `≤1080p`. */
+export const hasLowResVideoClip = (draft: Pick<VideoDraft, "sourceMediaInfo" | "scenes">): boolean => {
+    if (isLowResTier(classifyVideoResolutionTier(draft.sourceMediaInfo?.width, draft.sourceMediaInfo?.height))) {
+        return true;
+    }
+    const scenes = draft.scenes || [];
+    for (let i = 0; i < scenes.length; i++) {
+        const sc = scenes[i];
+        if (!sc || sc.hidden || (sc.mediaType || "video") !== "video") continue;
+        if (isLowResTier(classifyVideoResolutionTier(sc.mediaWidth, sc.mediaHeight))) return true;
+    }
+    return false;
 };
 
 export * from "../utils/mediaClock";

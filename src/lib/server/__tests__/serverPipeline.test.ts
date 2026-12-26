@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries, getVideoGradePresetId, interpolateKeyframe, resolveVideoGrade, switchVideoAspectRatio } from "@/types/news";
+import {
+    classifyVideoResolutionTier, createDefaultVideoDraft, getDefaultVideoFraming, getSceneBoundaries,
+    getVideoGradePresetId, hasLowResVideoClip, interpolateKeyframe, resolveVideoGrade, resolveVideoSharpen,
+    switchVideoAspectRatio,
+} from "@/types/news";
 import { compute45FrameLayout } from "@/components/templates/VideoCard/videoCardGeometry";
 import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
@@ -209,7 +213,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         expect(ass916).not.toContain("NaN");
 
         const ass45 = buildAssSubtitles({ ...draft, subtitlePosition: "middle" }, draft.scenes, bounds, 1080, 1350, true, false, 20);
-        expect(ass45).toContain(",8,160,160,1070,1");
+        expect(ass45).toContain(",8,130,130,1070,1");
         const ass169 = buildAssSubtitles({ ...draft, subtitlePosition: "bottom" }, draft.scenes, bounds, 1920, 1080, false, false, 20);
         expect(ass169).toContain(",2,116,116,150,1");
         const assCentered916 = buildAssSubtitles({ ...draft, subtitleIgnoreSafeZone: true }, draft.scenes, bounds, 1080, 1920, false, true, 20);
@@ -294,7 +298,7 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
                 grow: "up",
             },
         }, draft.scenes, bounds, 1080, 1350, true, false, 20);
-        expect(growUp45Ass).toContain(",2,150,150,220,1");
+        expect(growUp45Ass).toContain(",2,120,120,220,1");
 
         expect(escapeFfmpegFilterPath("C:\\tools\\fonts\\a'b.ass")).toBe("C\\:/tools/fonts/a'\\\\\\''b.ass");
         expect(buildAudioFadeFilters(Number.NaN, 4, 0.5, 0.5, "full", "declick")).toEqual([
@@ -934,5 +938,162 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         });
         expect(hdrArgs.join(" ")).toContain("tonemap=hable");
         expect(hdrArgs.join(" ")).toContain("zscale=p=bt709:t=bt709:m=bt709:r=tv");
+    });
+
+    it("emits sub-frame atrim=end_sample before apad when audioEndSamples < sampleCount and skips it for Outro carry", () => {
+        const draft = createDefaultVideoDraft();
+        draft.aspectRatio = "9:16";
+        draft.scenes = [{ id: "scene-1", title: "Hook", duration: 4, fadeOut: false }];
+        const sampleCount = 192_000;
+        const audioEndSamples = 191_000;
+
+        const trimmedStage = buildSceneFilterStages({
+            ...makeSceneFilterCtx(draft, { duration: 4 }),
+            sampleCount,
+            audioEndSamples,
+            carryOutroAudio: false,
+        });
+        const trimmedAudio = trimmedStage.filters.find((f) => f.endsWith("[a_sc_0]")) ?? "";
+        const trimIdx = trimmedAudio.indexOf(`atrim=end_sample=${audioEndSamples}`);
+        const padIdx = trimmedAudio.indexOf(`apad=whole_len=${sampleCount}`);
+        expect(trimIdx).toBeGreaterThan(-1);
+        expect(padIdx).toBeGreaterThan(trimIdx);
+
+        const carryStage = buildSceneFilterStages({
+            ...makeSceneFilterCtx({ ...draft, enableOutro: true, outroAudioCarry: true }, { duration: 4 }),
+            sampleCount,
+            audioEndSamples,
+            carryOutroAudio: true,
+        });
+        const carryAudio = carryStage.filters.find((f) => f.endsWith("[a_sc_0]")) ?? "";
+        expect(carryAudio).not.toContain(`atrim=end_sample=${audioEndSamples}`);
+
+        const fullStage = buildSceneFilterStages({
+            ...makeSceneFilterCtx(draft, { duration: 4 }),
+            sampleCount,
+            carryOutroAudio: false,
+        });
+        const fullAudio = fullStage.filters.find((f) => f.endsWith("[a_sc_0]")) ?? "";
+        expect(fullAudio).not.toContain(`atrim=end_sample=${audioEndSamples}`);
+        expect(fullAudio).toContain(`apad=whole_len=${sampleCount},atrim=end_sample=${sampleCount}`);
+    });
+
+    it("classifies resolution tiers, resolves CAS + pre-denoise presets, and gates FFmpeg sharpen filters per scene", () => {
+        expect(classifyVideoResolutionTier(1920, 1080)).toBe("1080p");
+        expect(classifyVideoResolutionTier(1080, 1920)).toBe("1080p");
+        expect(classifyVideoResolutionTier(3840, 2160)).toBe("4k");
+        expect(classifyVideoResolutionTier(2560, 1440)).toBe("4k");
+        expect(classifyVideoResolutionTier(1280, 720)).toBe("720p");
+        expect(classifyVideoResolutionTier(640, 480)).toBe("sd");
+        expect(classifyVideoResolutionTier(undefined, 1080)).toBe("unknown");
+
+        const offDraft = { ...createDefaultVideoDraft(), gradeSharpenMode: "off" as const };
+        expect(resolveVideoSharpen(offDraft, 1280, 720)).toMatchObject({ isActive: false, pct: 0, casStrength: 0, denoiseFilter: null });
+
+        const autoDraft = { ...createDefaultVideoDraft(), gradeSharpenMode: "auto" as const };
+        expect(resolveVideoSharpen(autoDraft, 3840, 2160)).toMatchObject({ isActive: false, tier: "4k", pct: 0, denoiseFilter: null });
+        expect(resolveVideoSharpen(autoDraft, 1920, 1080)).toMatchObject({ isActive: true, tier: "1080p", pct: 22, casStrength: 0.22, denoiseFilter: null });
+        expect(resolveVideoSharpen(autoDraft, 1280, 720)).toMatchObject({ isActive: true, tier: "720p", pct: 35, casStrength: 0.35, denoiseFilter: "hqdn3d=1.2:1.2:3:3" });
+        expect(resolveVideoSharpen(autoDraft, 640, 480)).toMatchObject({ isActive: true, tier: "sd", pct: 45, casStrength: 0.45, denoiseFilter: "hqdn3d=2.0:1.5:4:4" });
+
+        const customDraft = { ...createDefaultVideoDraft(), gradeSharpenMode: "custom" as const, gradeSharpen: 95 };
+        expect(resolveVideoSharpen(customDraft, 1280, 720)).toMatchObject({ isActive: true, pct: 60, casStrength: 0.6, denoiseFilter: "hqdn3d=1.2:1.2:3:3" });
+        expect(resolveVideoSharpen(customDraft, 1920, 1080)).toMatchObject({ isActive: true, pct: 60, casStrength: 0.6, denoiseFilter: null });
+        expect(resolveVideoSharpen({ ...customDraft, gradeSharpen: 0 }, 1280, 720)).toMatchObject({ isActive: false, pct: 0 });
+
+        // hasLowResVideoClip detects both low-res Master AND 4K Master + 720p custom angle card
+        const base4k = {
+            sourceMediaInfo: { width: 3840, height: 2160, exactFps: 30, nominalFps: 30, fpsNum: 30, fpsDen: 1, isHdr: false, hasAudio: true },
+            scenes: [{ id: "s1", title: "Hook", duration: 4 }],
+        };
+        expect(hasLowResVideoClip(base4k)).toBe(false);
+        expect(hasLowResVideoClip({
+            ...base4k,
+            scenes: [...base4k.scenes, { id: "s2", title: "Angle", duration: 5, mediaUrl: "/a.mp4", mediaType: "video" as const, mediaWidth: 1280, mediaHeight: 720 }],
+        })).toBe(true);
+        expect(hasLowResVideoClip({
+            ...base4k,
+            sourceMediaInfo: { ...base4k.sourceMediaInfo, width: 1920, height: 1080 },
+        })).toBe(true);
+
+        // FFmpeg stage checks: OFF & 4K auto emit zero sharpen/denoise
+        const offJoined = buildSceneFilterStages(makeSceneFilterCtx(offDraft, { srcWidth: 1280, srcHeight: 720 })).filters.join(" ");
+        expect(offJoined).not.toContain("cas=");
+        expect(offJoined).not.toContain("hqdn3d=");
+
+        const auto4kJoined = buildSceneFilterStages(makeSceneFilterCtx(autoDraft, { srcWidth: 3840, srcHeight: 2160 })).filters.join(" ");
+        expect(auto4kJoined).not.toContain("cas=");
+        expect(auto4kJoined).not.toContain("hqdn3d=");
+
+        // 1080p auto: post-scale cas=0.22 before fade & overlay, zero denoise
+        const auto1080Filters = buildSceneFilterStages(makeSceneFilterCtx(autoDraft, { srcWidth: 1920, srcHeight: 1080 })).filters;
+        const auto1080Joined = auto1080Filters.join(" ");
+        expect(auto1080Joined).not.toContain("hqdn3d=");
+        const casIdx = auto1080Joined.indexOf("cas=strength=0.22[v_shp_0]");
+        const ovIdx = auto1080Joined.indexOf("[ov_u0_0]overlay=");
+        expect(casIdx).toBeGreaterThan(-1);
+        expect(ovIdx).toBeGreaterThan(casIdx);
+
+        // 720p auto with dynamic 4:5 zoom: pre-scale hqdn3d AND post-scale cas=0.35
+        const dyn720 = {
+            ...autoDraft,
+            aspectRatio: "4:5" as const,
+            keyframes: [
+                { id: "k1", time: 0, zoom: 0, posX: 50, posY: 50, easing: "smooth" as const },
+                { id: "k2", time: 4, zoom: 120, posX: 50, posY: 50, easing: "smooth" as const },
+            ],
+        };
+        const auto720Joined = buildSceneFilterStages(makeSceneFilterCtx(dyn720, { srcWidth: 1280, srcHeight: 720, is45: true, width: 1080, height: 1350 })).filters.join(" ");
+        const denoiseIdx = auto720Joined.indexOf("hqdn3d=1.2:1.2:3:3");
+        const scaleIdx = auto720Joined.indexOf("eval=frame");
+        const cas720Idx = auto720Joined.indexOf("cas=strength=0.35[v_shp_0]");
+        expect(denoiseIdx).toBeGreaterThan(-1);
+        expect(scaleIdx).toBeGreaterThan(denoiseIdx);
+        expect(cas720Idx).toBeGreaterThan(scaleIdx);
+
+        // Still images never receive cas or hqdn3d
+        const imgJoined = buildSceneFilterStages(makeSceneFilterCtx(autoDraft, { srcWidth: 640, srcHeight: 480, isImage: true })).filters.join(" ");
+        expect(imgJoined).not.toContain("cas=");
+        expect(imgJoined).not.toContain("hqdn3d=");
+    });
+
+    it("computes analytical per-frame scaled dims inside dynamic-zoom crop expressions (zero stale iw/ih)", () => {
+        const draft45 = createDefaultVideoDraft();
+        draft45.aspectRatio = "4:5";
+        draft45.keyframes = [
+            { id: "k1", time: 0, zoom: 100, posX: 67, posY: 100, panY: 30, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 150, posX: 67, posY: 100, panY: 30, easing: "smooth" },
+        ];
+        const stage45 = buildSceneFilterStages(makeSceneFilterCtx(draft45, {
+            srcWidth: 1920,
+            srcHeight: 1080,
+            is45: true,
+            width: 1080,
+            height: 1350,
+            duration: 5,
+        })).filters.join("\n");
+        expect(stage45).toContain("scale=w='max(1080,ceil(2400.0000*");
+        expect(stage45).toContain("h='max(1350,ceil(1350.0000*");
+        expect(stage45).toContain(":eval=frame:flags=lanczos,crop=1080:1350:x='max(0,(max(1080,ceil(2400.0000*");
+        expect(stage45).not.toMatch(/crop=1080:1350:[^,\n]*\b(iw|ih)\b/);
+
+        const draft916 = createDefaultVideoDraft();
+        draft916.aspectRatio = "9:16";
+        draft916.keyframes = [
+            { id: "k1", time: 0, zoom: 100, posX: 67, posY: 100, panY: 50, easing: "smooth" },
+            { id: "k2", time: 4, zoom: 140, posX: 25, posY: 100, panY: 50, easing: "smooth" },
+        ];
+        const stage916 = buildSceneFilterStages(makeSceneFilterCtx(draft916, {
+            srcWidth: 1920,
+            srcHeight: 1080,
+            is45: false,
+            width: 1080,
+            height: 1920,
+            duration: 5,
+        })).filters.join("\n");
+        expect(stage916).toContain("scale=w='max(1080,ceil(3413.3333*");
+        expect(stage916).toContain("h='max(1920,ceil(1920.0000*");
+        expect(stage916).toContain(":eval=frame:flags=lanczos,crop=1080:1920:x='max(0,(max(1080,ceil(3413.3333*");
+        expect(stage916).not.toMatch(/crop=1080:1920:[^,\n]*\b(iw|ih)\b/);
     });
 });

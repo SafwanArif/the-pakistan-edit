@@ -52,9 +52,7 @@ describe("Batch 9 — Core Types & Pure Utils hardening (P300-P331)", () => {
         expect(getSlideCount(draft)).toBe(4);
 
         const video = createDefaultVideoDraft();
-        video.zoom = Number.NaN;
-        video.posX = Number.NaN;
-        video.posY = Number.NaN;
+        video.defaultFramingByRatio = { "9:16": { zoom: Number.NaN, posX: Number.NaN, posY: Number.NaN } };
         expect(getDefaultVideoFraming(video, "9:16")).toEqual({ zoom: 100, posX: 50, posY: 100 });
         expect(getTopBoxOffsetY(Number.NaN, 1350, 608)).toBe(0);
 

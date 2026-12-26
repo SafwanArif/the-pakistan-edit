@@ -21,6 +21,7 @@ export interface SceneFrameGridEntry {
     endFrame: number;
     start: number;
     duration: number;
+    audioDuration: number;
     end: number;
     clipStartOffset: number;
     mediaType: "video" | "image";
@@ -42,6 +43,7 @@ const CANONICAL_RATES: readonly RationalFps[] = [
 
 const DEFAULT_RATIONAL_FPS: RationalFps = { num: 30, den: 1 };
 const FRAME_EPSILON = 1e-4;
+const SUB_FRAME_EPSILON = 5e-4;
 
 const clampNum = (val: number, min: number, max: number): number =>
     Number.isNaN(val) ? min : Math.min(Math.max(val, min), max);
@@ -247,6 +249,25 @@ export const stepFrame = (
     return frameToTime(Math.max(0, baseFrame + safeDelta), fps);
 };
 
+/** Steps `sec` by `deltaUnits` of `1 / divisor` native video frames (default `¼` frame) on an exact rational grid. */
+export const stepSubFrame = (
+    sec: number,
+    deltaUnits: number,
+    fps: RationalFps,
+    divisor = 4
+): number => {
+    const safeTime = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    const safeDelta = Number.isFinite(deltaUnits) ? Math.trunc(deltaUnits) : 0;
+    const safeDiv = Number.isFinite(divisor) && divisor >= 1 ? Math.round(divisor) : 4;
+    const subFps: RationalFps = { num: fps.num * safeDiv, den: fps.den };
+    const scaled = (safeTime * subFps.num) / subFps.den;
+    if (safeDelta === 0) return frameToTime(Math.max(0, Math.round(scaled)), subFps);
+    const baseSub = safeDelta > 0
+        ? Math.max(0, Math.floor(scaled + SUB_FRAME_EPSILON))
+        : Math.max(0, Math.ceil(scaled - SUB_FRAME_EPSILON));
+    return frameToTime(Math.max(0, baseSub + safeDelta), subFps);
+};
+
 /** Exact audio sample count matching `frameCount` video frames at `sampleRate` Hz (prevents `concat` A/V drift). */
 export const getAudioSampleCount = (frameCount: number, fps: RationalFps, sampleRate = 48_000): number =>
     Math.max(1, Math.round((Math.max(1, frameCount) * sampleRate * fps.den) / fps.num));
@@ -266,20 +287,22 @@ export const getSceneFrameGrid = (
     const entries: SceneFrameGridEntry[] = [];
     const quantizedScenes: TimelineScene[] = [];
     const bounds: { id: string; idx: number; start: number; end: number; mediaType: "video" | "image"; mediaUrl?: string }[] = [];
+    const frameDur = frameDurationSec(fps);
     let frameCursor = 0;
 
     for (let idx = 0; idx < scenes.length; idx++) {
         const s = scenes[idx]!;
         const rawDur = clampNum(s.duration !== undefined && Number.isFinite(s.duration) && s.duration > 0 ? s.duration : 5, 0.5, maxSceneDuration);
-        const durationFrames = Math.max(1, timeToFrame(rawDur, fps, "nearest"));
+        const durationFrames = Math.max(1, timeToFrame(rawDur, fps, "ceil"));
         const startFrame = frameCursor;
         const endFrame = startFrame + durationFrames;
         const start = frameToTime(startFrame, fps);
         const duration = frameToTime(durationFrames, fps);
+        const audioDuration = duration - rawDur >= frameDur * 0.12 ? Math.max(0.05, rawDur) : duration;
         const end = frameToTime(endFrame, fps);
         const mediaType = s.mediaType || "video";
         const clipStartOffset = s.clipStartOffset !== undefined && Number.isFinite(s.clipStartOffset) && s.clipStartOffset > 0
-            ? quantizeToFrame(s.clipStartOffset, fps)
+            ? Math.round(s.clipStartOffset * 1_000_000) / 1_000_000
             : 0;
 
         entries.push({
@@ -290,6 +313,7 @@ export const getSceneFrameGrid = (
             endFrame,
             start,
             duration,
+            audioDuration,
             end,
             clipStartOffset,
             mediaType,

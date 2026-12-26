@@ -252,7 +252,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
                             title={
                                 timelineFileCount > 1
-                                    ? "Export timeline-aligned .SRT files for both CC 1 and CC 2 (merged across all clips)"
+                                    ? "Export timeline-aligned .SRT files for all populated tracks and translations (merged across all clips)"
                                     : timelineFileCount === 1
                                         ? "Export timeline-aligned .SRT subtitles for YouTube Shorts, Facebook, or TikTok reference"
                                         : "Generate or import subtitles first in the Subtitles drawer"
@@ -268,7 +268,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn"
                             title={
                                 sourceFileCount > 1
-                                    ? "Export raw source-timed .SRT files for all populated tracks and custom clips"
+                                    ? "Export raw source-timed .SRT files for all populated tracks, translations, and custom clips"
                                     : sourceFileCount === 1
                                         ? "Export raw source-timed .SRT file for re-importing into this clip"
                                         : "Generate or import subtitles first in the Subtitles drawer"

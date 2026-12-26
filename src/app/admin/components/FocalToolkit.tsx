@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useEffectEvent, useRef } from "react";
-import { type Draft, clamp } from "@/types/news";
+import { type Draft, type HeadingScrimMode, clamp, resolveHeadingScrim } from "@/types/news";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/dataAccessors";
 import { FocalSlider } from "./FocalSlider";
 import { hidePopover, useNativePopover } from "./EditorialTools";
@@ -13,6 +13,11 @@ const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
     width: 'FIT W',
     grid: 'COVER',
 };
+const SCRIM_OPTIONS: { id: HeadingScrimMode; label: string; title: string }[] = [
+    { id: 'off', label: 'OFF', title: 'No backdrop scrim (text shadow only)' },
+    { id: 'soft', label: 'SOFT', title: 'Smooth eased pine-black scrim (default)' },
+    { id: 'deep', label: 'DEEP', title: 'Deep pine-black scrim for pure white / blown-out backgrounds' },
+];
 
 interface FocalToolkitProps {
     activeDraft: Draft;
@@ -92,6 +97,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
     if (currentStep < 1) return null;
 
     const currentSnapMode = asset.snapMode || 'height';
+    const currentScrim = resolveHeadingScrim(asset.scrim);
 
     return (
         <div className="tpe-flex-col tpe-focal-hud">
@@ -180,6 +186,25 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                                 {currentSnapMode === 'width' ? <FitWidthIcon /> : currentSnapMode === 'grid' ? <CoverGridIcon /> : <FitHeightIcon />}
                             </button>
                             <span className="tpe-focal-snap-label">{SNAP_MODE_LABELS[currentSnapMode]}</span>
+                        </div>
+
+                        <div className="tpe-focal-scrim-wrap" role="group" aria-label="Slide scrim intensity">
+                            <span className="tpe-focal-slider-label">SCRIM</span>
+                            <div className="tpe-nested-action-row">
+                                {SCRIM_OPTIONS.map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        aria-pressed={currentScrim === opt.id}
+                                        className="tpe-mode-btn tpe-nested-action"
+                                        data-active={currentScrim === opt.id}
+                                        title={opt.title}
+                                        onClick={() => updateDraft(DraftResolver.patchSlide(currentStep, { scrim: opt.id }, activeDraft))}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                     </div>
                 )}

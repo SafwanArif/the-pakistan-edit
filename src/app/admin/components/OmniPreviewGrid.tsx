@@ -15,7 +15,7 @@ const PLATFORM_CONFIGS: { id: Platform; label: string; w: number; h: number; ico
 
 const DEFAULT_HEADLINE = "==THE STATE BANK== ANNOUNCES NEW DIGITAL TRADE POLICY FOR 2027";
 const DEFAULT_CATEGORY = "ECONOMY";
-const DEFAULT_SUMMARY = "In a sweeping move to modernize the economy, officials have fully greenlit the national blockchain infrastructure, paving the way for frictionless global exports and deep tech integration.";
+const DEFAULT_SUMMARY = "In a sweeping move to modernise the economy, officials have fully greenlit the national blockchain infrastructure, paving the way for frictionless global exports and deep tech integration.";
 const DEFAULT_IMAGE = "https://images.unsplash.com/photo-1590409279774-7221bfad3dd9?q=80&w=1200&auto=format&fit=crop";
 
 interface PreviewItemProps {

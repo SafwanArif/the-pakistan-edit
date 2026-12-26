@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { applyScenesWithRipple, createDefaultVideoDraft, interpolateKeyframe, rippleKeyframesForScenes, type VideoDraft, type VideoKeyframe } from "../../types/news";
+import {
+    applyScenesWithRipple, createDefaultVideoDraft, frameToTime, getSceneBoundaries,
+    interpolateKeyframe, resolveQuantizedExportTimeline, rippleKeyframesForScenes,
+    snapTimelineToNativeFrame, stepSubFrame, stepTimelineToNativeFrame,
+    type VideoDraft, type VideoKeyframe,
+} from "../../types/news";
 import {
     findParkedKeyframe,
     KEYFRAMES_JSON_SCHEMA,
@@ -279,5 +284,58 @@ describe("videoKeyframes pure mutation engine", () => {
         expect(parseKeyframesJson('[{"time":1,"zoom":110,"posX":50,"easing":"smooth","pre":{"zoom":100,"posX":50}}]', { aspectRatio: "9:16" }).ok).toBe(false);
         expect(parseKeyframesJson('[{"time":2,"zoom":110,"posX":50},{"time":2.0004,"zoom":120,"posX":50}]', { aspectRatio: "9:16" }).ok).toBe(false);
         expect(parseKeyframesJson('[{"time":2,"zoom":110,"posX":50,"easing":"snap","pre":{"time":2.5,"zoom":100,"posX":50}}]', { aspectRatio: "9:16" }).ok).toBe(false);
+    });
+
+    it("locks boundary SNAP keyframes onto exact scene seams and aligns custom clips to card-local frames after ¼f trims", () => {
+        const fps23976 = { num: 24000, den: 1001 };
+        const hookDur = frameToTime(96, fps23976);
+        const storyTrimmedDur = stepSubFrame(frameToTime(404, fps23976), -1, fps23976, 4); // 403.75f
+        const subOffset = stepSubFrame(frameToTime(48, fps23976), 1, fps23976, 4); // 48.25f
+
+        const draft: VideoDraft = {
+            ...createDefaultVideoDraft(),
+            videoUrl: "/master.mp4",
+            videoDuration: 120,
+            sourceMediaInfo: { nominalFps: 24, exactFps: 23.976, fpsNum: 24000, fpsDen: 1001, width: 1080, height: 1920, isHdr: false, hasAudio: true },
+            scenes: [
+                { id: "scene-1", title: "Hook", duration: hookDur },
+                { id: "scene-2", title: "Story", duration: storyTrimmedDur, clipStartOffset: subOffset },
+                { id: "scene-3", title: "Angle", duration: 20, mediaUrl: "/custom.mp4", mediaType: "video" },
+            ],
+            keyframes: [],
+        };
+        const bounds = getSceneBoundaries(draft.scenes);
+        const angleStart = bounds[2]!.start;
+
+        // 1. New SNAP keyframe at custom 03. ANGLE seam stays locked on exact angleStart & ripples to exact quantized grid
+        const atCustomSeam = upsertKeyframe(draft, {
+            activeDisplayTime: angleStart,
+            existingIndex: -1,
+            effectiveEditSide: "post",
+            activeFraming: { zoom: 135, posX: 50, posY: 100 },
+            isLetterboxActive: false,
+            kind: "snap",
+        });
+        expect(atCustomSeam.keyframes[0]?.time).toBe(angleStart);
+        const exported = resolveQuantizedExportTimeline({ ...draft, keyframes: atCustomSeam.keyframes }, fps23976);
+        expect(exported.exportDraft.keyframes?.[0]?.time).toBeCloseTo(exported.entries[2]!.start, 6);
+
+        // 2. New SNAP keyframe at start of master 02. STORY with ¼f clipStartOffset stays locked on exact sp.start
+        const storyStart = bounds[1]!.start;
+        const atMasterSeam = upsertKeyframe(draft, {
+            activeDisplayTime: storyStart,
+            existingIndex: -1,
+            effectiveEditSide: "post",
+            activeFraming: { zoom: 125, posX: 50, posY: 100 },
+            isLetterboxActive: false,
+            kind: "snap",
+        });
+        expect(atMasterSeam.keyframes[0]?.time).toBe(storyStart);
+
+        // 3. Inside custom 03. ANGLE, snap & step align to angleStart's card-local frame grid (not global 0.000)
+        const tenFramesIn = angleStart + frameToTime(10, fps23976);
+        expect(snapTimelineToNativeFrame(draft, tenFramesIn + 0.005)).toBeCloseTo(tenFramesIn, 12);
+        expect(stepTimelineToNativeFrame(draft, tenFramesIn, 1)).toBeCloseTo(angleStart + frameToTime(11, fps23976), 12);
+        expect(stepTimelineToNativeFrame(draft, tenFramesIn, -1)).toBeCloseTo(angleStart + frameToTime(9, fps23976), 12);
     });
 });

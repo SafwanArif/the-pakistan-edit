@@ -40,10 +40,12 @@ import {
     isSharedReHookScene,
     getVideoHeadingPreset,
     getVideoHeadingOffsetY,
+    getVideoHeadingScrim,
     getDefaultVideoFraming,
     has45LetterboxFraming,
     is45LetterboxZoom,
     resolveVideoGrade,
+    resolveVideoSharpen,
     type TimelineScene,
 } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
@@ -66,6 +68,7 @@ import {
     getInitialMediaAspect,
     resolvePresetLayout,
     sanitizeAspect,
+    shouldHide45HeadingScrim,
 } from "./videoCardGeometry";
 import { useMediaQuery } from "@/app/admin/hooks/useMediaQuery";
 import { classifyPlaybackProfile, extractKeyframeTimesFromFrameIndex } from "@/app/admin/utils/clientMediaInspector";
@@ -135,6 +138,8 @@ interface OverlayLayersProps {
     subtitleText: string;
     topScrimHidden: boolean;
     topScrimRef?: React.RefObject<HTMLDivElement | null>;
+    headingScrimHidden: boolean;
+    headingScrimRef?: React.RefObject<HTMLDivElement | null>;
     liveMediaLoop?: boolean;
     animateWordmark: boolean;
     wordmarkStartTime: number;
@@ -285,13 +290,15 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
 const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     draft, activeScene, isOutro, is45, is916, currentTime, headlineText, subtitleText,
-    topScrimHidden, topScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, exportMotionMask, hideSubtitles = false,
+    topScrimHidden, topScrimRef, headingScrimHidden, headingScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, exportMotionMask, hideSubtitles = false,
 }) => {
     const textKey = `${headlineText}::${subtitleText}`;
     const creditText = activeScene?.creditName || draft.creditName;
     const sourceText = activeScene?.sourceName || draft.sourceName;
     const preset = getVideoHeadingPreset(draft, draft.aspectRatio);
     const headingOffsetY = getVideoHeadingOffsetY(draft, draft.aspectRatio);
+    const scrimMode = getVideoHeadingScrim(draft);
+    const showHeadingScrim = scrimMode !== "off";
     const presetLayout = resolvePresetLayout(is45, is916, preset, headingOffsetY);
     const showChrome = !exportMotionMask?.headingOnly;
     const showHeading = !exportMotionMask?.hideHeading;
@@ -336,16 +343,29 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
                     ref={headingLayerRef}
                     className="tpe-full-absolute tpe-video-heading-layer"
                     data-heading-timed={headingTimed || undefined}
+                    data-scrim-active={showHeadingScrim && !headingScrimHidden ? "true" : undefined}
                     style={headingLayerStyle}
                 >
-                    {is45 ? (
-                        <div className="tpe-video-narrative-45" style={{ top: presetLayout.top, bottom: presetLayout.bottom, justifyContent: presetLayout.justify }}>
-                            {narrativeBlocks}
-                        </div>
-                    ) : (
-                        (headlineText || subtitleText) && (
+                    {(headlineText || subtitleText) && (
+                        is45 ? (
                             <>
-                                <div aria-hidden="true" className="tpe-video-scrim" data-preset={preset} />
+                                {showHeadingScrim && (
+                                    <div
+                                        ref={headingScrimRef}
+                                        aria-hidden="true"
+                                        className="tpe-video-scrim"
+                                        data-preset={preset}
+                                        data-scrim={scrimMode}
+                                        style={liveMediaLoop ? undefined : { visibility: headingScrimHidden ? 'hidden' : 'visible' }}
+                                    />
+                                )}
+                                <div className="tpe-video-narrative-45" style={{ top: presetLayout.top, bottom: presetLayout.bottom, justifyContent: presetLayout.justify }}>
+                                    {narrativeBlocks}
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                {showHeadingScrim && <div aria-hidden="true" className="tpe-video-scrim" data-preset={preset} data-scrim={scrimMode} />}
                                 <div className="tpe-news-inner tpe-flex-col tpe-full-absolute tpe-video-bulletin-inner" style={{ justifyContent: presetLayout.justify, paddingBlockStart: presetLayout.top, paddingBlockEnd: presetLayout.bottom }}>
                                     <div className="tpe-video-bulletin-group">{narrativeBlocks}</div>
                                 </div>
@@ -415,7 +435,16 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
     const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, currentTime, defaultFraming) : defaultFraming);
     const resolvedSceneMedia = resolveEffectiveSceneMedia(draft.scenes, activeScene);
     const useMasterCrop = !resolvedSceneMedia.mediaUrl || resolvedSceneMedia.mediaUrl === draft.videoUrl;
-    const topOffsetY = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(useMasterCrop ? draft : { sourceMediaInfo: draft.sourceMediaInfo, cropBlackBars: false }), cardFraming).topY : 0;
+    const layout45 = is45 ? compute45FrameLayout(dimensions, getInitialMediaAspect(useMasterCrop ? draft : { sourceMediaInfo: draft.sourceMediaInfo, cropBlackBars: false }), cardFraming) : null;
+    const topOffsetY = layout45?.topY ?? 0;
+    const headingScrimHidden = shouldHide45HeadingScrim(
+        is45,
+        getVideoHeadingScrim(draft),
+        getVideoHeadingPreset(draft, draft.aspectRatio),
+        getVideoHeadingOffsetY(draft, draft.aspectRatio),
+        topOffsetY,
+        layout45?.botInset ?? 0
+    );
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
 
@@ -431,6 +460,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
                     topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
+                    headingScrimHidden={headingScrimHidden}
                     animateWordmark={false} wordmarkStartTime={0} logoMotionConfig={logoMotionConfig} exportMotionMask={exportMotionMask} hideSubtitles={true}
                 />
             </div>
@@ -478,6 +508,14 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const hasVideoElement = !isImage && hasMedia;
     const isMasterMedia = !resolvedEffectiveMedia.mediaUrl || resolvedEffectiveMedia.mediaUrl === draft.videoUrl;
     const activeCrop = isMasterMedia && !isImage ? getActiveSourceCrop(draft) : undefined;
+    const activeSrcW = isMasterMedia ? draft.sourceMediaInfo?.width : (resolvedEffectiveMedia.linkedScene?.mediaWidth ?? effectiveMediaScene?.mediaWidth);
+    const activeSrcH = isMasterMedia ? draft.sourceMediaInfo?.height : (resolvedEffectiveMedia.linkedScene?.mediaHeight ?? effectiveMediaScene?.mediaHeight);
+    const sharpen = isImage
+        ? { mode: "off" as const, tier: "unknown" as const, pct: 0, casStrength: 0, denoiseFilter: null, isActive: false }
+        : resolveVideoSharpen(draft, activeSrcW, activeSrcH);
+    const mediaFilterId = `tpe-media-${rawGradeId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const mediaFilterCss = sharpen.isActive ? `url(#${mediaFilterId})` : gradeFilterCss;
+    const sharpK = sharpen.isActive ? sharpen.casStrength * 0.55 : 0;
     const effectiveAspect = activeCrop ? sanitizeAspect(activeCrop.width / activeCrop.height) : safeAspect;
     const kenBurnsMul = computeKenBurnsMul(isImage, staticFramingTime, sceneStart, sceneDuration);
 
@@ -519,6 +557,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const topAmbientWrapRef = useRef<HTMLDivElement>(null);
     const botAmbientWrapRef = useRef<HTMLDivElement>(null);
     const topScrimRef = useRef<HTMLDivElement>(null);
+    const headingScrimRef = useRef<HTMLDivElement>(null);
     const headingLayerRef = useRef<HTMLDivElement>(null);
     const logoWordmarkDriveRef = useRef<((elapsedSec: number) => void) | null>(null);
 
@@ -560,7 +599,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     useSmoothFramingLoop({
         draft, activeSceneId: activeScene?.id, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
         mediaNaturalAspect: effectiveAspect, dimensions, liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
-        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, headingLayerRef, logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
+        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, headingScrimRef, headingLayerRef, logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
     });
 
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
@@ -617,8 +656,8 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const staticTransform = isLiveMediaLoop ? undefined : is45
         ? `translate3d(${panXShift}px, ${mediaOffsetY45}px, 0) scale(${effectiveScale})`
         : `translate3d(${layoutFull?.panX ?? 0}px, ${layoutFull?.panY ?? 0}px, 0) scale(${layoutFull?.finalScale ?? 1})`;
-    const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(gradeFilterCss ? { filter: gradeFilterCss } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
-    const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(gradeFilterCss ? { filter: gradeFilterCss } : {}), pointerEvents: 'none' };
+    const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(mediaFilterCss ? { filter: mediaFilterCss } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
+    const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(mediaFilterCss ? { filter: mediaFilterCss } : {}), pointerEvents: 'none' };
     const sharedVideoProps = {
         width: dimensions.width, height: dimensions.height, crossOrigin: "anonymous" as const, playsInline: true,
         preload: "auto" as const, disablePictureInPicture: true, disableRemotePlayback: true,
@@ -662,28 +701,57 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
             {isOutro && <VideoOutroCard outroCta={draft.outroCta} outroPrompt={draft.outroPrompt} outroKicker={draft.outroKicker} outroFiledUnder={draft.outroFiledUnder} aspectRatio={draft.aspectRatio} enableMotion={!isScrubbing && draft.enableMotion !== false} motionConfig={outroMotionConfig} />}
             <div className="tpe-full-absolute tpe-flex-col tpe-video-stage" data-hidden={isOutro || undefined}>
-                {!grade.isNeutral && (
+                {(!grade.isNeutral || sharpen.isActive) && (
                     <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}>
                         <defs>
-                            <filter id={gradeFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-                                {grade.contrastPct !== 100 && (
-                                    <feComponentTransfer>
-                                        <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                        <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                        <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
-                                    </feComponentTransfer>
-                                )}
-                                {grade.gammaPct !== 100 && (
-                                    <feComponentTransfer>
-                                        <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                        <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                        <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
-                                    </feComponentTransfer>
-                                )}
-                                {grade.saturationPct !== 100 && (
-                                    <feColorMatrix type="saturate" values={String(grade.saturation)} />
-                                )}
-                            </filter>
+                            {!grade.isNeutral && (
+                                <filter id={gradeFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                                    {grade.contrastPct !== 100 && (
+                                        <feComponentTransfer>
+                                            <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                            <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                            <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                        </feComponentTransfer>
+                                    )}
+                                    {grade.gammaPct !== 100 && (
+                                        <feComponentTransfer>
+                                            <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                            <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                            <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                        </feComponentTransfer>
+                                    )}
+                                    {grade.saturationPct !== 100 && (
+                                        <feColorMatrix type="saturate" values={String(grade.saturation)} />
+                                    )}
+                                </filter>
+                            )}
+                            {sharpen.isActive && (
+                                <filter id={mediaFilterId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                                    {grade.contrastPct !== 100 && (
+                                        <feComponentTransfer>
+                                            <feFuncR type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                            <feFuncG type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                            <feFuncB type="linear" slope={grade.contrast} intercept={0.5 * (1 - grade.contrast)} />
+                                        </feComponentTransfer>
+                                    )}
+                                    {grade.gammaPct !== 100 && (
+                                        <feComponentTransfer>
+                                            <feFuncR type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                            <feFuncG type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                            <feFuncB type="gamma" amplitude={1} exponent={1 / grade.gamma} offset={0} />
+                                        </feComponentTransfer>
+                                    )}
+                                    {grade.saturationPct !== 100 && (
+                                        <feColorMatrix type="saturate" values={String(grade.saturation)} />
+                                    )}
+                                    <feConvolveMatrix
+                                        order="3"
+                                        kernelMatrix={`0 ${(-sharpK).toFixed(4)} 0 ${(-sharpK).toFixed(4)} ${(1 + 4 * sharpK).toFixed(4)} ${(-sharpK).toFixed(4)} 0 ${(-sharpK).toFixed(4)} 0`}
+                                        preserveAlpha="true"
+                                        edgeMode="duplicate"
+                                    />
+                                </filter>
+                            )}
                         </defs>
                     </svg>
                 )}
@@ -778,6 +846,15 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                     headlineText={headlineText} subtitleText={subtitleText}
                     topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
                     topScrimRef={topScrimRef}
+                    headingScrimHidden={shouldHide45HeadingScrim(
+                        is45,
+                        getVideoHeadingScrim(draft),
+                        getVideoHeadingPreset(draft, draft.aspectRatio),
+                        getVideoHeadingOffsetY(draft, draft.aspectRatio),
+                        topOffsetY,
+                        layout45?.botInset ?? 0
+                    )}
+                    headingScrimRef={headingScrimRef}
                     headingLayerRef={headingLayerRef}
                     headingLayerStyle={headingLayerStyle}
                     headingTimed={headingTiming.isTimed}

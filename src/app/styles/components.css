@@ -752,6 +752,7 @@
 .tpe-focal-hud-toggle-btn { padding: 4px 10px; font-size: 11px; letter-spacing: 0.5px; font-weight: 500; }
 .tpe-focal-snap-wrap { gap: 8px; align-items: center; justify-content: center; }
 .tpe-focal-snap-btn { box-shadow: none; }
+.tpe-focal-scrim-wrap { display: flex; flex-direction: column; align-items: center; gap: 5px; padding-block-start: 10px; border-block-start: 1px solid oklch(from var(--ui-border) l c h / 0.55); inline-size: 100%; }
 
 /* Command Ribbon Menu & Glossary */
 .tpe-ribbon-menu { flex-shrink: 0; }
@@ -798,7 +799,7 @@
 .tpe-offset-label { font-size: 9px; gap: 4px; }
 .tpe-offset-controls { gap: 4px; flex-wrap: wrap; }
 .tpe-offset-nudges { display: flex; align-items: center; gap: 2px; inline-size: 100%; }
-.tpe-offset-nudge-btn { inline-size: 20px; block-size: 22px; font-size: 8.5px; font-weight: 800; padding: 0; flex-shrink: 0; }
+.tpe-offset-nudge-btn { inline-size: 22px; block-size: 22px; font-size: 8.5px; font-weight: 800; padding: 0; flex-shrink: 0; }
 .tpe-offset-input { flex: 1 1 64px; min-inline-size: 62px; max-inline-size: 78px; block-size: 22px; text-align: center; font-family: monospace; font-size: 10.5px; font-weight: 800; color: var(--ui-accent); padding-inline: 2px; background: rgba(0, 0, 0, 0.5); border-radius: 4px; border: 1px solid oklch(from var(--ui-accent) l c h / 0.3); }
 .tpe-offset-set-btn { padding: 3px 8px; font-size: 9px; font-weight: 900; background: var(--ui-accent); color: #000; border-radius: 4px; letter-spacing: 0.02em; }
 .tpe-clip-end-actions { gap: 4px; flex-wrap: wrap; }
@@ -985,11 +986,14 @@
 .tpe-master-grade-section { gap: 6px; padding-block-start: 6px; border-block-start: 1px solid var(--ui-border); }
 .tpe-master-reset-btn { font-size: 8px; font-weight: 800; letter-spacing: 0.06em; color: var(--ui-text-dim); padding: 1px 4px; border-radius: 3px; &:hover { color: var(--ui-accent); } }
 .tpe-master-sliders-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 6px; inline-size: 100%; }
+.tpe-master-sharpen-section { gap: 6px; padding-block-start: 6px; margin-block-start: 2px; border-block-start: 1px solid oklch(from var(--ui-border) l c h / 0.55); }
+.tpe-master-sharpen-badge { font-size: 8px; font-weight: 800; letter-spacing: 0.05em; color: var(--ui-text-dim); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--ui-border); background: oklch(from var(--ui-bg) l c h / 0.5); &[data-active="true"] { color: var(--ui-accent); border-color: var(--ui-accent-border); background: var(--ui-accent-soft); } }
 .tpe-framing-layout-deck { inline-size: min(400px, calc(100vw - 32px)); max-inline-size: 100%; padding: 8px 10px; gap: 6px; }
 .tpe-heading-placement-capsule { inline-size: fit-content; max-inline-size: 100%; margin-inline: auto; padding: 5px 8px; gap: 6px; border-radius: 10px; background: var(--ui-surface-subtle); border: 1px solid var(--ui-border); }
 .tpe-heading-shift-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; padding-block-start: 5px; border-block-start: 1px solid oklch(from var(--ui-border) l c h / 0.55); }
 .tpe-heading-shift-center { grid-column: 2; align-items: center; gap: 5px; }
 .tpe-heading-shift-reset { grid-column: 3; justify-self: end; inline-size: 20px; block-size: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 99px; font-size: 11px; font-weight: 700; line-height: 1; background: var(--ui-surface-elevated); color: var(--ui-text-secondary); border: 1px solid var(--ui-border); transition: var(--transition-color), opacity 0.16s var(--ease-standard); &:hover:not(:disabled) { border-color: var(--ui-accent-border); color: var(--ui-accent); } &[data-hidden="true"] { opacity: 0; pointer-events: none; } }
+.tpe-heading-scrim-row { display: flex; align-items: center; justify-content: center; gap: 8px; padding-block-start: 5px; border-block-start: 1px solid oklch(from var(--ui-border) l c h / 0.55); }
 .tpe-framing-section { gap: 6px; }
 .tpe-framing-sliders-row { align-items: flex-end; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .tpe-framing-slider-col { align-items: center; gap: 4px; inline-size: 112px; }

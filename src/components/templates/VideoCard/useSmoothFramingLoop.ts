@@ -13,6 +13,9 @@ import {
     getSceneMediaSpans,
     getTotalVideoDuration,
     getDefaultVideoFraming,
+    getVideoHeadingOffsetY,
+    getVideoHeadingPreset,
+    getVideoHeadingScrim,
     is45LetterboxZoom,
     isSharedReHookScene,
     mediaTimeToTimelineTime,
@@ -28,6 +31,7 @@ import {
     computeFullBleedLayout,
     computeKenBurnsMul,
     computeProgressBarY,
+    shouldHide45HeadingScrim,
     type AmbientCropRect,
     type AmbientVisibilityState,
     type Frame45Layout,
@@ -65,6 +69,7 @@ interface SmoothFramingLoopOptions {
     topAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     botAmbientWrapRef: React.RefObject<HTMLDivElement | null>;
     topScrimRef?: React.RefObject<HTMLDivElement | null>;
+    headingScrimRef?: React.RefObject<HTMLDivElement | null>;
     headingLayerRef?: React.RefObject<HTMLDivElement | null>;
     logoWordmarkDriveRef?: React.RefObject<((elapsedSec: number) => void) | null>;
     liveClock?: LivePlaybackClock;
@@ -131,6 +136,9 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
         const botWrapCache: AmbientWrapCache = { el: null, y: NaN, vis: "" };
         let lastTopScrimEl: HTMLDivElement | null = null;
         let lastTopScrimVis = "";
+        let lastHeadingScrimEl: HTMLDivElement | null = null;
+        let lastHeadingScrimVis = "";
+        let lastHeadingScrimActive: boolean | null = null;
         let lastHeadingEl: HTMLDivElement | null = null;
         let lastHeadingOp = NaN;
         let lastHeadingY = NaN;
@@ -170,6 +178,25 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                 lastTopScrimEl = topScrimEl;
                 lastTopScrimVis = nextVis;
                 topScrimEl.style.visibility = nextVis;
+            }
+        };
+        const syncHeadingScrimVis = (
+            headingScrimEl: HTMLDivElement | null | undefined,
+            headingLayerEl: HTMLDivElement | null | undefined,
+            visible: boolean
+        ) => {
+            if (headingScrimEl) {
+                const nextVis = visible ? "visible" : "hidden";
+                if (headingScrimEl !== lastHeadingScrimEl || nextVis !== lastHeadingScrimVis || !headingScrimEl.style.visibility) {
+                    lastHeadingScrimEl = headingScrimEl;
+                    lastHeadingScrimVis = nextVis;
+                    headingScrimEl.style.visibility = nextVis;
+                }
+            }
+            if (headingLayerEl && (visible !== lastHeadingScrimActive || headingLayerEl !== lastHeadingEl)) {
+                lastHeadingScrimActive = visible;
+                if (visible) headingLayerEl.setAttribute("data-scrim-active", "true");
+                else headingLayerEl.removeAttribute("data-scrim-active");
             }
         };
         const syncMediaTransform = (
@@ -456,10 +483,21 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                     }
                 }
                 syncTopScrimVis(o.topScrimRef?.current, !topVisible);
+                const scrimMode = getVideoHeadingScrim(o.draft);
+                const headingScrimVis = !shouldHide45HeadingScrim(
+                    true,
+                    scrimMode,
+                    getVideoHeadingPreset(o.draft, o.draft.aspectRatio),
+                    getVideoHeadingOffsetY(o.draft, o.draft.aspectRatio),
+                    topY,
+                    botInset
+                );
+                syncHeadingScrimVis(o.headingScrimRef?.current, o.headingLayerRef?.current, scrimMode !== "off" && headingScrimVis);
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(false, true, false, o.dimensions.height, topY, containerH, o.draft.progressBarAnchor === "canvas"));
             } else {
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, false, false, o.dimensions.height));
                 syncTopScrimVis(o.topScrimRef?.current, true);
+                syncHeadingScrimVis(o.headingScrimRef?.current, o.headingLayerRef?.current, getVideoHeadingScrim(o.draft) !== "off");
                 const { finalScale, panX, panY } = computeFullBleedLayout(o.dimensions, o.mediaNaturalAspect, f, kenBurnsMul, fullBleedOut);
                 syncMediaTransform(mediaEl, panX, panY, finalScale, o.isCameraGlidingRef);
             }

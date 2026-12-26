@@ -266,6 +266,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         if (mediaChanged) {
             if (!('clipStartOffset' in patch)) delete nextScene.clipStartOffset;
             if (!('mediaDuration' in patch)) delete nextScene.mediaDuration;
+            if (!('mediaWidth' in patch)) delete nextScene.mediaWidth;
+            if (!('mediaHeight' in patch)) delete nextScene.mediaHeight;
             if (!('subtitles' in patch)) delete nextScene.subtitles;
             if (!('secondarySubtitles' in patch)) delete nextScene.secondarySubtitles;
             if (!('showSubtitles' in patch)) delete nextScene.showSubtitles;
@@ -579,7 +581,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
             }
             const formData = new FormData();
             formData.append('file', file, file.name);
-            const { url, duration } = await uploadWithTelemetry(
+            const { url, duration, mediaInfo } = await uploadWithTelemetry(
                 formData,
                 (stage) => {
                     if (controller.signal.aborted) return;
@@ -588,7 +590,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                 },
                 controller.signal
             );
-            if (controller.signal.aborted || !updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name, mediaDuration: duration })) {
+            const dimsPatch = mediaInfo?.width && mediaInfo?.height ? { mediaWidth: mediaInfo.width, mediaHeight: mediaInfo.height } : {};
+            if (controller.signal.aborted || !updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name, mediaDuration: duration, ...dimsPatch })) {
                 deleteServerCachedVideo(url);
             }
             return;

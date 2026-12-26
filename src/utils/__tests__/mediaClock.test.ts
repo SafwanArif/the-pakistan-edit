@@ -19,6 +19,7 @@ import {
     resolveQuantizedExportTimeline,
     resolveRationalFps,
     stepFrame,
+    stepSubFrame,
     timeToFrame,
 } from "@/types/news";
 
@@ -140,5 +141,64 @@ describe("mediaClock — rational broadcast FPS & frame-grid timing", () => {
             expect(getStandbyReadyTolerance(fps)).toBeLessThan(fd);
             expect(getPausedFrameBias(fps)).toBeLessThan(fd);
         }
+    });
+
+    it("steps quarter-frames exactly on rational grids and snaps back on ±1 frame", () => {
+        const roundUs = (v: number) => Math.round(v * 1_000_000) / 1_000_000;
+        for (const fps of [{ num: 24000, den: 1001 }, { num: 30, den: 1 }, { num: 60, den: 1 }]) {
+            const start = frameToTime(100, fps);
+            let cur = start;
+            for (let i = 0; i < 4; i++) {
+                cur = roundUs(stepSubFrame(cur, 1, fps, 4));
+            }
+            const nextFrame = roundUs(stepFrame(start, 1, fps));
+            expect(cur).toBe(nextFrame);
+
+            // Stepping backwards 4 quarter-frames returns cleanly to start
+            for (let i = 0; i < 4; i++) {
+                cur = roundUs(stepSubFrame(cur, -1, fps, 4));
+            }
+            expect(cur).toBe(roundUs(start));
+
+            // ±1 frame from any sub-frame offset (¼, ½, ¾) re-locks onto the exact native frame
+            for (const q of [1, 2, 3]) {
+                const sub = roundUs(stepSubFrame(start, q, fps, 4));
+                expect(stepFrame(sub, 1, fps)).toBeCloseTo(stepFrame(start, 1, fps), 12);
+                expect(stepFrame(sub, -1, fps)).toBeCloseTo(start, 12);
+            }
+        }
+    });
+
+    it("preserves sub-frame clipStartOffset and derives audioDuration via ceil framing in getSceneFrameGrid", () => {
+        const fps23976 = { num: 24000, den: 1001 };
+        const baseDur = frameToTime(96, fps23976); // exact 96 frames (~4.004s)
+        const minusQuarter = stepSubFrame(baseDur, -1, fps23976, 4); // 95.75f
+        const minusHalf = stepSubFrame(baseDur, -2, fps23976, 4); // 95.5f
+        const minusThreeQuarter = stepSubFrame(baseDur, -3, fps23976, 4); // 95.25f
+        const subOffset = Math.round(stepSubFrame(frameToTime(48, fps23976), 1, fps23976, 4) * 1_000_000) / 1_000_000;
+
+        const grid = getSceneFrameGrid([
+            { id: "s-exact", title: "Exact", duration: baseDur, clipStartOffset: subOffset },
+            { id: "s-whole-sec", title: "Whole", duration: 4 },
+            { id: "s-q1", title: "Q1", duration: minusQuarter },
+            { id: "s-q2", title: "Q2", duration: minusHalf },
+            { id: "s-q3", title: "Q3", duration: minusThreeQuarter },
+        ], fps23976);
+
+        expect(grid.entries[0]?.clipStartOffset).toBe(subOffset);
+        expect(grid.entries[0]?.durationFrames).toBe(96);
+        expect(grid.entries[0]?.audioDuration).toBe(grid.entries[0]?.duration);
+
+        // Whole-second default 4.000s @ 23.976fps is within 12% of a frame (4ms < 5ms), keeping 0ms gap
+        expect(grid.entries[1]?.durationFrames).toBe(96);
+        expect(grid.entries[1]?.audioDuration).toBe(grid.entries[1]?.duration);
+
+        // Sub-frame early audio cuts keep video at 96 frames and preserve exact trimmed audioDuration
+        expect(grid.entries[2]?.durationFrames).toBe(96);
+        expect(grid.entries[2]?.audioDuration).toBeCloseTo(minusQuarter, 12);
+        expect(grid.entries[3]?.durationFrames).toBe(96);
+        expect(grid.entries[3]?.audioDuration).toBeCloseTo(minusHalf, 12);
+        expect(grid.entries[4]?.durationFrames).toBe(96);
+        expect(grid.entries[4]?.audioDuration).toBeCloseTo(minusThreeQuarter, 12);
     });
 });

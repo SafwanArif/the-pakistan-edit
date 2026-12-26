@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultDraft, createDefaultVideoDraft } from "@/types/news";
+import { createDefaultDraft, createDefaultVideoDraft, getVideoHeadingScrim, resolveHeadingScrim } from "@/types/news";
 import { concatBytes, makeBox, makeHdlr } from "@/test/fixtures";
 import { DraftResolver, getEffectiveSlideAsset, VideoDraftResolver } from "../dataAccessors";
 import { isSafeMediaUrl, wrapSelectionWithSyntax } from "../domUtils";
@@ -170,5 +170,26 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         const emptyScenesDraft = { ...createDefaultVideoDraft(), enableOutro: false, scenes: [], headline: "Old H", subtitle: "Old S" };
         expect(VideoDraftResolver.set("video-headline", "New H", emptyScenesDraft, 0).headline).toBe("New H");
         expect(VideoDraftResolver.set("video-subtitle", "New S", emptyScenesDraft, 0).subtitle).toBe("New S");
+    });
+
+    it("resolves heading scrim defaults, inherits Slide 1 scrim into Slide 2+, and supports per-slide overrides", () => {
+        expect(resolveHeadingScrim(undefined)).toBe("soft");
+        expect(resolveHeadingScrim("off")).toBe("off");
+        expect(resolveHeadingScrim("deep")).toBe("deep");
+        expect(resolveHeadingScrim("soft")).toBe("soft");
+
+        const vDraft = createDefaultVideoDraft();
+        expect(getVideoHeadingScrim(vDraft)).toBe("soft");
+        expect(getVideoHeadingScrim({ ...vDraft, headingScrim: "deep" })).toBe("deep");
+        expect(getVideoHeadingScrim({ ...vDraft, headingScrim: "off" })).toBe("off");
+
+        const base = createDefaultDraft();
+        const s1Deep = DraftResolver.patchSlide(1, { image: "hero.jpg", scrim: "deep" }, base);
+        expect(getEffectiveSlideAsset(1, s1Deep).scrim).toBe("deep");
+        expect(getEffectiveSlideAsset(2, s1Deep).scrim).toBe("deep");
+
+        const s2Off = DraftResolver.patchSlide(2, { scrim: "off" }, s1Deep);
+        expect(getEffectiveSlideAsset(1, s2Off).scrim).toBe("deep");
+        expect(getEffectiveSlideAsset(2, s2Off).scrim).toBe("off");
     });
 });

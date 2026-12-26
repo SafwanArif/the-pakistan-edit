@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { VideoDraft } from "@/types/news";
 import {
-    canCarryOutroAudio, clamp, EXPORT_MAX_SCENE_DURATION_SEC, fpsToGopFrames, fpsToTrackTimescale, frameToTime, getActiveSourceCrop, getAudioSampleCount,
+    canCarryOutroAudio, clamp, EXPORT_MAX_SCENE_DURATION_SEC, fpsToGopFrames, fpsToTrackTimescale, frameDurationSec, frameToTime, getActiveSourceCrop, getAudioSampleCount,
     getSceneMediaSpans, getTimelineStructure, materializeVisibleExportScenes, MAX_OUTRO_DURATION_SEC, rationalFromFloat, rationalToFfmpegRate,
     resolveEffectiveSceneMedia, resolveExportRationalFps, resolveOutroAudioFadeSec, resolveOutroCarryPlayableDur,
     resolveQuantizedExportTimeline, timeToFrame, wrapMediaTime,
@@ -474,9 +474,12 @@ export async function POST(request: Request) {
                     }
                 }
 
+                const sceneAudioEndSamples = !carryOutroFromThisScene && gridEntry.audioDuration < dur - frameDurationSec(exportFps) * 0.12
+                    ? Math.min(sceneSamples, Math.max(1, Math.round(gridEntry.audioDuration * 48_000)))
+                    : undefined;
                 const stage = buildSceneFilterStages({
                     index: i, scenes: quantizedScenes, draft: exportDraft, start: b.start, duration: dur,
-                    width: W, height: H, targetFps, rationalFps: exportFps, fpsRatio, videoInputPreNormalizedFps: Boolean(customLoopVideoSource), frameCount: sceneFrames, sampleCount: sceneSamples, is45, isImage,
+                    width: W, height: H, targetFps, rationalFps: exportFps, fpsRatio, videoInputPreNormalizedFps: Boolean(customLoopVideoSource), frameCount: sceneFrames, sampleCount: sceneSamples, audioEndSamples: sceneAudioEndSamples, is45, isImage,
                     srcWidth: srcInfo.width, srcHeight: srcInfo.height, srcCrop: sceneCrop, srcHasAudio: srcInfo.hasAudio, srcIsHdr: !isImage && srcInfo.isHdr,
                     mediaIdx, overlayLabel: sceneOverlayLabels[i]!, headingOverlayLabel: sceneHeadingOverlayLabels[i],
                     carryOutroAudio: carryOutroFromThisScene, customLoopVideoSource, customLoopAudioSource, loopTrim, aLoopTrim,

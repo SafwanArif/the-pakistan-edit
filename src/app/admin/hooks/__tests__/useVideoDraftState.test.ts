@@ -244,8 +244,8 @@ describe("video aspect ratio presets", () => {
         const gradedPop = { ...d6, gradeGamma: 106, gradeContrast: 105, gradeSaturation: 106 };
         const gradedCustom = { ...gradedPop, gradeSaturation: 112 };
         expect(describeVideoDraftDiff(d6, gradedPop)).toBe("Grade preset → Mobile Pop");
-        expect(describeVideoDraftDiff(gradedPop, gradedCustom)).toBe("Color grade updated");
-        expect(describeVideoDraftDiff(gradedPop, { ...d6, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100 })).toBe("Color grade reset");
+        expect(describeVideoDraftDiff(gradedPop, gradedCustom)).toBe("Colour grade updated");
+        expect(describeVideoDraftDiff(gradedPop, { ...d6, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100 })).toBe("Colour grade reset");
         const revertedSatOnly = revertSingleHistoryEdit(gradedCustom, gradedPop, gradedCustom);
         expect(revertedSatOnly.gradeGamma).toBe(106);
         expect(revertedSatOnly.gradeContrast).toBe(105);

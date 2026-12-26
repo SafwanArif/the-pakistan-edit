@@ -1,5 +1,5 @@
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { clamp, evaluateSceneTransition, getActiveSourceCrop, getHeadingOffsetBounds, getTopBoxOffsetY, type DetectedCropRect, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
+import { clamp, evaluateSceneTransition, getActiveSourceCrop, getHeadingOffsetBounds, getTopBoxOffsetY, type DetectedCropRect, type HeadingScrimMode, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoHeadlinePreset } from "@/types/news";
 
 export interface AmbientCropRect { xFrac: number; wFrac: number; yFrac: number; hFrac: number; }
 export interface ActiveCropMediaBox { left: number; top: number; width: number; height: number; originX: number; originY: number; }
@@ -230,4 +230,25 @@ export const resolvePresetLayout = (is45: boolean, is916: boolean, preset: Video
     else { bottom += dy; }
 
     return { justify, top: `${top}px`, bottom: `${bottom}px` };
+};
+
+const LETTERBOX_SCRIM_CLEAR_PX = 340;
+
+/**
+ * In 4:5 SOFT mode, suppresses the heading scrim when an active dark letterbox/ambient bar
+ * already covers the headline zone. DEEP always renders; non-4:5 and CENTER never suppress.
+ */
+export const shouldHide45HeadingScrim = (
+    is45: boolean,
+    scrimMode: HeadingScrimMode,
+    preset: VideoHeadlinePreset,
+    offsetY: number,
+    topY: number,
+    botInset: number
+): boolean => {
+    if (scrimMode === "off") return true;
+    if (!is45 || scrimMode === "deep" || preset === "center") return false;
+    const dy = Number.isFinite(offsetY) ? offsetY : 0;
+    if (preset === "bottom") return botInset >= LETTERBOX_SCRIM_CLEAR_PX + Math.max(0, dy);
+    return topY >= LETTERBOX_SCRIM_CLEAR_PX + Math.max(0, -dy);
 };

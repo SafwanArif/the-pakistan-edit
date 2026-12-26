@@ -26,7 +26,7 @@ export const getSubtitleHorizontalMargins = (
     ignoreSafeZone = false
 ): { left: number; right: number } => {
     if (ignoreSafeZone) return { left: 60, right: 60 };
-    if (aspectRatio === "4:5") return { left: 140, right: 140 };
+    if (aspectRatio === "4:5") return { left: 110, right: 110 };
     if (aspectRatio === "16:9") return { left: 96, right: 96 };
     return { left: 60, right: 140 };
 };
@@ -301,25 +301,29 @@ export const getSecondarySubtitleTrack = (draft: VideoDraft): ResolvedSubtitleTr
     };
 };
 
-/** Creates a secondary (`CC 2`) subtitle track cloning only explicit `CC 1` overrides so uncustomized style fields auto-adapt per language. */
+/** Creates a secondary (`CC 2`) subtitle track cloning only explicit `CC 1` overrides so uncustomized style fields auto-adapt per language (omits Urdu font/colour/bold when `CC 1` is Urdu). */
 export const createSecondarySubtitleTrackFromPrimary = (
     draft: VideoDraft,
     subtitles: SubtitleSegment[] = []
-): SecondarySubtitleTrack => ({
-    enabled: true,
-    subtitles,
-    position: normalizePos(draft.subtitlePosition),
-    ...(draft.subtitleOffsetYByRatio ? { offsetYByRatio: { ...draft.subtitleOffsetYByRatio } } : {}),
-    ...(draft.subtitleFontSize !== undefined ? { fontSize: draft.subtitleFontSize } : {}),
-    ...(draft.subtitleFont !== undefined ? { font: draft.subtitleFont } : {}),
-    ...(draft.subtitleBackdrop !== undefined ? { backdrop: draft.subtitleBackdrop } : {}),
-    ...(draft.subtitleColor !== undefined ? { color: normalizeColor(draft.subtitleColor) } : {}),
-    ...(draft.subtitleBold !== undefined ? { bold: draft.subtitleBold } : {}),
-    ...(draft.subtitleGrow ? { grow: draft.subtitleGrow } : {}),
-    ...(draft.subtitleSpeakerColor !== undefined ? { speakerColor: draft.subtitleSpeakerColor } : {}),
-    ...(draft.subtitleIgnoreSafeZone ? { ignoreSafeZone: true } : {}),
-    ...(draft.subtitleTranslation ? { translation: { ...draft.subtitleTranslation } } : {}),
-});
+): SecondarySubtitleTrack => {
+    const primaryIsUrdu = isUrduFontId(draft.subtitleFont)
+        || hasUrduScriptInSubtitles(draft.subtitles, draft.scenes, "primary");
+    return {
+        enabled: true,
+        subtitles,
+        position: normalizePos(draft.subtitlePosition),
+        ...(draft.subtitleOffsetYByRatio ? { offsetYByRatio: { ...draft.subtitleOffsetYByRatio } } : {}),
+        ...(draft.subtitleFontSize !== undefined ? { fontSize: draft.subtitleFontSize } : {}),
+        ...(!primaryIsUrdu && draft.subtitleFont !== undefined ? { font: draft.subtitleFont } : {}),
+        ...(draft.subtitleBackdrop !== undefined ? { backdrop: draft.subtitleBackdrop } : {}),
+        ...(!primaryIsUrdu && draft.subtitleColor !== undefined ? { color: normalizeColor(draft.subtitleColor) } : {}),
+        ...(!primaryIsUrdu && draft.subtitleBold !== undefined ? { bold: draft.subtitleBold } : {}),
+        ...(draft.subtitleGrow ? { grow: draft.subtitleGrow } : {}),
+        ...(draft.subtitleSpeakerColor !== undefined ? { speakerColor: draft.subtitleSpeakerColor } : {}),
+        ...(draft.subtitleIgnoreSafeZone ? { ignoreSafeZone: true } : {}),
+        ...(draft.subtitleTranslation ? { translation: { ...draft.subtitleTranslation } } : {}),
+    };
+};
 
 /** Losslessly swaps vertical placement (`position`, `offsetYByRatio`, `grow`) between `CC 1` and `CC 2` while preserving text, style, and track identity. */
 export const swapSubtitleTrackPositions = (draft: VideoDraft): VideoDraft => {
@@ -807,19 +811,30 @@ const toSrtTime = (sec: number): string => {
     return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(msTotal % 1000).padStart(3, "0")}`;
 };
 
-export const buildSrtContent = (segments: SubtitleSegment[]): string =>
+export const buildSrtContent = (segments: SubtitleSegment[], options?: { translationOnly?: boolean }): string =>
     segments
-        .filter((seg) => Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.end > seg.start && cleanCueText(seg.text).length > 0)
-        .map((seg, i) => `${i + 1}\n${toSrtTime(seg.start)} --> ${toSrtTime(seg.end)}\n${cleanCueText(seg.text)}\n`)
+        .map((seg) => ({
+            start: seg.start,
+            end: seg.end,
+            body: options?.translationOnly
+                ? (seg.translation ? cleanCueText(seg.translation) : "")
+                : cleanCueText(seg.text),
+        }))
+        .filter((seg) => Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.end > seg.start && seg.body.length > 0)
+        .map((seg, i) => `${i + 1}\n${toSrtTime(seg.start)} --> ${toSrtTime(seg.end)}\n${seg.body}\n`)
         .join("\n");
 
 /** Builds timeline-aligned `.SRT` subtitles on the exact quantized export frame grid matching FFmpeg burn-in. */
-export const buildTimelineSrtContent = (draft: VideoDraft, track: SubtitleTrackId = "primary"): string => {
+export const buildTimelineSrtContent = (
+    draft: VideoDraft,
+    track: SubtitleTrackId = "primary",
+    options?: { translationOnly?: boolean }
+): string => {
     const subs = track === "secondary" ? (draft.secondarySubtitles?.subtitles || []) : (draft.subtitles || []);
-    if (!draft.scenes?.length) return buildSrtContent(subs);
+    if (!draft.scenes?.length) return buildSrtContent(subs, options);
     const { exportDraft } = resolveQuantizedExportTimeline(draft);
     const projected = projectSubtitleListToTimeline(exportDraft, subs, true, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: track });
-    return buildSrtContent(projected);
+    return buildSrtContent(projected, options);
 };
 
 /** Returns a Windows-safe base filename for exported video, subtitle, and keyframe files. */
@@ -834,6 +849,7 @@ export interface SrtExportFile {
     content: string;
     track: SubtitleTrackId;
     scopeSceneId: string | null;
+    isTranslation?: boolean;
 }
 
 export interface SubtitleTrackPresence {
@@ -846,40 +862,56 @@ export interface SubtitleTrackPresence {
 const hasPlayableCue = (list?: readonly SubtitleSegment[]): boolean =>
     Boolean(list?.some((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text.trim().length > 0));
 
+const hasPlayableTranslationCue = (list?: readonly SubtitleSegment[]): boolean =>
+    Boolean(list?.some((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text.trim().length > 0 && Boolean(c.translation?.trim())));
+
 /** O(scenes) summary of populated CC 1 / CC 2 tracks and custom-clip subtitle scopes for export menus. */
 export const getSubtitleTrackPresence = (draft: VideoDraft): SubtitleTrackPresence => {
     const hasMasterCc1 = hasPlayableCue(draft.subtitles);
+    const hasMasterCc1Tr = hasPlayableTranslationCue(draft.subtitles);
     const hasMasterCc2 = hasPlayableCue(draft.secondarySubtitles?.subtitles);
+    const hasMasterCc2Tr = hasPlayableTranslationCue(draft.secondarySubtitles?.subtitles);
     const scenes = draft.scenes || [];
     const visibleOwnerIds = new Set<string>();
     let customCc1Owners = 0;
+    let customCc1TrOwners = 0;
     let customCc2Owners = 0;
+    let customCc2TrOwners = 0;
     for (const sc of scenes) {
         if (sc.hidden) continue;
         const owner = resolveSceneSubtitleOwner(scenes, sc);
         if (!owner || visibleOwnerIds.has(owner.id)) continue;
         visibleOwnerIds.add(owner.id);
         if (hasPlayableCue(owner.subtitles)) customCc1Owners += 1;
+        if (hasPlayableTranslationCue(owner.subtitles)) customCc1TrOwners += 1;
         if (hasPlayableCue(owner.secondarySubtitles)) customCc2Owners += 1;
+        if (hasPlayableTranslationCue(owner.secondarySubtitles)) customCc2TrOwners += 1;
     }
     let sourceCustomCc1 = 0;
+    let sourceCustomCc1Tr = 0;
     let sourceCustomCc2 = 0;
+    let sourceCustomCc2Tr = 0;
     for (const sc of scenes) {
         if (!isCustomVideoScene(sc)) continue;
         if (hasPlayableCue(sc.subtitles)) sourceCustomCc1 += 1;
+        if (hasPlayableTranslationCue(sc.subtitles)) sourceCustomCc1Tr += 1;
         if (hasPlayableCue(sc.secondarySubtitles)) sourceCustomCc2 += 1;
+        if (hasPlayableTranslationCue(sc.secondarySubtitles)) sourceCustomCc2Tr += 1;
     }
     const hasPrimary = hasMasterCc1 || customCc1Owners > 0;
+    const hasPrimaryTr = hasMasterCc1Tr || customCc1TrOwners > 0;
     const hasSecondary = hasMasterCc2 || customCc2Owners > 0;
+    const hasSecondaryTr = hasMasterCc2Tr || customCc2TrOwners > 0;
     return {
         hasPrimary,
         hasSecondary,
-        timelineFileCount: (hasPrimary ? 1 : 0) + (hasSecondary ? 1 : 0),
-        sourceFileCount: (hasMasterCc1 ? 1 : 0) + (hasMasterCc2 ? 1 : 0) + sourceCustomCc1 + sourceCustomCc2,
+        timelineFileCount: (hasPrimary ? 1 : 0) + (hasPrimaryTr ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasSecondaryTr ? 1 : 0),
+        sourceFileCount: (hasMasterCc1 ? 1 : 0) + (hasMasterCc1Tr ? 1 : 0) + (hasMasterCc2 ? 1 : 0) + (hasMasterCc2Tr ? 1 : 0)
+            + sourceCustomCc1 + sourceCustomCc1Tr + sourceCustomCc2 + sourceCustomCc2Tr,
     };
 };
 
-/** Collects non-empty timeline-aligned `.SRT` exports across CC 1 and CC 2 (merged across Master and custom clips). */
+/** Collects non-empty timeline-aligned `.SRT` exports across CC 1, CC 2, and any attached translations (merged across Master and custom clips). */
 export const collectTimelineSrtExports = (draft: VideoDraft): SrtExportFile[] => {
     const { hasPrimary, hasSecondary } = getSubtitleTrackPresence(draft);
     const cc1Content = hasPrimary ? buildTimelineSrtContent(draft, "primary") : "";
@@ -895,6 +927,16 @@ export const collectTimelineSrtExports = (draft: VideoDraft): SrtExportFile[] =>
             track: "primary",
             scopeSceneId: null,
         });
+        const cc1TrContent = buildTimelineSrtContent(draft, "primary", { translationOnly: true });
+        if (cc1TrContent.trim().length > 0) {
+            files.push({
+                filename: `${base}${hasCc2 ? "-cc1" : ""}-translation.srt`,
+                content: cc1TrContent,
+                track: "primary",
+                scopeSceneId: null,
+                isTranslation: true,
+            });
+        }
     }
     if (hasCc2) {
         files.push({
@@ -903,11 +945,21 @@ export const collectTimelineSrtExports = (draft: VideoDraft): SrtExportFile[] =>
             track: "secondary",
             scopeSceneId: null,
         });
+        const cc2TrContent = buildTimelineSrtContent(draft, "secondary", { translationOnly: true });
+        if (cc2TrContent.trim().length > 0) {
+            files.push({
+                filename: `${base}-cc2-translation.srt`,
+                content: cc2TrContent,
+                track: "secondary",
+                scopeSceneId: null,
+                isTranslation: true,
+            });
+        }
     }
     return files;
 };
 
-/** Collects non-empty raw source-timed `.SRT` exports for Master and each custom-clip scene across CC 1 and CC 2. */
+/** Collects non-empty raw source-timed `.SRT` exports for Master and each custom-clip scene across CC 1, CC 2, and attached translations. */
 export const collectSourceSrtExports = (draft: VideoDraft): SrtExportFile[] => {
     const base = getVideoExportBaseName(draft);
     const files: SrtExportFile[] = [];
@@ -929,6 +981,16 @@ export const collectSourceSrtExports = (draft: VideoDraft): SrtExportFile[] => {
                 track: "primary",
                 scopeSceneId,
             });
+            const cc1TrContent = buildSrtContent([...cc1Segments!], { translationOnly: true });
+            if (cc1TrContent.trim().length > 0) {
+                files.push({
+                    filename: `${base}${sceneSuffix}${hasCc2 ? "-cc1" : ""}-translation-source.srt`,
+                    content: cc1TrContent,
+                    track: "primary",
+                    scopeSceneId,
+                    isTranslation: true,
+                });
+            }
         }
         if (hasCc2) {
             files.push({
@@ -937,6 +999,16 @@ export const collectSourceSrtExports = (draft: VideoDraft): SrtExportFile[] => {
                 track: "secondary",
                 scopeSceneId,
             });
+            const cc2TrContent = buildSrtContent([...cc2Segments!], { translationOnly: true });
+            if (cc2TrContent.trim().length > 0) {
+                files.push({
+                    filename: `${base}${sceneSuffix}-cc2-translation-source.srt`,
+                    content: cc2TrContent,
+                    track: "secondary",
+                    scopeSceneId,
+                    isTranslation: true,
+                });
+            }
         }
     };
 
@@ -967,29 +1039,42 @@ export const downloadAllSrtFiles = (draft: VideoDraft): number =>
 export const downloadAllSourceSrtFiles = (draft: VideoDraft): number =>
     downloadSrtExportFiles(collectSourceSrtExports(draft));
 
-export const downloadSrtFile = (draft: VideoDraft, track: SubtitleTrackId = "primary"): void => {
+export const downloadSrtFile = (
+    draft: VideoDraft,
+    track: SubtitleTrackId = "primary",
+    options?: { translationOnly?: boolean }
+): void => {
     const subs = track === "secondary" ? draft.secondarySubtitles?.subtitles : draft.subtitles;
     const hasCustomCues = (draft.scenes || []).some((sc) =>
         isCustomVideoScene(sc) && Boolean(track === "secondary" ? sc.secondarySubtitles?.length : sc.subtitles?.length)
     );
     if (!subs?.length && !hasCustomCues) return;
-    const content = buildTimelineSrtContent(draft, track);
+    const content = buildTimelineSrtContent(draft, track, options);
     if (!content.trim()) return;
-    const suffix = track === "secondary" ? "-cc2" : "";
-    downloadBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), `${getVideoExportBaseName(draft)}${suffix}.srt`);
+    const trackSuffix = track === "secondary" ? "-cc2" : "";
+    const trSuffix = options?.translationOnly ? "-translation" : "";
+    downloadBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), `${getVideoExportBaseName(draft)}${trackSuffix}${trSuffix}.srt`);
 };
 
 /** Downloads raw source-media `.SRT` captions (for Master or a scoped custom-clip card) so files round-trip cleanly into `IMPORT .SRT`. */
-export const downloadSourceSrtFile = (draft: VideoDraft, track: SubtitleTrackId = "primary", scopeSceneId?: string | null): void => {
+export const downloadSourceSrtFile = (
+    draft: VideoDraft,
+    track: SubtitleTrackId = "primary",
+    scopeSceneId?: string | null,
+    options?: { translationOnly?: boolean }
+): void => {
     const scIdx = scopeSceneId ? (draft.scenes || []).findIndex((s) => s.id === scopeSceneId) : -1;
     const scopedScene = scIdx >= 0 ? draft.scenes?.[scIdx] : undefined;
     const subs = scopedScene && isCustomVideoScene(scopedScene)
         ? (track === "secondary" ? scopedScene.secondarySubtitles : scopedScene.subtitles)
         : (track === "secondary" ? draft.secondarySubtitles?.subtitles : draft.subtitles);
     if (!subs?.length) return;
+    const content = buildSrtContent(subs, options);
+    if (!content.trim()) return;
     const sceneSuffix = scopedScene && isCustomVideoScene(scopedScene) ? `-scene${scIdx + 1}` : "";
     const trackSuffix = track === "secondary" ? "-cc2" : "";
-    downloadBlob(new Blob([buildSrtContent(subs)], { type: "text/plain;charset=utf-8" }), `${getVideoExportBaseName(draft)}${sceneSuffix}${trackSuffix}-source.srt`);
+    const trSuffix = options?.translationOnly ? "-translation" : "";
+    downloadBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), `${getVideoExportBaseName(draft)}${sceneSuffix}${trackSuffix}${trSuffix}-source.srt`);
 };
 
 export const MAX_SRT_BYTES = 2 * 1024 * 1024;

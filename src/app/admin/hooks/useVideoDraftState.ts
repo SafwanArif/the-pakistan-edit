@@ -971,7 +971,7 @@ export const useVideoDraftState = () => {
         const ac = new AbortController();
         relinkAbortRef.current = ac;
 
-        const patchScenePreserveAll = (patch: { mediaUrl: string; mediaName: string; mediaType: "video" | "image"; mediaDuration?: number }): boolean => {
+        const patchScenePreserveAll = (patch: { mediaUrl: string; mediaName: string; mediaType: "video" | "image"; mediaDuration?: number; mediaWidth?: number; mediaHeight?: number }): boolean => {
             if (ac.signal.aborted) return false;
             const curr = videoDraftRef.current;
             const scenes = curr.scenes || [];
@@ -1032,6 +1032,7 @@ export const useVideoDraftState = () => {
                     mediaName: file.name,
                     mediaType: "video",
                     ...(dur !== undefined ? { mediaDuration: dur } : {}),
+                    ...(upload.mediaInfo?.width && upload.mediaInfo?.height ? { mediaWidth: upload.mediaInfo.width, mediaHeight: upload.mediaInfo.height } : {}),
                 });
                 if (applied) uploadedServerUrl = undefined;
                 return;

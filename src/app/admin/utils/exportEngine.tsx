@@ -13,7 +13,7 @@ import {
 /** Deterministic multi-platform Carousel PNG bundle exporter (`pixelRatio: 2`, cached fonts). */
 export const runExportEngine = async (draft: Draft, onStatus: ExportStatusCallback, signal?: AbortSignal) => {
     assertNotAborted(signal);
-    setExportStatus(onStatus, { status: "Initializing Institutional Pipeline...", percent: 2 });
+    setExportStatus(onStatus, { status: "Initialising Institutional Pipeline...", percent: 2 });
 
     const totalSlides = getSlideCount(draft);
     const platforms: Platform[] = ["tiktok", "instagram", "square"];

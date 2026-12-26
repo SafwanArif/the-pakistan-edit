@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Activity, useRef, useState } from "react";
-import { getActiveSourceCrop, getHeadingOffsetBounds, getTotalSubtitleCount, getVideoGradePresetId, getVideoHeadingOffsetY, getVideoHeadingPreset, is45LetterboxZoom, MAX_CROP_EDGE_TRIM_PX, resolveVideoGrade, VIDEO_GRADE_BOUNDS, VIDEO_GRADE_PRESETS, type CropEdgeTrim, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoKeyframe } from "@/types/news";
+import { classifyVideoResolutionTier, getActiveSceneAtTime, getActiveSourceCrop, getHeadingOffsetBounds, getTotalSubtitleCount, getVideoGradePresetId, getVideoHeadingOffsetY, getVideoHeadingPreset, getVideoHeadingScrim, hasLowResVideoClip, is45LetterboxZoom, MAX_CROP_EDGE_TRIM_PX, resolveEffectiveSceneMedia, resolveVideoGrade, resolveVideoSharpen, VIDEO_GRADE_BOUNDS, VIDEO_GRADE_PRESETS, VIDEO_SHARPEN_BOUNDS, type CropEdgeTrim, type HeadingScrimMode, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoKeyframe } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
@@ -17,6 +17,12 @@ const HEADLINE_PRESETS = [
     { id: 'top' as const, label: 'UPPER THIRD', title: 'Upper Third: Safely positioned below the branding masthead; leaves center footage clear' },
     { id: 'center' as const, label: 'OPTICAL CENTER', title: 'Optical Center: Centered at primary eye level for maximum FYP retention hook' },
     { id: 'bottom' as const, label: 'LOWER THIRD', title: 'Lower Third: Broadcast lower third; positioned safely above native TikTok caption UI' },
+];
+
+const HEADING_SCRIM_OPTIONS: { id: HeadingScrimMode; label: string; title: string }[] = [
+    { id: 'off', label: 'OFF', title: 'No backdrop scrim (text shadow only)' },
+    { id: 'soft', label: 'SOFT', title: 'Smooth eased pine-black scrim (default)' },
+    { id: 'deep', label: 'DEEP', title: 'Deep pine-black scrim for pure white / blown-out backgrounds' },
 ];
 
 type ActiveToolTab = 'layout' | 'keyframes' | 'subtitles' | 'motion' | 'master';
@@ -121,6 +127,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     const kfCount = draft.keyframes?.length ?? 0;
     const subCount = getTotalSubtitleCount(draft);
     const headingPreset = getVideoHeadingPreset(draft, aspectRatio);
+    const headingScrim = getVideoHeadingScrim(draft);
     const headingOffsetBounds = getHeadingOffsetBounds(aspectRatio, headingPreset);
     const headingOffsetY = getVideoHeadingOffsetY(draft, aspectRatio);
     const setHeadingOffsetY = (nextOffset: number) => {
@@ -134,6 +141,39 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     const grade = resolveVideoGrade(draft);
     const activeGradePreset = getVideoGradePresetId(draft);
     const isHdrSource = Boolean(draft.sourceMediaInfo?.isHdr);
+    const sharpenMode = draft.gradeSharpenMode ?? "off";
+    const hasLowRes = hasLowResVideoClip(draft);
+    const showSharpen = hasLowRes || sharpenMode !== "off";
+    const activeSceneMeta = getActiveSceneAtTime(draft, activeDisplayTime);
+    const activeEffMedia = activeSceneMeta.isOutro ? { isCustomVideo: false } : resolveEffectiveSceneMedia(draft.scenes, activeSceneMeta.scene);
+    const badgeDims = (() => {
+        if (activeEffMedia.isCustomVideo) {
+            const w = activeEffMedia.linkedScene?.mediaWidth ?? activeSceneMeta.scene?.mediaWidth;
+            const h = activeEffMedia.linkedScene?.mediaHeight ?? activeSceneMeta.scene?.mediaHeight;
+            if (w && h) return { w, h };
+        }
+        if (draft.sourceMediaInfo?.width && draft.sourceMediaInfo?.height) {
+            const masterTier = classifyVideoResolutionTier(draft.sourceMediaInfo.width, draft.sourceMediaInfo.height);
+            if (masterTier !== "4k") return { w: draft.sourceMediaInfo.width, h: draft.sourceMediaInfo.height };
+        }
+        let worst: { w: number; h: number; rank: number } | null = null;
+        const rankTier = (t: ReturnType<typeof classifyVideoResolutionTier>) => (t === "sd" ? 3 : t === "720p" ? 2 : t === "1080p" ? 1 : 0);
+        for (const sc of draft.scenes || []) {
+            if (sc.hidden || (sc.mediaType || "video") !== "video" || !sc.mediaWidth || !sc.mediaHeight) continue;
+            const rank = rankTier(classifyVideoResolutionTier(sc.mediaWidth, sc.mediaHeight));
+            if (rank > 0 && (!worst || rank > worst.rank)) worst = { w: sc.mediaWidth, h: sc.mediaHeight, rank };
+        }
+        return worst ? { w: worst.w, h: worst.h } : { w: draft.sourceMediaInfo?.width, h: draft.sourceMediaInfo?.height };
+    })();
+    const resolvedSharpen = resolveVideoSharpen(draft, badgeDims.w, badgeDims.h);
+    const sharpenTierLabel = resolvedSharpen.tier === "sd" ? "SD" : resolvedSharpen.tier === "720p" ? "720P" : resolvedSharpen.tier === "1080p" ? "1080P" : resolvedSharpen.tier === "4k" ? "4K" : "CLIP";
+    const sharpenStatusText = sharpenMode === "auto"
+        ? (resolvedSharpen.isActive
+            ? `${sharpenTierLabel} · ${resolvedSharpen.pct}%${resolvedSharpen.denoiseFilter ? " + DENOISE" : ""}`
+            : `${sharpenTierLabel} · BYPASSED`)
+        : sharpenMode === "custom"
+            ? `${sharpenTierLabel} · ${resolvedSharpen.pct}%${resolvedSharpen.denoiseFilter ? " + DENOISE" : ""}`
+            : `${sharpenTierLabel} DETECTED`;
 
     const toolTabs: ToolTabItem[] = [
         {
@@ -178,7 +218,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             tab: 'master',
             label: 'MASTER',
             isActive: isMasterOpen,
-            title: isMasterOpen ? 'Collapse Master drawer' : 'Open Master drawer: loudness (-14 LUFS) & color grade',
+            title: isMasterOpen ? 'Collapse Master drawer' : 'Open Master drawer: loudness (-14 LUFS) & colour grade',
         },
     ];
 
@@ -215,7 +255,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             </div>
 
             {isMasterOpen && (
-                <div role="group" aria-label="Master loudness and color grade" className="tpe-deck-surface tpe-flex-col tpe-master-deck">
+                <div role="group" aria-label="Master loudness and colour grade" className="tpe-deck-surface tpe-flex-col tpe-master-deck">
                     <div className="tpe-row-between tpe-master-head">
                         <div className="tpe-flex-row tpe-master-head-left">
                             <span className="tpe-kicker">BROADCAST MASTER</span>
@@ -240,19 +280,19 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     </div>
                     <div className="tpe-flex-col tpe-master-grade-section">
                         <div className="tpe-row-between">
-                            <span className="tpe-kicker">COLOR GRADE</span>
-                            {!grade.isNeutral && (
+                            <span className="tpe-kicker">COLOUR GRADE</span>
+                            {(!grade.isNeutral || sharpenMode !== "off") && (
                                 <button
                                     type="button"
                                     className="tpe-master-reset-btn"
-                                    onClick={() => onUpdateDraft({ ...draft, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100 })}
-                                    title="Reset color grade to Original"
+                                    onClick={() => onUpdateDraft({ ...draft, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100, gradeSharpenMode: "off", gradeSharpen: 0 })}
+                                    title="Reset colour grade and sharpen to defaults"
                                 >
                                     RESET
                                 </button>
                             )}
                         </div>
-                        <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Color grade presets">
+                        <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Colour grade presets">
                             {VIDEO_GRADE_PRESETS.map((p) => (
                                 <button
                                     key={p.id}
@@ -301,10 +341,54 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                                 unit="%"
                                 defaultValue={VIDEO_GRADE_BOUNDS.saturation.default}
                                 width="100%"
-                                title="Saturation: adjusts color vibrancy (0% = B&W, Alt+Click resets to 100%)"
+                                title="Saturation: adjusts colour vibrancy (0% = B&W, Alt+Click resets to 100%)"
                                 onChange={(v) => onUpdateDraft({ ...draft, gradeSaturation: v })}
                             />
                         </div>
+                        {showSharpen && (
+                            <div className="tpe-flex-col tpe-master-sharpen-section">
+                                <div className="tpe-row-between">
+                                    <span className="tpe-kicker">SHARPEN</span>
+                                    <span className="tpe-master-sharpen-badge" data-active={resolvedSharpen.isActive || undefined}>
+                                        {sharpenStatusText}
+                                    </span>
+                                </div>
+                                <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Resolution-aware sharpen mode">
+                                    <button
+                                        type="button"
+                                        aria-pressed={sharpenMode === "off"}
+                                        data-active={sharpenMode === "off"}
+                                        className="tpe-mode-btn tpe-nested-btn"
+                                        title="Keep source sharpness untouched"
+                                        onClick={() => onUpdateDraft({ ...draft, gradeSharpenMode: "off", gradeSharpen: 0 })}
+                                    >
+                                        OFF
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-pressed={sharpenMode === "auto"}
+                                        data-active={sharpenMode === "auto"}
+                                        className="tpe-mode-btn tpe-nested-btn"
+                                        title="Per-clip 2027 CAS sharpening: 4K: 0% · 1080p: 22% · 720p: 35% + denoise · ≤480p: 45% + denoise"
+                                        onClick={() => onUpdateDraft({ ...draft, gradeSharpenMode: "auto" })}
+                                    >
+                                        AUTO
+                                    </button>
+                                </div>
+                                <ScrubPillSlider
+                                    label="DETAIL"
+                                    value={resolvedSharpen.pct}
+                                    min={VIDEO_SHARPEN_BOUNDS.min}
+                                    max={VIDEO_SHARPEN_BOUNDS.max}
+                                    step={1}
+                                    unit="%"
+                                    defaultValue={VIDEO_SHARPEN_BOUNDS.default}
+                                    width="100%"
+                                    title="Contrast Adaptive Sharpening (cas): safe 0–60% range with auto pre-denoise on ≤720p clips (Alt+Click resets to 0%)"
+                                    onChange={(v) => onUpdateDraft({ ...draft, gradeSharpenMode: v > 0 ? "custom" : "off", gradeSharpen: v })}
+                                />
+                            </div>
+                        )}
                     </div>
                 </div>
             )}
@@ -386,6 +470,27 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                             >
                                 ↺
                             </button>
+                        </div>
+                        <div className="tpe-heading-scrim-row" role="group" aria-label="Heading backdrop scrim">
+                            <span className="tpe-kicker">SCRIM</span>
+                            <div className="tpe-nested-action-row">
+                                {HEADING_SCRIM_OPTIONS.map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        aria-pressed={headingScrim === opt.id}
+                                        className="tpe-mode-btn tpe-nested-action"
+                                        data-active={headingScrim === opt.id}
+                                        title={opt.title}
+                                        onClick={() => onUpdateDraft({
+                                            ...draft,
+                                            headingScrim: opt.id === 'soft' ? undefined : opt.id,
+                                        })}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                     </div>
                     {hasUploadedVideo && (

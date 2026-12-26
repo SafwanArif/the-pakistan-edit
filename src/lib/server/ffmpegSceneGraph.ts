@@ -1,7 +1,7 @@
 import {
     HEADING_ENTER_OFFSET_PX, HEADING_EXIT_OFFSET_PX,
     canCarryOutroAudio, clamp, frameDurationSec, frameToTime, getAudioSampleCount, rationalFromFloat, rationalToFfmpegRate,
-    resolveAudioBoundaryModes, resolveSceneFade, resolveSceneHeadingTiming, resolveVideoGrade, timeToFrame,
+    resolveAudioBoundaryModes, resolveSceneFade, resolveSceneHeadingTiming, resolveVideoGrade, resolveVideoSharpen, timeToFrame,
     type DetectedCropRect, type RationalFps, type ResolvedHeadingTiming, type TimelineScene, type VideoDraft,
 } from "@/types/news";
 import { PROGRESS_BAR_HEIGHT_PX } from "@/components/templates/VideoCard/videoCardGeometry";
@@ -22,6 +22,7 @@ interface SceneFilterContext {
     videoInputPreNormalizedFps?: boolean;
     frameCount?: number;
     sampleCount?: number;
+    audioEndSamples?: number;
     is45: boolean;
     isImage: boolean;
     srcWidth: number;
@@ -44,7 +45,7 @@ export const OV_SCALE_FLAGS = "lanczos+accurate_rnd+full_chroma_int";
 export const OVERLAY_OUTPUT_TAIL = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,settb=1/120000";
 const HDR_TONEMAP = ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
 
-/** Builds the FFmpeg `eq` color-grade filter string matching preview SVG linear/gamma/saturate 1:1. */
+/** Builds the FFmpeg `eq` colour-grade filter string matching preview SVG linear/gamma/saturate 1:1. */
 export const buildVideoGradeFilter = (
     draft: Pick<VideoDraft, "gradeGamma" | "gradeContrast" | "gradeSaturation">
 ): string => {
@@ -57,6 +58,30 @@ export const buildVideoGradeFilter = (
     return parts.length ? `,eq=${parts.join(":")}` : "";
 };
 
+/** Pre-scale `hqdn3d` denoise filter for `≤720p` clips (constant native dims, safe with dynamic 4:5 zoom). */
+export const buildVideoDenoiseFilter = (
+    draft: Pick<VideoDraft, "gradeSharpenMode" | "gradeSharpen">,
+    srcWidth?: number,
+    srcHeight?: number,
+    isImage = false
+): string => {
+    if (isImage) return "";
+    const sharpen = resolveVideoSharpen(draft, srcWidth, srcHeight);
+    return sharpen.isActive && sharpen.denoiseFilter ? `,${sharpen.denoiseFilter}` : "";
+};
+
+/** Post-scale Contrast Adaptive Sharpening (`cas`) filter applied on final `W × H` video before overlays. */
+export const buildVideoSharpenFilter = (
+    draft: Pick<VideoDraft, "gradeSharpenMode" | "gradeSharpen">,
+    srcWidth?: number,
+    srcHeight?: number,
+    isImage = false
+): string => {
+    if (isImage) return "";
+    const sharpen = resolveVideoSharpen(draft, srcWidth, srcHeight);
+    return sharpen.isActive && sharpen.casStrength > 0 ? `cas=strength=${sharpen.casStrength.toFixed(2)}` : "";
+};
+
 const snapEven = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 
 const resolve45ContainGeometry = (srcW: number, srcH: number, canvasW: number, canvasH: number) => {
@@ -67,15 +92,26 @@ const resolve45ContainGeometry = (srcW: number, srcH: number, canvasW: number, c
 };
 
 const buildScaledCropExpr = (
-    W: number, H: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, panYExpr: string, kbMulExpr = ""
+    W: number, H: number, srcW: number, srcH: number, zoomExpr: string | null, staticZFactor: number, posXExpr: string, panYExpr: string, kbMulExpr = ""
 ): string => {
-    const scalePart = zoomExpr
-        ? `scale=w='ceil(${W}*(${zoomExpr})${kbMulExpr}/2)*2':h='ceil(${H}*(${zoomExpr})${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
-        : kbMulExpr
-            ? `scale=w='ceil(${W}*${staticZFactor > 1.005 ? staticZFactor.toFixed(4) : "1"}${kbMulExpr}/2)*2':h='ceil(${H}*${staticZFactor > 1.005 ? staticZFactor.toFixed(4) : "1"}${kbMulExpr}/2)*2':eval=frame:force_original_aspect_ratio=increase:flags=lanczos`
-            : staticZFactor > 1.005
-                ? `scale=${snapEven(W * staticZFactor)}:${snapEven(H * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
-                : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos`;
+    if (zoomExpr || kbMulExpr) {
+        const aspect = Number.isFinite(srcW) && Number.isFinite(srcH) && srcW > 0 && srcH > 0 ? srcW / srcH : W / H;
+        const coverH = Math.max(H, W / aspect);
+        const coverW = coverH * aspect;
+        const zMul = zoomExpr
+            ? `(${zoomExpr})${kbMulExpr}`
+            : `${staticZFactor > 1.005 ? staticZFactor.toFixed(4) : "1"}${kbMulExpr}`;
+        const swExpr = `max(${W},ceil(${coverW.toFixed(4)}*${zMul}/2)*2)`;
+        const shExpr = `max(${H},ceil(${coverH.toFixed(4)}*${zMul}/2)*2)`;
+        const cropXExpr = `max(0,(${swExpr}-${W})*(${posXExpr}))`;
+        const cropYExpr = panYExpr === "0.5000"
+            ? `max(0,(${shExpr}-${H})/2)`
+            : `max(0,(${shExpr}-${H})*(${panYExpr}))`;
+        return `scale=w='${swExpr}':h='${shExpr}':eval=frame:flags=lanczos,crop=${W}:${H}:x='${cropXExpr}':y='${cropYExpr}'`;
+    }
+    const scalePart = staticZFactor > 1.005
+        ? `scale=${snapEven(W * staticZFactor)}:${snapEven(H * staticZFactor)}:force_original_aspect_ratio=increase:flags=lanczos`
+        : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos`;
     const cropYExpr = panYExpr === "0.5000" ? `(ih-${H})/2` : `(ih-${H})*(${panYExpr})`;
     return `${scalePart},crop=${W}:${H}:x='(iw-${W})*${posXExpr}':y='${cropYExpr}'`;
 };
@@ -460,10 +496,12 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     const vInputPad = customLoopVideoSource ? `[${customLoopVideoSource}]` : `[${mediaIdx}:${isImage ? "v" : "V"}]`;
     const cropFilter = validCrop ? `,crop=${Math.round(validCrop.width)}:${Math.round(validCrop.height)}:${Math.round(validCrop.x)}:${Math.round(validCrop.y)}:exact=1` : "";
     const gradeFilter = buildVideoGradeFilter(draft);
+    const denoiseFilter = buildVideoDenoiseFilter(draft, safeSrcW, safeSrcH, isImage);
+    const sharpenFilter = buildVideoSharpenFilter(draft, safeSrcW, safeSrcH, isImage);
     // Always setpts=PTS-STARTPTS BEFORE fps=round=near, then hard-cap at exact frameCount for zero concat drift
     const mediaPrep = isImage
         ? `fps=fps=${fpsExpr}:round=near,trim=end_frame=${frameCount},setpts=PTS-STARTPTS${gradeFilter}`
-        : `${loopTrim}setpts=PTS-STARTPTS,${ctx.videoInputPreNormalizedFps ? "" : `fps=fps=${fpsExpr}:round=near,`}trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${gradeFilter}`;
+        : `${loopTrim}setpts=PTS-STARTPTS,${ctx.videoInputPreNormalizedFps ? "" : `fps=fps=${fpsExpr}:round=near,`}trim=end_frame=${frameCount},setpts=PTS-STARTPTS${cropFilter}${srcIsHdr ? HDR_TONEMAP : ""}${denoiseFilter}${gradeFilter}`;
     const kbMulExpr = isImage ? `*(1+0.04*min(1,t/${durStr}))` : "";
 
     if (is45) {
@@ -516,7 +554,7 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
             }
         } else {
             const boxH = Math.min(H, snapEven(boxHInfo.minH));
-            const fgBox = buildScaledCropExpr(W, boxH, zoomExpr, staticZoomFactor, posXExpr, panYExpr, kbMulExpr);
+            const fgBox = buildScaledCropExpr(W, boxH, safeSrcW, safeSrcH, zoomExpr, staticZoomFactor, posXExpr, panYExpr, kbMulExpr);
 
             if (boxH < H - 2) {
                 const fgOverlayY = topYInfo.isConstant ? String(staticTopY) : `'${topYInfo.expr}'`;
@@ -552,16 +590,19 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         // Fast-path: native-resolution video at 100% zoom skips no-op Lanczos scale+crop (20-35% faster + zero resample loss)
         filters.push(`${vInputPad}${mediaPrep},setsar=1[${vLabel}]`);
     } else {
-        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, zoomExpr, staticZoomFactor, posXExpr, panYExpr, kbMulExpr)}[${vLabel}]`);
+        filters.push(`${vInputPad}${mediaPrep},${buildScaledCropExpr(W, H, safeSrcW, safeSrcH, zoomExpr, staticZoomFactor, posXExpr, panYExpr, kbMulExpr)}[${vLabel}]`);
     }
+
+    const vSharp = sharpenFilter ? `v_shp_${i}` : vLabel;
+    if (sharpenFilter) filters.push(`[${vLabel}]${sharpenFilter}[${vSharp}]`);
 
     const { inDur, outDur } = resolveSceneFade(scenes, i);
     const fadeColor = "#000000";
     const fadeParts: string[] = [];
     if (inDur > 0.01) fadeParts.push(`fade=t=in:st=0:d=${inDur.toFixed(3)}:color=${fadeColor}`);
     if (outDur > 0.01) fadeParts.push(`fade=t=out:st=${Math.max(0, dur - outDur).toFixed(3)}:d=${outDur.toFixed(3)}:color=${fadeColor}`);
-    const vFaded = fadeParts.length ? `v_fad_${i}` : vLabel;
-    if (fadeParts.length) filters.push(`[${vLabel}]${fadeParts.join(",")}[${vFaded}]`);
+    const vFaded = fadeParts.length ? `v_fad_${i}` : vSharp;
+    if (fadeParts.length) filters.push(`[${vSharp}]${fadeParts.join(",")}[${vFaded}]`);
 
     // Composite chrome/scrim underneath optional heading layer (matches preview z-index: topScrim z-6 < heading z-9)
     if (headingOverlayLabel) {
@@ -594,9 +635,18 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
         const { inAudioMode, outAudioMode } = resolveAudioBoundaryModes(
             scenes, i, Boolean(draft.enableOutro), ctx.carryOutroAudio ?? canCarryOutroAudio(draft)
         );
+        const effectiveAudioSamples = ctx.audioEndSamples !== undefined
+            && Number.isFinite(ctx.audioEndSamples)
+            && ctx.audioEndSamples > 0
+            && ctx.audioEndSamples < sampleCount
+            && !ctx.carryOutroAudio
+            ? Math.max(1, Math.round(ctx.audioEndSamples))
+            : sampleCount;
+        const audioFadeDur = effectiveAudioSamples < sampleCount ? effectiveAudioSamples / 48_000 : dur;
         const aFades = [
             `${aLoopTrim}asetpts=PTS-STARTPTS`, `aresample=48000:resampler=soxr`, `aformat=channel_layouts=stereo`,
-            ...buildAudioFadeFilters(vol, dur, inDur, outDur, inAudioMode, outAudioMode),
+            ...buildAudioFadeFilters(vol, audioFadeDur, inDur, outDur, inAudioMode, outAudioMode),
+            ...(effectiveAudioSamples < sampleCount ? [`atrim=end_sample=${effectiveAudioSamples}`] : []),
             `apad=whole_len=${sampleCount}`, `atrim=end_sample=${sampleCount}`, `asetpts=PTS-STARTPTS`,
         ];
         filters.push(`${aInputPad}${aFades.join(",")}[${aLabel}]`);

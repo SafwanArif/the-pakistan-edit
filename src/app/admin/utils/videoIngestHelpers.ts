@@ -3,7 +3,6 @@ import {
     DEFAULT_OUTRO_CTA,
     ensureUniqueSceneIds,
     getDefaultVideoFraming,
-    LEGACY_DEFAULT_OUTRO_CTA,
     resolveHookLinkedScene,
     type SourceMediaInfo,
     type SubtitleSegment,
@@ -11,6 +10,8 @@ import {
     type VideoDraft,
     type VideoFraming,
 } from "@/types/news";
+
+const LEGACY_DEFAULT_OUTRO_CTA = "FOLLOW @THEPAKISTANEDIT FOR VERIFIED INSTITUTIONAL INTELLIGENCE";
 import { sanitizeHydratedKeyframes } from "@/utils/videoKeyframes";
 import { isSafeMediaUrl } from "./domUtils";
 import { postFormDataNdjson } from "./ndjsonStream";
@@ -174,12 +175,13 @@ const sanitizeSubtitleList = (raw: unknown): SubtitleSegment[] => {
 
 /** Normalizes hydrated IndexedDB drafts by restoring missing/duplicate scenes and sorting keyframes and star cues ascending by time. */
 export const normalizeHydratedVideoDraft = (
-    savedDraft: Omit<Partial<VideoDraft>, "aspectRatio"> & { aspectRatio?: VideoAspectRatio | "1:1" },
+    savedDraft: Omit<Partial<VideoDraft>, "aspectRatio"> & { aspectRatio?: VideoAspectRatio | "1:1"; zoom?: number; posX?: number; posY?: number },
     baseDraft: VideoDraft = createDefaultVideoDraft()
 ): VideoDraft => {
+    const { zoom: legacyZoom, posX: legacyPosX, posY: legacyPosY, ...restSaved } = savedDraft;
     const draft: VideoDraft = {
         ...baseDraft,
-        ...savedDraft,
+        ...restSaved,
         aspectRatio: savedDraft.aspectRatio === "1:1" ? "16:9" : (savedDraft.aspectRatio ?? baseDraft.aspectRatio),
     };
     if (draft.videoUrl && !isSafeMediaUrl(draft.videoUrl, true)) {
@@ -197,19 +199,16 @@ export const normalizeHydratedVideoDraft = (
         ...baseDraft.defaultFramingByRatio,
         ...savedDraft.defaultFramingByRatio,
     };
-    const hasLegacyFraming = savedDraft.zoom !== undefined || savedDraft.posX !== undefined || savedDraft.posY !== undefined;
+    const hasLegacyFraming = legacyZoom !== undefined || legacyPosX !== undefined || legacyPosY !== undefined;
     if (!savedDraft.defaultFramingByRatio?.[draft.aspectRatio] && hasLegacyFraming) {
         const base = getDefaultVideoFraming(baseDraft, draft.aspectRatio);
         defaultFramingByRatio[draft.aspectRatio] = {
-            zoom: savedDraft.zoom ?? base.zoom,
-            posX: savedDraft.posX ?? base.posX,
-            posY: savedDraft.posY ?? base.posY,
+            zoom: legacyZoom ?? base.zoom,
+            posX: legacyPosX ?? base.posX,
+            posY: legacyPosY ?? base.posY,
         };
     }
     draft.defaultFramingByRatio = defaultFramingByRatio;
-    delete draft.zoom;
-    delete draft.posX;
-    delete draft.posY;
     draft.sourceFrameLogUrl = normalizeFrameLogUrl(draft.sourceFrameLogUrl);
     if (!Array.isArray(draft.scenes) || draft.scenes.length === 0) {
         draft.scenes = baseDraft.scenes;

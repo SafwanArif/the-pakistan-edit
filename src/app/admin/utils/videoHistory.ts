@@ -191,7 +191,7 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
         }
         return "CC 2 style updated";
     }
-    if (!deepEqual(prev.defaultFramingByRatio, next.defaultFramingByRatio) || prev.zoom !== next.zoom || prev.posX !== next.posX || prev.posY !== next.posY) {
+    if (!deepEqual(prev.defaultFramingByRatio, next.defaultFramingByRatio)) {
         return "Default framing updated";
     }
     if (prev.headlinePreset !== next.headlinePreset
@@ -207,9 +207,14 @@ export const describeVideoDraftDiff = (prev: VideoDraft, next: VideoDraft): stri
     if (prev.normalizeAudio !== next.normalizeAudio) return `Broadcast LUFS ${next.normalizeAudio === false ? "OFF" : "ON"}`;
     if (prev.gradeGamma !== next.gradeGamma || prev.gradeContrast !== next.gradeContrast || prev.gradeSaturation !== next.gradeSaturation) {
         const preset = getVideoGradePresetId(next);
-        if (preset === "original") return "Color grade reset";
+        if (preset === "original") return "Colour grade reset";
         if (preset === "mobile-pop") return "Grade preset → Mobile Pop";
-        return "Color grade updated";
+        return "Colour grade updated";
+    }
+    if (prev.gradeSharpenMode !== next.gradeSharpenMode || prev.gradeSharpen !== next.gradeSharpen) {
+        if ((next.gradeSharpenMode ?? "off") === "off") return "Sharpen → Off";
+        if (next.gradeSharpenMode === "auto") return "Sharpen → Auto";
+        return "Sharpen adjusted";
     }
     if (prev.enableMotion !== next.enableMotion || prev.enableLogo !== next.enableLogo
         || prev.motionWordmark !== next.motionWordmark || prev.motionText !== next.motionText
@@ -248,8 +253,8 @@ export const pushVideoHistoryEntry = (
 const RATIOS: readonly VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
 const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
     "category", "headline", "subtitle", "sourceName", "sourcePrefix", "creditName", "creditPrefix",
-    "aspectRatio", "headlinePreset", "zoom", "posX", "posY", "volume", "isMuted", "normalizeAudio",
-    "gradeGamma", "gradeContrast", "gradeSaturation",
+    "aspectRatio", "headlinePreset", "volume", "isMuted", "normalizeAudio",
+    "gradeGamma", "gradeContrast", "gradeSaturation", "gradeSharpenMode", "gradeSharpen",
     "enableOutro", "outroDuration", "outroCta", "outroPrompt", "outroKicker", "outroFiledUnder", "outroSheen", "outroSheenDirection", "outroAudioCarry", "outroAudioFade", "outroAudioDuration",
     "showSubtitles", "subtitlePosition", "subtitleFontSize", "subtitleFont", "subtitleBackdrop", "subtitleColor", "subtitleBold", "subtitleGrow", "subtitleSpeakerColor", "subtitleIgnoreSafeZone", "subtitleTranslation",
     "enableMotion", "enableLogo", "motionWordmark", "motionText", "showProgressBar", "progressBarAnchor",
@@ -258,6 +263,7 @@ const REVERTABLE_SCALAR_KEYS: readonly (keyof VideoDraft)[] = [
 ];
 const SCENE_KEY_MAP = {
     title: true, subtitle: true, duration: true, mediaType: true, mediaUrl: true, mediaName: true, mediaDuration: true,
+    mediaWidth: true, mediaHeight: true,
     sourceName: true, creditName: true, clipStartOffset: true, exportLoopAnchorOffset: true, hookSourceSceneId: true, fadeOut: true, fadeOutPreset: true,
     fadeIn: true, fadeInPreset: true, showSubtitles: true, shareHookText: true, muteAudio: true, hidden: true,
     headingStart: true, headingEnd: true, headingTransition: true, subtitles: true, secondarySubtitles: true,

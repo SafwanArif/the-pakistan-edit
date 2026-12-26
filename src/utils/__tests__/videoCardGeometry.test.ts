@@ -14,6 +14,7 @@ import {
     hasVerticalPanSlack,
     resolvePresetLayout,
     sanitizeAspect,
+    shouldHide45HeadingScrim,
 } from "@/components/templates/VideoCard/videoCardGeometry";
 
 describe("videoCardGeometry — single-source framing & ambient crop parity", () => {
@@ -253,5 +254,27 @@ describe("videoCardGeometry — single-source framing & ambient crop parity", ()
         // computeActiveCropMediaBox ignores non-finite crop metrics
         const safeBox = computeActiveCropMediaBox(0, 0, 100, 100, 50, 50, Number.NaN, 100, { x: 0, y: 0, width: 50, height: 50 });
         expect(safeBox).toEqual({ left: 0, top: 0, width: 100, height: 100, originX: 50, originY: 50 });
+    });
+
+    it("shouldHide45HeadingScrim suppresses only 4:5 SOFT letterboxed top/bottom zones", () => {
+        // OFF always hides regardless of ratio/bar height
+        expect(shouldHide45HeadingScrim(false, "off", "bottom", 0, 0, 0)).toBe(true);
+        expect(shouldHide45HeadingScrim(true, "off", "center", 0, 400, 400)).toBe(true);
+        // Non-4:5 and CENTER never suppress
+        expect(shouldHide45HeadingScrim(false, "soft", "bottom", 0, 0, 600)).toBe(false);
+        expect(shouldHide45HeadingScrim(true, "soft", "center", 0, 400, 400)).toBe(false);
+        // DEEP always renders even over deep letterbox bars
+        expect(shouldHide45HeadingScrim(true, "deep", "bottom", 0, 0, 500)).toBe(false);
+        expect(shouldHide45HeadingScrim(true, "deep", "top", 0, 500, 0)).toBe(false);
+        // 4:5 full-bleed bottom/top keep SOFT scrim visible
+        expect(shouldHide45HeadingScrim(true, "soft", "bottom", 0, 0, 0)).toBe(false);
+        expect(shouldHide45HeadingScrim(true, "soft", "top", 0, 0, 0)).toBe(false);
+        // 4:5 letterbox >= 340px suppresses SOFT scrim unless offsetY pushes headline toward footage
+        expect(shouldHide45HeadingScrim(true, "soft", "bottom", 0, 0, 340)).toBe(true);
+        expect(shouldHide45HeadingScrim(true, "soft", "bottom", 40, 0, 360)).toBe(false);
+        expect(shouldHide45HeadingScrim(true, "soft", "bottom", 40, 0, 380)).toBe(true);
+        expect(shouldHide45HeadingScrim(true, "soft", "top", 0, 340, 0)).toBe(true);
+        expect(shouldHide45HeadingScrim(true, "soft", "top", -40, 360, 0)).toBe(false);
+        expect(shouldHide45HeadingScrim(true, "soft", "top", -40, 380, 0)).toBe(true);
     });
 });

@@ -4,6 +4,7 @@ import { resolveBoundaryCut } from "../../components/templates/VideoCard/avSyncH
 import { getNextCutMediaTarget, shouldUseStandbyDeck } from "../../components/templates/VideoCard/dualDeckHelpers";
 import {
     addSecondaryTrackForScope,
+    buildSrtContent,
     buildTimelineSrtContent,
     collectSourceSrtExports,
     collectTimelineSrtExports,
@@ -254,7 +255,7 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         expect(ojChunks[0]!.text).toBe("Look at us.");
 
         // Ratio-aware horizontal safe margins and custom B-roll/photo subtitle suppression
-        expect(getSubtitleHorizontalMargins("4:5")).toEqual({ left: 140, right: 140 });
+        expect(getSubtitleHorizontalMargins("4:5")).toEqual({ left: 110, right: 110 });
         expect(getSubtitleHorizontalMargins("16:9")).toEqual({ left: 96, right: 96 });
         expect(getSubtitleHorizontalMargins("9:16")).toEqual({ left: 60, right: 140 });
         expect(getSubtitleHorizontalMargins("9:16", true)).toEqual({ left: 60, right: 60 });
@@ -1039,8 +1040,8 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             false,
             10
         )!;
-        expect(ass).toContain("Style: Secondary,Noto Nastaliq Urdu,105,&H0068B04E,&H0068B04E,&HB8000000,&H66000000,-1,0,0,0,100,100,0.4,0,1,0.6,1.5,2,150,150,");
-        expect(ass).toContain("Style: SecondaryTranslation,Plus Jakarta Sans Medium,53,&H00FFFFFF,&H00FFFFFF,&HB8000000,&H66000000,0,0,0,0,100,100,0.4,0,1,0.6,1.5,8,150,150,");
+        expect(ass).toContain("Style: Secondary,Noto Nastaliq Urdu,105,&H0068B04E,&H0068B04E,&HB8000000,&H66000000,-1,0,0,0,100,100,0.4,0,1,0.6,1.5,2,120,120,");
+        expect(ass).toContain("Style: SecondaryTranslation,Plus Jakarta Sans Medium,53,&H00FFFFFF,&H00FFFFFF,&HB8000000,&H66000000,0,0,0,0,100,100,0.4,0,1,0.6,1.5,8,120,120,");
         expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,Secondary,,0,0,0,,");
         expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,SecondaryTranslation,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Don't go anywhere, beloved");
 
@@ -1085,5 +1086,114 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         expect(preserved.secondarySubtitles?.font).toBe("noto-arabic");
         expect(preserved.secondarySubtitles?.color).toBe("white");
         expect(preserved.secondarySubtitles?.bold).toBe(false);
+    });
+
+    it("does not clone Urdu CC 1 font/colour/bold overrides onto a new CC 2 track so English defaults stay clean", () => {
+        const urduPrimary = makeDraft({
+            aspectRatio: "4:5",
+            subtitlePosition: "high",
+            subtitleOffsetYByRatio: { "4:5": 16 },
+            subtitleFontSize: 42,
+            subtitleBackdrop: "shadow",
+            subtitleFont: "noto-nastaliq",
+            subtitleColor: "green",
+            subtitleBold: true,
+            subtitles: [{ id: "u1", start: 1, end: 3.5, text: "رِل جاواں پنجابیاں دے نال" }],
+        });
+        const newSec = createSecondarySubtitleTrackFromPrimary(urduPrimary, [
+            { id: "c2-1", start: 1, end: 3.5, text: "" },
+        ]);
+        expect(newSec.font).toBeUndefined();
+        expect(newSec.color).toBeUndefined();
+        expect(newSec.bold).toBeUndefined();
+        expect(newSec.position).toBe("high");
+        expect(newSec.fontSize).toBe(42);
+        expect(newSec.backdrop).toBe("shadow");
+
+        const resolvedSec = getSecondarySubtitleTrack({ ...urduPrimary, secondarySubtitles: newSec })!;
+        expect(resolvedSec.isUrduTrack).toBe(false);
+        expect(resolvedSec.font).toBe("plus-jakarta");
+        expect(resolvedSec.color).toBe("white");
+        expect(resolvedSec.bold).toBe(false);
+    });
+
+    it("exports separate timeline and source translation .SRT files and counts them accurately", () => {
+        const segs: SubtitleSegment[] = [
+            { id: "u1", start: 1, end: 3, text: "پہلی سطر", translation: "First line" },
+            { id: "u2", start: 3, end: 5, text: "دوسری سطر" },
+            { id: "u3", start: 5, end: 7, text: "تیسری سطر", translation: "Third line" },
+        ];
+        expect(buildSrtContent(segs, { translationOnly: true })).toBe(
+            "1\n00:00:01,000 --> 00:00:03,000\nFirst line\n\n2\n00:00:05,000 --> 00:00:07,000\nThird line\n"
+        );
+
+        const noTrDraft = makeDraft({
+            videoName: "demo.mp4",
+            videoDuration: 20,
+            scenes: [{ id: "s1", title: "Story", duration: 10, clipStartOffset: 0 }],
+            subtitles: [{ id: "e1", start: 1, end: 3, text: "Hello" }],
+        });
+        expect(getSubtitleTrackPresence(noTrDraft)).toEqual({
+            hasPrimary: true,
+            hasSecondary: false,
+            timelineFileCount: 1,
+            sourceFileCount: 1,
+        });
+        expect(collectTimelineSrtExports(noTrDraft).every((f) => !f.isTranslation)).toBe(true);
+        expect(collectSourceSrtExports(noTrDraft).every((f) => !f.isTranslation)).toBe(true);
+
+        const dualDraft = makeDraft({
+            videoName: "imran.mp4",
+            videoDuration: 20,
+            scenes: [
+                { id: "s1", title: "Story", duration: 10, clipStartOffset: 1 },
+                {
+                    id: "s2",
+                    title: "Custom",
+                    duration: 5,
+                    mediaType: "video",
+                    mediaUrl: "/api/video/ingest?id=media-custom.mp4",
+                    mediaDuration: 8,
+                    clipStartOffset: 0,
+                    subtitles: [{ id: "cs1", start: 0, end: 2, text: "شاباش", translation: "Bravo" }],
+                },
+            ],
+            subtitles: [{ id: "c1", start: 1, end: 4, text: "English CC1" }],
+            secondarySubtitles: {
+                enabled: true,
+                subtitles: segs,
+            },
+        });
+        expect(buildTimelineSrtContent(dualDraft, "secondary", { translationOnly: true })).toBe(
+            "1\n00:00:00,000 --> 00:00:02,000\nFirst line\n\n2\n00:00:04,000 --> 00:00:06,000\nThird line\n"
+        );
+        expect(getSubtitleTrackPresence(dualDraft)).toEqual({
+            hasPrimary: true,
+            hasSecondary: true,
+            timelineFileCount: 4,
+            sourceFileCount: 5,
+        });
+
+        const timelineFiles = collectTimelineSrtExports(dualDraft);
+        expect(timelineFiles.map((f) => f.filename)).toEqual([
+            "imran-cc1.srt",
+            "imran-cc1-translation.srt",
+            "imran-cc2.srt",
+            "imran-cc2-translation.srt",
+        ]);
+        expect(timelineFiles.filter((f) => f.isTranslation).map((f) => f.filename)).toEqual([
+            "imran-cc1-translation.srt",
+            "imran-cc2-translation.srt",
+        ]);
+
+        const sourceFiles = collectSourceSrtExports(dualDraft);
+        expect(sourceFiles.map((f) => f.filename)).toEqual([
+            "imran-cc1-source.srt",
+            "imran-cc2-source.srt",
+            "imran-cc2-translation-source.srt",
+            "imran-scene2-source.srt",
+            "imran-scene2-translation-source.srt",
+        ]);
+        expect(sourceFiles.find((f) => f.filename === "imran-scene2-translation-source.srt")?.content).toContain("Bravo");
     });
 });

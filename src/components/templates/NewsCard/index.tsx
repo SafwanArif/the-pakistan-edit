@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { clamp, getSlideCount, type Draft } from "@/types/news";
+import { clamp, getSlideCount, resolveHeadingScrim, type Draft } from "@/types/news";
 import { OMNI_CONFIG, type Platform } from "@/config/omnichannel";
 import { getEffectiveSlideAsset } from "@/app/admin/utils/dataAccessors";
 import { AssetLayer } from "./AssetLayer";
@@ -38,6 +38,8 @@ export const NewsCard: React.FC<NewsCardProps> = ({ draft, step = 1, platform = 
     const photoPrefix = asset.creditPrefix || "PHOTO:";
     const photoText = asset.imageCredit || "";
     const dimensions = OMNI_CONFIG[platform] ?? OMNI_CONFIG.instagram;
+    const scrimMode = resolveHeadingScrim(asset.scrim);
+    const hasScrim = Boolean(asset.image?.trim()) && scrimMode !== "off";
 
     const progressBars = (
         <div aria-hidden="true" className="tpe-flex-row tpe-news-progress">
@@ -63,9 +65,10 @@ export const NewsCard: React.FC<NewsCardProps> = ({ draft, step = 1, platform = 
             data-slide-type={type}
             data-platform={platform}
             data-step={safeStep}
+            data-scrim-active={hasScrim ? "true" : undefined}
             style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px` } as React.CSSProperties}
         >
-            {/* 1. Background Layer (scrimmed) */}
+            {/* 1. Background Layer */}
             <div className="tpe-full-absolute">
                 <AssetLayer
                     bgImage={asset.image || ""}
@@ -79,6 +82,8 @@ export const NewsCard: React.FC<NewsCardProps> = ({ draft, step = 1, platform = 
                     containerHeight={dimensions.height}
                 />
             </div>
+
+            {hasScrim && <div aria-hidden="true" className="tpe-news-scrim" data-scrim={scrimMode} />}
 
             {/* 2. Branding Layer */}
             {type === 'bulletin' ? (

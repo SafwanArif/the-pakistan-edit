@@ -1,12 +1,12 @@
 import JSZip from "jszip";
 import {
-    type VideoDraft, type VideoAspectRatio, EXPORT_MAX_SCENE_DURATION_SEC, getDefaultVideoFraming, getVideoHeadingOffsetY, getVideoHeadingPreset, interpolateKeyframe,
+    type VideoDraft, type VideoAspectRatio, EXPORT_MAX_SCENE_DURATION_SEC, getDefaultVideoFraming, getVideoHeadingOffsetY, getVideoHeadingPreset, getVideoHeadingScrim, interpolateKeyframe,
     isSharedReHookScene, getOutroSheenTime, downloadBlob, rationalToFloat, resolveEffectiveSceneMedia, resolveExportRationalFps,
     resolveQuantizedExportTimeline, resolveRationalFps, resolveSceneHeadingTiming,
 } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
-import { compute45FrameLayout, getInitialMediaAspect } from "@/components/templates/VideoCard/videoCardGeometry";
+import { compute45FrameLayout, getInitialMediaAspect, shouldHide45HeadingScrim } from "@/components/templates/VideoCard/videoCardGeometry";
 import { sanitize, getAnchorKeyword } from "./textUtils";
 import { createDomCaptureSession } from "./domCaptureSession";
 import { assertNotAborted, setExportStatus, type ExportStatusCallback } from "./exportStatus";
@@ -112,7 +112,7 @@ export const runVideoOverlayExport = async (
     onStatus: ExportStatusCallback,
     signal?: AbortSignal
 ) => {
-    setExportStatus(onStatus, { status: "Initializing Institutional Overlay Pipeline...", percent: 2 });
+    setExportStatus(onStatus, { status: "Initialising Institutional Overlay Pipeline...", percent: 2 });
     const aspectRatios: VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
     const zip = new JSZip();
 
@@ -178,6 +178,7 @@ export const runVideoMP4Export = async (
     } = resolveQuantizedExportTimeline(draft, exportFps, EXPORT_MAX_SCENE_DURATION_SEC);
     const headingPreset = getVideoHeadingPreset(rippledDraft, rippledDraft.aspectRatio);
     const headingOffsetY = getVideoHeadingOffsetY(rippledDraft, rippledDraft.aspectRatio);
+    const headingScrim = getVideoHeadingScrim(rippledDraft);
     const motionFlags = resolveExportMotionFlags(rippledDraft);
 
     assertNotAborted(signal);
@@ -245,11 +246,17 @@ export const runVideoMP4Export = async (
                 const resolvedCredit = s.creditName || draft.creditName || "";
                 const sceneStart = sceneBounds[i]!.start;
                 const effMedia = resolveEffectiveSceneMedia(scenes, s);
-                const sceneTopScrimHidden = rippledDraft.aspectRatio === "4:5" && rippledDraft.enableAmbientBlur !== false && compute45FrameLayout(
+                const is45Export = rippledDraft.aspectRatio === "4:5";
+                const sceneLayout45 = is45Export ? compute45FrameLayout(
                     { width, height },
                     getInitialMediaAspect(effMedia.mediaUrl ? { ...rippledDraft, cropBlackBars: false } : rippledDraft),
                     rippledDraft.keyframes?.length ? interpolateKeyframe(rippledDraft.keyframes, sceneStart, getDefaultVideoFraming(rippledDraft, "4:5")) : getDefaultVideoFraming(rippledDraft, "4:5")
-                ).topY > 2;
+                ) : null;
+                const sceneTopScrimHidden = is45Export && rippledDraft.enableAmbientBlur !== false && (sceneLayout45?.topY ?? 0) > 2;
+                const sceneHeadingScrimHidden = shouldHide45HeadingScrim(
+                    is45Export, headingScrim, headingPreset, headingOffsetY,
+                    sceneLayout45?.topY ?? 0, sceneLayout45?.botInset ?? 0
+                );
                 const headingTiming = resolveSceneHeadingTiming(s);
                 const hasHeadingCopy = Boolean((textScene.title || "").trim() || (textScene.subtitle || "").trim());
                 const splitHeading = headingTiming.isTimed && hasHeadingCopy;
@@ -258,7 +265,7 @@ export const runVideoMP4Export = async (
                     ? JSON.stringify(["chrome", resolvedSource, resolvedCredit, draft.category || "", sceneTopScrimHidden])
                     : JSON.stringify([
                         textScene.title || "", textScene.subtitle || "", resolvedSource, resolvedCredit,
-                        draft.category || "", headingPreset, headingOffsetY, sceneTopScrimHidden,
+                        draft.category || "", headingPreset, headingOffsetY, headingScrim, sceneTopScrimHidden, sceneHeadingScrimHidden,
                     ]);
                 let uniqueIdx = overlayIndexByKey.get(cacheKey);
                 if (uniqueIdx === undefined) {
@@ -283,7 +290,7 @@ export const runVideoMP4Export = async (
                 overlayMap.push(uniqueIdx);
 
                 if (splitHeading) {
-                    const hdKey = JSON.stringify(["heading", textScene.title || "", textScene.subtitle || "", headingPreset, headingOffsetY]);
+                    const hdKey = JSON.stringify(["heading", textScene.title || "", textScene.subtitle || "", headingPreset, headingOffsetY, headingScrim, sceneHeadingScrimHidden]);
                     let hIdx = headingOverlayIndexByKey.get(hdKey);
                     if (hIdx === undefined) {
                         const hdBlob = await captureOverlay(

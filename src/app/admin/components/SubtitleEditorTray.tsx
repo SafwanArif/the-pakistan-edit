@@ -42,6 +42,33 @@ const SUBTITLE_BACKDROP_ENTRIES = Object.entries(SUBTITLE_BACKDROP_OPTIONS) as [
 const SUBTITLE_COLOR_ENTRIES = Object.entries(SUBTITLE_COLOR_OPTIONS) as [SubtitleColorId, { label: string; cssColor: string }][];
 const EMPTY_SUBTITLES: SubtitleSegment[] = [];
 
+const applyTrackLanguageStyle = (
+    targetDraft: VideoDraft,
+    track: SubtitleTrackId,
+    mode: TranscribeLanguageMode
+): VideoDraft => {
+    if (track === "secondary") {
+        const sec = targetDraft.secondarySubtitles;
+        if (!sec) return targetDraft;
+        if (mode === "en") {
+            if (!isUrduFontId(sec.font)) return targetDraft;
+            return { ...targetDraft, secondarySubtitles: { ...sec, font: "plus-jakarta", color: "white", bold: false } };
+        }
+        const nextFont = isUrduFontId(sec.font) ? sec.font : "noto-nastaliq";
+        if (sec.font === nextFont && sec.color === "green" && sec.bold === true) return targetDraft;
+        return { ...targetDraft, secondarySubtitles: { ...sec, font: nextFont, color: "green", bold: true } };
+    }
+    if (mode === "en") {
+        if (!isUrduFontId(targetDraft.subtitleFont)) return targetDraft;
+        return { ...targetDraft, subtitleFont: "plus-jakarta", subtitleColor: "white", subtitleBold: false };
+    }
+    const nextFont = isUrduFontId(targetDraft.subtitleFont) ? targetDraft.subtitleFont : "noto-nastaliq";
+    if (targetDraft.subtitleFont === nextFont && targetDraft.subtitleColor === "green" && targetDraft.subtitleBold === true) {
+        return targetDraft;
+    }
+    return { ...targetDraft, subtitleFont: nextFont, subtitleColor: "green", subtitleBold: true };
+};
+
 type TrackStylePatch = {
     enabled?: boolean;
     position?: SubtitlePosition;
@@ -105,7 +132,13 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     const scopedHasTranslations = hasTranslationsInSubtitles(subtitles);
     const defaultLang: TranscribeLanguageMode = (scopedIsUrdu || (canSkipCc1 && !hasUrduScriptInSubtitles(scopedPrimarySubs))) ? "ur" : "en";
     const activeLang: TranscribeLanguageMode = langByTrack[activeTrack] ?? defaultLang;
-    const setActiveLang = (mode: TranscribeLanguageMode) => setLangByTrack((prev) => ({ ...prev, [activeTrack]: mode }));
+    const setActiveLang = (mode: TranscribeLanguageMode) => {
+        setLangByTrack((prev) => ({ ...prev, [activeTrack]: mode }));
+        if (subtitles.length === 0) {
+            const styled = applyTrackLanguageStyle(draft, activeTrack, mode);
+            if (styled !== draft) onChange(styled);
+        }
+    };
     const langCluster = (
         <div role="group" aria-label="Transcription language" className="tpe-mode-cluster tpe-sub-cluster">
             {TRANSCRIBE_LANGUAGE_OPTIONS.map((opt) => {
@@ -152,8 +185,26 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     const srtPop = useNativePopover();
     const srtMenuRef = useRef<HTMLDivElement>(null);
     useEffect(() => () => { if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current); }, []);
+    const copyTextToClipboard = (text: string) => {
+        try {
+            void navigator.clipboard?.writeText(text)
+                ?.then(() => {
+                    dispatch({ type: "SET_COPIED", copied: true });
+                    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = setTimeout(() => dispatch({ type: "SET_COPIED", copied: false }), 1200);
+                })
+                ?.catch(() => {});
+        } catch { /* clipboard unavailable on insecure LAN origins */ }
+        hidePopover(srtMenuRef.current);
+    };
 
-    const patchActiveSubtitles = (nextSubs: SubtitleSegment[], enableTrack = false) => {
+    const patchActiveSubtitles = (nextSubs: SubtitleSegment[], enableTrack = false, preferredLang?: TranscribeLanguageMode) => {
+        const finalizeTrackDraft = (nextDraft: VideoDraft): VideoDraft => {
+            const withLang = preferredLang && !(preferredLang === "en" && hasUrduScriptInSubtitles(nextSubs))
+                ? applyTrackLanguageStyle(nextDraft, activeTrack, preferredLang)
+                : nextDraft;
+            return applyUrduDefaultsIfTransitioned(withLang, activeTrack, subtitles, nextSubs);
+        };
         if (activeCustomEntry) {
             const targetIdx = activeCustomEntry.idx;
             const targetScene = scenes[targetIdx];
@@ -172,7 +223,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                     ? { secondarySubtitles: enableTrack ? { ...baseSec, enabled: true } : baseSec }
                     : (enableTrack ? { showSubtitles: true } : {})),
             };
-            onChange(applyUrduDefaultsIfTransitioned(nextDraft, activeTrack, subtitles, nextSubs));
+            onChange(finalizeTrackDraft(nextDraft));
             return;
         }
         if (activeTrack === "secondary") {
@@ -187,14 +238,14 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                     ...(enableTrack ? { enabled: true } : {}),
                 },
             };
-            onChange(applyUrduDefaultsIfTransitioned(nextDraft, activeTrack, subtitles, nextSubs));
+            onChange(finalizeTrackDraft(nextDraft));
         } else {
             const nextDraft: VideoDraft = {
                 ...draft,
                 subtitles: nextSubs,
                 ...(enableTrack ? { showSubtitles: true } : {}),
             };
-            onChange(applyUrduDefaultsIfTransitioned(nextDraft, activeTrack, subtitles, nextSubs));
+            onChange(finalizeTrackDraft(nextDraft));
         }
     };
 
@@ -266,7 +317,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
             end: seg.end,
             text: "",
         }));
-        patchActiveSubtitles(cloned, true);
+        patchActiveSubtitles(cloned, true, activeLang);
         dispatch({ type: "SET_PANEL", panel: "lines" });
         if (cloned[0]) dispatch({ type: "SET_FOCUS_ROW", rowId: cloned[0].id });
     };
@@ -757,7 +808,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                             onClick={() => dispatch({ type: "TOGGLE_PANEL", panel: "style" })}
                             className="tpe-mode-btn tpe-nested-action"
                             data-active={effectiveSubPanel === 'style'}
-                            title="Caption on/off, placement, font, backdrop, size, speaker color & transcript export"
+                            title="Caption on/off, placement, font, backdrop, size, speaker colour & transcript export"
                         >
                             {showSubtitles ? "STYLE" : "STYLE · OFF"}
                         </button>
@@ -934,7 +985,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                                 B
                             </button>
 
-                            <div role="group" aria-label="Caption text color" className="tpe-flex-row tpe-sub-swatches" title="Caption text color (P. logo brand palette)">
+                            <div role="group" aria-label="Caption text colour" className="tpe-flex-row tpe-sub-swatches" title="Caption text colour (P. logo brand palette)">
                                 {SUBTITLE_COLOR_ENTRIES.map(([colorId, opt]) => {
                                     const active = trackData.color === colorId;
                                     return (
@@ -986,7 +1037,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                                 onClick={() => patchActiveStyle({ speakerColor: !speakerColorOn })}
                                 className="tpe-sub-chip"
                                 data-active={speakerColorOn}
-                                title="Toggle Speaker 2 contrast accent color"
+                                title="Toggle Speaker 2 contrast accent colour"
                             >
                                 S2
                                 {speakerColorOn && (
@@ -1041,21 +1092,20 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                                     type="button"
                                     role="menuitem"
                                     className="tpe-mode-btn tpe-sub-srt-item"
-                                    onClick={() => {
-                                        try {
-                                            void navigator.clipboard?.writeText(subtitles.map((s) => s.text).join(' '))
-                                                ?.then(() => {
-                                                    dispatch({ type: "SET_COPIED", copied: true });
-                                                    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-                                                    copyTimerRef.current = setTimeout(() => dispatch({ type: "SET_COPIED", copied: false }), 1200);
-                                                })
-                                                ?.catch(() => {});
-                                        } catch { /* clipboard unavailable on insecure LAN origins */ }
-                                        hidePopover(srtMenuRef.current);
-                                    }}
+                                    onClick={() => copyTextToClipboard(subtitles.map((s) => s.text).join(" "))}
                                 >
                                     Copy Transcript
                                 </button>
+                                {scopedHasTranslations && (
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="tpe-mode-btn tpe-sub-srt-item"
+                                        onClick={() => copyTextToClipboard(subtitles.map((s) => s.translation?.trim()).filter(Boolean).join(" "))}
+                                    >
+                                        Copy Translation
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     role="menuitem"
@@ -1064,6 +1114,16 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                                 >
                                     Export Timeline .SRT
                                 </button>
+                                {scopedHasTranslations && (
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="tpe-mode-btn tpe-sub-srt-item"
+                                        onClick={() => { downloadSrtFile(draft, activeTrack, { translationOnly: true }); hidePopover(srtMenuRef.current); }}
+                                    >
+                                        Export Translation .SRT
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     role="menuitem"
@@ -1072,6 +1132,16 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                                 >
                                     Export Source .SRT
                                 </button>
+                                {scopedHasTranslations && (
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="tpe-mode-btn tpe-sub-srt-item"
+                                        onClick={() => { downloadSourceSrtFile(draft, activeTrack, activeCustomScene?.id ?? null, { translationOnly: true }); hidePopover(srtMenuRef.current); }}
+                                    >
+                                        Export Translation Source .SRT
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     role="menuitem"
@@ -1200,7 +1270,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                                     >
                                         B
                                     </button>
-                                    <div role="group" aria-label="Translation text color" className="tpe-flex-row tpe-sub-swatches" title="Translation text color">
+                                    <div role="group" aria-label="Translation text colour" className="tpe-flex-row tpe-sub-swatches" title="Translation text colour">
                                         {SUBTITLE_COLOR_ENTRIES.map(([colorId, opt]) => {
                                             const active = trStyle.color === colorId;
                                             return (

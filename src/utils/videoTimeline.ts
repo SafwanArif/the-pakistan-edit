@@ -327,14 +327,40 @@ export const stepTimelineToNativeFrame = (draft: VideoDraft, timelineTime: numbe
     const fps = resolveNativeFrameFps(draft);
 
     const { scene, isOutro, sceneIndex } = getActiveSceneAtTime(draft, safeTime);
-    const hasCustomMedia = resolveEffectiveSceneMedia(draft.scenes, scene).isCustomVideo;
-    if (!isOutro && scene && !hasCustomMedia && scene.mediaType !== "image") {
-        const spans = getSceneMediaSpans(draft.scenes || []);
-        const sp = spans[sceneIndex];
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    const sp = !isOutro && scene ? spans[sceneIndex] : undefined;
+
+    if (delta === 0) {
         if (sp) {
-            const clipDur = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
-            return stepMasterSceneFrame(draft, spans, sp, safeTime, delta, fps, clipDur, maxT);
+            if (Math.abs(safeTime - sp.start) <= 0.002) return clamp(sp.start, 0, maxT);
+            if (Math.abs(safeTime - sp.end) <= 0.002) return clamp(sp.end, 0, maxT);
+        } else if (isOutro) {
+            const lastVis = findSceneSpanAtTime(spans, Number.POSITIVE_INFINITY);
+            if (lastVis && Math.abs(safeTime - lastVis.end) <= 0.002) return clamp(lastVis.end, 0, maxT);
         }
+    }
+
+    const hasCustomMedia = resolveEffectiveSceneMedia(draft.scenes, scene).isCustomVideo;
+    if (sp && scene && !hasCustomMedia && scene.mediaType !== "image") {
+        const clipDur = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
+        return stepMasterSceneFrame(draft, spans, sp, safeTime, delta, fps, clipDur, maxT);
+    }
+    if (sp && scene && hasCustomMedia) {
+        if (delta < 0 && safeTime <= sp.start + 1e-5) {
+            const prev = findAdjacentVisibleSpan(spans, sp.idx, -1);
+            if (!prev) return sp.start;
+            const prevSc = draft.scenes?.[prev.idx];
+            if (!resolveEffectiveSceneMedia(draft.scenes, prevSc).isCustomVideo && prevSc?.mediaType !== "image") {
+                const clipDur = draft.sourceFrameIndex?.duration || draft.videoDuration || 0;
+                return stepMasterSceneFrame(draft, spans, prev, Math.max(prev.start, prev.end - 1e-5), delta, fps, clipDur, maxT, false);
+            }
+            return clamp(prev.start + nudgeTimeToFrame(Math.max(0, prev.end - prev.start), delta, fps), prev.start, prev.end);
+        }
+        const local = Math.max(0, safeTime - sp.start);
+        const nextTime = sp.start + nudgeTimeToFrame(local, delta, fps);
+        if (delta > 0 && nextTime >= sp.end - 1e-6) return clamp(sp.end, 0, maxT);
+        if (delta < 0 && nextTime < sp.start - 1e-6) return sp.start;
+        return clamp(nextTime, 0, maxT);
     }
     return clamp(nudgeTimeToFrame(safeTime, delta, fps), 0, maxT);
 };

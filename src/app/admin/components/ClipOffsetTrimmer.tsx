@@ -4,13 +4,23 @@ import React, { useState } from "react";
 import Image from "next/image";
 import {
     clamp, formatCentisecondTimecode, formatTimecode, parseTimeInput,
-    quantizeToFrame, rationalFromFloat, stepFrame, type SourceFrameIndex,
+    rationalFromFloat, rationalToFloat, stepFrame, stepSubFrame, type SourceFrameIndex,
 } from "@/types/news";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
-type NudgeSpec = readonly [label: string, kind: 'frame' | 'sec', delta: number, title: string];
+type NudgeSpec = readonly [label: string, kind: 'frame' | 'subframe', delta: number, title: string];
 
 const roundUs = (v: number): number => Math.round(v * 1_000_000) / 1_000_000;
+
+const formatExactTimeTooltip = (sec: number, fpsFloat: number, label: string): string => {
+    const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    const mins = Math.floor(safe / 60);
+    const rem = safe - mins * 60;
+    const remStr = rem.toFixed(3).padStart(6, '0');
+    const exactFrames = (safe * fpsFloat).toFixed(2);
+    const fpsStr = Number.isInteger(fpsFloat) ? String(fpsFloat) : fpsFloat.toFixed(3);
+    return `${String(mins).padStart(2, '0')}:${remStr}s (${exactFrames}f @ ${fpsStr}fps) — ${label}`;
+};
 
 /** Shared Hook / Re-Hook glyph using the native Segoe UI Emoji PNG for desktop/mobile parity. */
 export const HookGlyph: React.FC<{ role: 'hook' | 'rehook'; className?: string }> = ({ role, className }) => (
@@ -56,6 +66,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     const safeDuration = Number.isFinite(sceneDuration) && sceneDuration > 0 ? sceneDuration : 2;
     const safeFrameStep = Number.isFinite(frameStepSec) && frameStepSec > 0 ? frameStepSec : 1 / 30;
     const rationalFps = rationalFromFloat(1 / safeFrameStep, 30);
+    const fpsFloat = rationalToFloat(rationalFps);
+    const quarterMs = ((1000 / fpsFloat) / 4).toFixed(1);
     const isHook = mode === 'hook' || mode === 'rehook';
 
     const currentEnd = roundUs(safeMediaStart + safeDuration);
@@ -71,8 +83,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed === null) return;
-            const snapped = quantizeToFrame(parsed, rationalFps, sourceFrameIndex);
-            if (Math.abs(snapped - safeOffset) > 0.0005) onSetOffset(sceneIdx, roundUs(snapped), true);
+            const next = Math.max(0, roundUs(parsed));
+            if (Math.abs(next - safeOffset) > 0.0005) onSetOffset(sceneIdx, next, true);
         },
     });
     const endBuffered = useBufferedInput({
@@ -80,14 +92,19 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
         onCommit: (raw) => {
             const parsed = parseTimeInput(raw);
             if (parsed === null || !onSetSceneDuration) return;
-            const snappedEnd = quantizeToFrame(parsed, rationalFps, sourceFrameIndex);
-            const nextDur = clamp(roundUs(snappedEnd - safeMediaStart), 2, maxDuration);
+            const nextDur = clamp(roundUs(parsed - safeMediaStart), 2, maxDuration);
             if (Math.abs(nextDur - safeDuration) > 0.0005) onSetSceneDuration(sceneIdx, nextDur, true);
         },
     });
 
-    const negNudges: readonly NudgeSpec[] = [['-1s', 'sec', -1, 'Nudge -1s'], ['‹', 'frame', -1, 'Nudge -1 frame']];
-    const posNudges: readonly NudgeSpec[] = [['›', 'frame', 1, 'Nudge +1 frame'], ['+1s', 'sec', 1, 'Nudge +1s']];
+    const negNudges: readonly NudgeSpec[] = [
+        ['‹', 'frame', -1, 'Nudge -1 frame (snaps video & audio to native frame)'],
+        ['-¼', 'subframe', -1, `Audio micro-nudge -¼ frame (~${quarterMs}ms)`],
+    ];
+    const posNudges: readonly NudgeSpec[] = [
+        ['+¼', 'subframe', 1, `Audio micro-nudge +¼ frame (~${quarterMs}ms)`],
+        ['›', 'frame', 1, 'Nudge +1 frame (snaps video & audio to native frame)'],
+    ];
 
     const renderNudges = (
         nudges: readonly NudgeSpec[],
@@ -106,8 +123,8 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                 className="tpe-asset-btn tpe-offset-nudge-btn"
                 onClick={() => {
                     const next = kind === 'frame'
-                        ? clamp(stepFrame(currentVal, delta, rationalFps, sourceFrameIndex), minVal, maxVal)
-                        : clamp(quantizeToFrame(currentVal + delta, rationalFps, sourceFrameIndex), minVal, maxVal);
+                        ? clamp(roundUs(stepFrame(currentVal, delta, rationalFps, sourceFrameIndex)), minVal, maxVal)
+                        : clamp(roundUs(stepSubFrame(currentVal, delta, rationalFps, 4)), minVal, maxVal);
                     if (Math.abs(next - currentVal) > 1e-7) onStep(next);
                 }}
             >
@@ -180,7 +197,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                                 <input
                                     {...startBuffered.baseInputProps}
                                     aria-label="Clip start offset timecode"
-                                    title="Type seconds (e.g. 19.75) or MM:SS.dd (e.g. 00:19.75)"
+                                    title={formatExactTimeTooltip(safeOffset, fpsFloat, 'Type seconds (e.g. 19.754) or MM:SS.ddd')}
                                     className="tpe-tabular-nums tpe-offset-input"
                                     value={startBuffered.draftText ?? formatCentisecondTimecode(safeOffset)}
                                     onFocus={(e) => startBuffered.handleFocus(e, formatCentisecondTimecode(safeOffset))}
@@ -221,7 +238,7 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
                             <input
                                 {...endBuffered.baseInputProps}
                                 aria-label="Clip end timecode"
-                                title="Type end timestamp (seconds or MM:SS.dd)"
+                                title={formatExactTimeTooltip(currentEnd, fpsFloat, 'Type end timestamp (seconds or MM:SS.ddd)')}
                                 className="tpe-tabular-nums tpe-offset-input"
                                 value={endBuffered.draftText ?? formatCentisecondTimecode(currentEnd)}
                                 onFocus={(e) => endBuffered.handleFocus(e, formatCentisecondTimecode(currentEnd))}

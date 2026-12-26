@@ -198,7 +198,7 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
                 ? "Muted — unmute or raise volume above 0% for Creator Rewards"
                 : draft.normalizeAudio !== false
                     ? "FFmpeg loudnorm (-14 LUFS) active"
-                    : "Normalization OFF",
+                    : "Normalisation OFF",
             passed: !draft.isMuted && (draft.volume ?? 1) > 0 && draft.normalizeAudio !== false,
             fixLabel: "Enable",
             onFix: (d) => ({ ...d, isMuted: false, volume: (d.volume ?? 1) > 0 ? d.volume : 1, normalizeAudio: true }),

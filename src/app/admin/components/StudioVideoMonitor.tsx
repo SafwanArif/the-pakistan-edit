@@ -121,10 +121,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const activeDisplayTime = isScrubbing && scrubTime !== null
         ? scrubTime
         : (externalIsScrubbing && externalScrubTime !== null ? externalScrubTime : currentTime);
-    const defaultFraming = getDefaultVideoFraming(
-        { aspectRatio: draft.aspectRatio, defaultFramingByRatio: draft.defaultFramingByRatio, zoom: draft.zoom, posX: draft.posX, posY: draft.posY },
-        draft.aspectRatio
-    );
+    const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
     const rationalFps = resolveRationalFps(draft);
     const parkTolerance = getKeyframeParkTolerance(rationalFps);
     const parkedKf = !isPlaying || effectiveIsScrubbing
@@ -396,10 +393,8 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
             [field]: val,
             ...(field === 'panY' && Math.abs(val - 50) < 0.05 ? { panY: undefined } : {}),
         };
-        const { zoom: _z, posX: _x, posY: _y, ...cleanDraft } = draft;
-        void _z; void _x; void _y;
         updateDraft({
-            ...cleanDraft,
+            ...draft,
             defaultFramingByRatio: {
                 ...draft.defaultFramingByRatio,
                 [draft.aspectRatio]: nextFraming,

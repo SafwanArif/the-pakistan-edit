@@ -5,7 +5,7 @@ type ExtraSlideField = "heading" | "content" | "source" | "sourcePrefix";
 type SlideAssetField = keyof SlideAsset;
 
 const CORE_FIELDS = new Set<string>(["headline", "category", "summary", "image", "imageCredit", "sourceName", "sourcePrefix", "creditPrefix"]);
-const SLIDE_ASSET_FIELDS = new Set<string>(["image", "imageWidth", "imageHeight", "imageCredit", "creditPrefix", "imageZoom", "imagePosX", "imagePosY", "imagePosY_Square", "snapMode"]);
+const SLIDE_ASSET_FIELDS = new Set<string>(["image", "imageWidth", "imageHeight", "imageCredit", "creditPrefix", "imageZoom", "imagePosX", "imagePosY", "imagePosY_Square", "snapMode", "scrim"]);
 const EXTRA_SLIDE_PATH_RE = /^extra-([a-zA-Z]+)-(\d+)$/;
 const SLIDE_ASSET_PATH_RE = /^slide-(\d+)-([a-zA-Z_]+)$/;
 const VIDEO_PREFIX_RE = /^video-/;
@@ -127,6 +127,7 @@ export const getEffectiveSlideAsset = (step: number, draft: Draft): SlideAsset =
     asset.imagePosY = asset.imagePosY ?? draft.imagePosY;
     asset.imagePosY_Square = asset.imagePosY_Square ?? draft.imagePosY_Square;
     asset.snapMode = asset.snapMode ?? draft.snapMode;
+    asset.scrim = asset.scrim ?? draft.scrim;
     return asset;
 };
 

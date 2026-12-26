@@ -755,9 +755,7 @@ describe("Portion G Stage 1 regressions (Bug #5 — 4:5 zoom glide & dynamic box
     it("emits dynamic 4:5 scale, boxH, and topOffsetY expressions across 0% -> 100% zoom glides", () => {
         const draft = makeDraft({
             aspectRatio: "4:5",
-            zoom: 0,
-            posX: 50,
-            posY: 50,
+            defaultFramingByRatio: { "4:5": { zoom: 0, posX: 50, posY: 50 } },
             enableAmbientBlur: true,
             keyframes: [
                 { id: "k0", time: 0, zoom: 0, posX: 50, posY: 50, easing: "smooth" },
@@ -789,7 +787,7 @@ describe("Portion G Stage 1 regressions (Bug #5 — 4:5 zoom glide & dynamic box
     });
 
     it("applies 4:5 letterbox & ambient spill to landscape photo scenes using probed image dimensions (Bug #25)", () => {
-        const draft = makeDraft({ aspectRatio: "4:5", zoom: 0, posX: 50, posY: 100, enableAmbientBlur: true });
+        const draft = makeDraft({ aspectRatio: "4:5", defaultFramingByRatio: { "4:5": { zoom: 0, posX: 50, posY: 100 } }, enableAmbientBlur: true });
         const stage = buildSceneFilterStages(makeSceneFilterCtx(draft, { duration: 5, isImage: true, srcHasAudio: false }));
         expect(stage.filters.some((f) => f.includes("[bg_spill_0]"))).toBe(true);
     });
@@ -804,9 +802,7 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
     it("migrates both POST and PRE snap keyframe zoom/posY cleanly on aspect ratio switch", () => {
         const draft45 = makeDraft({
             aspectRatio: "4:5",
-            zoom: 0,
-            posX: 40,
-            posY: 60,
+            defaultFramingByRatio: { "4:5": { zoom: 0, posX: 40, posY: 60 } },
             keyframes: [
                 {
                     id: "k1",
@@ -822,7 +818,6 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         const switched916 = switchVideoAspectRatio(draft45, "9:16");
         expect(switched916.aspectRatio).toBe("9:16");
         expect(getDefaultVideoFraming(switched916, "9:16").zoom).toBe(100);
-        expect(switched916.zoom).toBeUndefined();
         const kf = switched916.keyframes?.[0];
         expect(kf?.zoom).toBe(100);
         expect(kf?.posY).toBeUndefined();
@@ -842,7 +837,6 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
     it("deactivates 4:5 ambient blur completely in FILL (>=100%) across DOM detection and FFmpeg filtergraph", () => {
         const fillDraft = makeDraft({
             aspectRatio: "4:5",
-            zoom: 100,
             defaultFramingByRatio: { "4:5": { zoom: 100, posX: 50, posY: 100 } },
             enableAmbientBlur: true,
             keyframes: [],
@@ -872,7 +866,6 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
         // A t=0 keyframe at >=100% overrides unused 0% default framing across the entire timeline
         const overriddenStartDraft = makeDraft({
             ...fillDraft,
-            zoom: 0,
             defaultFramingByRatio: { "4:5": { zoom: 0, posX: 50, posY: 100 } },
             keyframes: [{ id: "k0", time: 0, zoom: 100, posX: 50, easing: "smooth" }],
         });
@@ -928,9 +921,7 @@ describe("Deep-Clean Merger Regressions (Logo Motion & Aspect Migration)", () =>
     it("keeps buildSceneFramingPlan boxH and topOffsetY in parity across unsorted FILL -> CONTAIN + pre.time dwell curves", () => {
         const draft = makeDraft({
             aspectRatio: "4:5",
-            zoom: 100,
-            posX: 50,
-            posY: 100,
+            defaultFramingByRatio: { "4:5": { zoom: 100, posX: 50, posY: 100 } },
             keyframes: [
                 { id: "k2", time: 6, zoom: 100, posX: 50, posY: 100, easing: "snap", pre: { time: 4, zoom: 0, posX: 50, posY: 50 } },
                 { id: "k1", time: 0, zoom: 100, posX: 50, posY: 100, easing: "smooth" },
@@ -1207,7 +1198,6 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
     it("applies static 4:5 punch-in zoom >100% and avoids double-scaling dynamic 4:5 punch-in", () => {
         const staticPunch = makeDraft({
             aspectRatio: "4:5",
-            zoom: 150,
             defaultFramingByRatio: { "4:5": { zoom: 150, posX: 50, posY: 100 } },
             keyframes: [],
         });
@@ -1216,7 +1206,6 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
 
         const dynamicPunch = makeDraft({
             aspectRatio: "4:5",
-            zoom: 100,
             defaultFramingByRatio: { "4:5": { zoom: 100, posX: 50, posY: 100 } },
             keyframes: [
                 { id: "k0", time: 0, zoom: 100, posX: 50, easing: "smooth" },
@@ -1224,7 +1213,7 @@ describe("Code Hygiene & Edge-Case Audit Regressions", () => {
             ],
         });
         const dynStage = buildSceneFilterStages(makeSceneFilterCtx(dynamicPunch));
-        expect(dynStage.filters.some((f) => f.includes("scale=w='ceil(1080*") && !f.includes("scale=1080:1350"))).toBe(true);
+        expect(dynStage.filters.some((f) => f.includes("scale=w='max(1080,ceil(") && f.includes(":eval=frame") && !f.includes("scale=1080:1350"))).toBe(true);
     });
 });
 

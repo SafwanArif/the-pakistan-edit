@@ -48,10 +48,16 @@ const SceneMediaUrlInput: React.FC<{ value: string; sceneId: string; onCommit: (
     );
 };
 
+const formatDurationDisplay = (sec: number): string =>
+    Number.isFinite(sec) ? Number(sec.toFixed(2)).toString() : "0";
+
 const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (next: number) => void }> = ({ value, maxDur, onCommit }) => {
+    const displayValue = formatDurationDisplay(value);
     const buffered = useBufferedInput({
         onCommit: (raw) => {
-            const parsed = parseFloat(raw.trim());
+            const trimmed = raw.trim();
+            if (trimmed === displayValue) return;
+            const parsed = parseFloat(trimmed);
             if (Number.isFinite(parsed)) {
                 const next = clamp(Math.round(parsed * 1000) / 1000, 2, maxDur);
                 if (next !== value) onCommit(next);
@@ -61,11 +67,11 @@ const SceneDurationInput: React.FC<{ value: number; maxDur: number; onCommit: (n
     return (
         <input
             {...buffered.baseInputProps}
-            value={buffered.draftText ?? String(value)}
+            value={buffered.draftText ?? displayValue}
             aria-label="Scene duration in seconds"
             className="tpe-tabular-nums tpe-scene-dur-input"
-            onFocus={(e) => buffered.handleFocus(e, String(value))}
-            title={`Directly enter seconds for this angle (2–${maxDur}s)`}
+            onFocus={(e) => buffered.handleFocus(e, displayValue)}
+            title={`${displayValue !== String(value) ? `${value}s — ` : ""}Directly enter seconds for this angle (2–${maxDur}s)`}
         />
     );
 };
@@ -253,7 +259,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             </span>
                         )}
                         <span className="tpe-tabular-nums tpe-scene-hidden-dur">
-                            {scene.duration}s{scene.mediaName ? ` · ${scene.mediaName}` : ""}
+                            {formatDurationDisplay(scene.duration)}s{scene.mediaName ? ` · ${scene.mediaName}` : ""}
                         </span>
                     </div>
                     <div className="tpe-flex-row tpe-rel tpe-scene-card-actions">

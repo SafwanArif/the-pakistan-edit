@@ -192,6 +192,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                     autoCapitalize="sentences"
                                     spellCheck={true}
                                     aria-label={`${isMultiline ? "Dual-speaker subtitle" : "Subtitle text"} at ${formatTimecode(seg.start)}`}
+                                    placeholder={hasTranslation ? "Main line (leave blank for TR-only)..." : undefined}
                                     value={seg.text}
                                     onChange={(e) => onUpdateText(seg.id, e.target.value)}
                                     onKeyDown={!isMultiline ? blurOnSingleLineEnter : undefined}

@@ -107,11 +107,11 @@ export function subtitleTrayReducer(state: SubtitleTrayState, action: SubtitleTr
     switch (action.type) {
         case "SYNC_SESSION": {
             if (state.sessionKey !== action.nextSessionKey) {
-                const trackTargetKey = (k: string) => {
-                    const parts = k.split("::");
-                    return parts.length >= 4 ? `${parts[0]}::${parts[1]}::${parts[3]}` : (parts[0] ?? "");
+                const mediaTargetKey = (k: string) => {
+                    const lastSep = k.lastIndexOf("::");
+                    return lastSep >= 0 ? k.slice(0, lastSep) : k;
                 };
-                const isDifferentTrackOrMedia = trackTargetKey(state.sessionKey) !== trackTargetKey(action.nextSessionKey);
+                const isDifferentTrackOrMedia = mediaTargetKey(state.sessionKey) !== mediaTargetKey(action.nextSessionKey);
                 return {
                     ...state,
                     sessionKey: action.nextSessionKey,

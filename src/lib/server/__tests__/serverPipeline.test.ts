@@ -219,50 +219,21 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
         const assCentered916 = buildAssSubtitles({ ...draft, subtitleIgnoreSafeZone: true }, draft.scenes, bounds, 1080, 1920, false, true, 20);
         expect(assCentered916).toContain(",2,80,80,435,1");
 
-        // Dual independent tracks (CC 1 Layer 0 + CC 2 Layer 1) with independent Y-shift and P. logo Gold / Green colors
-        const dualAss = buildAssSubtitles({
+        // Custom-clip card own cues burn into unified ASS alongside Master cues
+        const urduAss = buildAssSubtitles({
             ...draft,
             subtitles: [{ id: "s1", start: 0, end: 2, text: "میرا دل تجھے ڈھونڈتا" }],
             subtitleColor: "green",
             subtitleBold: false,
             subtitleOffsetYByRatio: { "9:16": 50 },
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "s2-1", start: 0, end: 2, text: "English lyric line" }],
-                position: "bottom",
-                offsetYByRatio: { "9:16": -40 },
-                font: "onest",
-                backdrop: "shadow",
-                fontSize: 30,
-                color: "gold",
-                bold: false,
-                ignoreSafeZone: true,
-            },
         }, draft.scenes, bounds, 1080, 1920, false, true, 20);
-        expect(dualAss).toContain("Style: Default,Noto Nastaliq Urdu,120,");
-        expect(dualAss).toContain("&H0068B04E,&H0068B04E,");
-        expect(dualAss).toContain(",0,0,0,0,100,100,0.4,0,");
-        expect(dualAss).toContain(",2,80,160,485,1");
-        expect(dualAss).toContain("Style: Secondary,Onest Medium,38,&H004BA8D1,&H004BA8D1,&H28000000,&H36000000,");
-        expect(dualAss).toContain(",1,1.15,2.5,2,70,70,205,1");
-        expect(dualAss).toContain("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fsp0}");
-        expect(dualAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,,0,0,0,,{\\blur2.2}English lyric line");
+        expect(urduAss).toContain("Style: Default,Noto Nastaliq Urdu,120,");
+        expect(urduAss).toContain("&H0068B04E,&H0068B04E,");
+        expect(urduAss).toContain(",0,0,0,0,100,100,0.4,0,");
+        expect(urduAss).toContain(",2,80,160,485,1");
+        expect(urduAss).toContain("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fsp0}");
 
-        // CC 2 alone still renders when CC 1 is disabled
-        const cc2OnlyAss = buildAssSubtitles({
-            ...draft,
-            showSubtitles: false,
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "s2-only", start: 0, end: 2, text: "Secondary only" }],
-                color: "gold",
-            },
-        }, draft.scenes, bounds, 1080, 1920, false, true, 20);
-        expect(cc2OnlyAss).not.toContain("Style: Default,");
-        expect(cc2OnlyAss).toContain("Style: Secondary,");
-        expect(cc2OnlyAss).toContain("Dialogue: 1,0:00:00.00,0:00:02.00,Secondary,");
-
-        // Custom-clip card own CC 1 & CC 2 cues burn into unified ASS even when Master draft tracks are empty
+        // Custom-clip card own cues burn into unified ASS cleanly
         const customAngleScenes = [
             { id: "s0", title: "Hook", duration: 4 },
             {
@@ -273,30 +244,24 @@ describe("Batch 8 — ffmpegFilters & ffmpegSceneGraph parity and NaN hardening"
                 clipStartOffset: 1,
                 mediaDuration: 15,
                 subtitles: [{ id: "cs1", start: 2.0, end: 4.0, text: "Angle primary" }],
-                secondarySubtitles: [{ id: "cs2", start: 2.5, end: 4.5, text: "Angle secondary" }],
             },
         ];
         const customAngleAss = buildAssSubtitles({
             ...draft,
             subtitles: [{ id: "m0", start: 0.5, end: 2.0, text: "Hook cue" }],
-            secondarySubtitles: { enabled: true, subtitles: [] },
             scenes: customAngleScenes,
         }, customAngleScenes, [{ start: 0, end: 4 }, { start: 4, end: 10 }], 1080, 1920, false, true, 20);
         expect(customAngleAss).toContain("Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,Hook cue");
         expect(customAngleAss).toContain("Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Angle primary");
-        expect(customAngleAss).toContain("Dialogue: 1,0:00:05.50,0:00:07.50,Secondary,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Angle secondary");
 
-        // 4:5 CC 2 with grow: "up" uses Alignment=2 and MarginV=220 (+40px UP from bottom anchor 180)
+        // 4:5 track with grow: "up" uses Alignment=2 and MarginV=220 (+40px UP from bottom anchor 180)
         const growUp45Ass = buildAssSubtitles({
             ...draft,
-            showSubtitles: false,
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "s2-45", start: 0, end: 2, text: "Line 1\nLine 2" }],
-                position: "bottom",
-                offsetYByRatio: { "4:5": 40 },
-                grow: "up",
-            },
+            subtitles: [{ id: "s2-45", start: 0, end: 2, text: "Line 1\nLine 2" }],
+            subtitlePosition: "bottom",
+            subtitleBackdrop: "none",
+            subtitleOffsetYByRatio: { "4:5": 40 },
+            subtitleGrow: "up",
         }, draft.scenes, bounds, 1080, 1350, true, false, 20);
         expect(growUp45Ass).toContain(",2,120,120,220,1");
 
@@ -1137,15 +1102,15 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
             { id: "s0", title: "Hook", duration: 4, hidden: true, mediaType: "video" as const, mediaUrl: "/h.mp4", subtitles: [{ id: "u1", start: 0, end: 2, text: "اردو", translation: "Urdu" }] },
             { id: "s1", title: "Story", duration: 6 },
         ];
-        expect(hasUrduScriptInSubtitles([], hiddenUnlinked, "primary")).toBe(false);
-        expect(hasTranslationsInSubtitles([], hiddenUnlinked, "primary")).toBe(false);
+        expect(hasUrduScriptInSubtitles([], hiddenUnlinked)).toBe(false);
+        expect(hasTranslationsInSubtitles([], hiddenUnlinked)).toBe(false);
 
         const hiddenLinked = [
             hiddenUnlinked[0]!,
             { id: "s1", title: "ReHook", duration: 4, hookSourceSceneId: "s0" },
         ];
-        expect(hasUrduScriptInSubtitles([], hiddenLinked, "primary")).toBe(true);
-        expect(hasTranslationsInSubtitles([], hiddenLinked, "primary")).toBe(true);
+        expect(hasUrduScriptInSubtitles([], hiddenLinked)).toBe(true);
+        expect(hasTranslationsInSubtitles([], hiddenLinked)).toBe(true);
     });
 
     it("R2-0: tags HDR ingest/proxy transcodes as BT.709 TV and subdivides continuous >24s speech spans", () => {

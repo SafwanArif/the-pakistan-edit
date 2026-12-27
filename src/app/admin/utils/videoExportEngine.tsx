@@ -1,13 +1,12 @@
-import JSZip from "jszip";
 import {
-    type VideoDraft, type VideoAspectRatio, EXPORT_MAX_SCENE_DURATION_SEC, getDefaultVideoFraming, getVideoHeadingOffsetY, getVideoHeadingPreset, getVideoHeadingScrim, interpolateKeyframe,
+    type VideoDraft, EXPORT_MAX_SCENE_DURATION_SEC, getDefaultVideoFraming, getVideoHeadingOffsetY, getVideoHeadingPreset, getVideoHeadingScrim, interpolateKeyframe,
     isSharedReHookScene, getOutroSheenTime, downloadBlob, rationalToFloat, resolveEffectiveSceneMedia, resolveExportRationalFps,
     resolveQuantizedExportTimeline, resolveRationalFps, resolveSceneHeadingTiming,
 } from "@/types/news";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
 import { VideoCard, type VideoExportMotionMask } from "@/components/templates/VideoCard/index";
 import { compute45FrameLayout, getSceneInitialMediaAspect, shouldHide45HeadingScrim } from "@/components/templates/VideoCard/videoCardGeometry";
-import { sanitize, getAnchorKeyword } from "./textUtils";
+import { getAnchorKeyword } from "./textUtils";
 import { createDomCaptureSession } from "./domCaptureSession";
 import { assertNotAborted, setExportStatus, type ExportStatusCallback } from "./exportStatus";
 import { postFormDataNdjson } from "./ndjsonStream";
@@ -106,61 +105,6 @@ const downloadMp4WithProgress = async (
     return new Blob(chunks, { type: "video/mp4" });
 };
 
-/** Exports transparent PNG overlays for TikTok 9:16, 4:5, and 16:9 canvases (`pixelRatio: 1`, cached fonts). */
-export const runVideoOverlayExport = async (
-    draft: VideoDraft,
-    onStatus: ExportStatusCallback,
-    signal?: AbortSignal
-) => {
-    setExportStatus(onStatus, { status: "Initialising Institutional Overlay Pipeline...", percent: 2 });
-    const aspectRatios: VideoAspectRatio[] = ["9:16", "4:5", "16:9"];
-    const zip = new JSZip();
-
-    assertNotAborted(signal);
-        const anchorKW = getAnchorKeyword(draft.headline || draft.category || "video");
-        zip.file("seo-metadata.txt", `THE PAKISTAN EDIT - VIDEO OVERLAY BUNDLE\n\nANCHOR: ${anchorKW}\nCATEGORY: ${draft.category}\nTAG: the-pakistan-edit-video`);
-
-        const session = await createDomCaptureSession({ transparent: true, signal });
-        try {
-            for (let i = 0; i < aspectRatios.length; i++) {
-                assertNotAborted(signal);
-                const aspectRatio = aspectRatios[i]!;
-                const format = VIDEO_FORMAT_CONFIGS[aspectRatio];
-                setExportStatus(onStatus, {
-                    status: `Rendering ${format.label} Overlay...`,
-                    percent: Math.round((i / aspectRatios.length) * 85) + 5,
-                    detail: `${i + 1} / ${aspectRatios.length} formats`,
-                });
-
-                const blob = await session.capture(
-                    <VideoCard draft={{ ...draft, aspectRatio }} overlayOnly={true} />,
-                    {
-                        width: format.width,
-                        height: format.height,
-                        pixelRatio: 1,
-                        quality: 1,
-                        backgroundColor: "transparent",
-                        skipAutoScale: true,
-                        timeoutMessage: `Overlay render timed out for ${format.label}.`,
-                    },
-                    signal
-                );
-                assertNotAborted(signal);
-                if (!blob || blob.size === 0) throw new Error(`Overlay render failed for ${format.label}.`);
-                zip.file(`overlay_tiktok_${aspectRatio.replace(":", "x")}_${format.width}x${format.height}_${sanitize(anchorKW)}.png`, blob);
-            }
-        } finally {
-            session.dispose();
-        }
-
-        assertNotAborted(signal);
-        setExportStatus(onStatus, { status: "Generating ZIP Archive...", percent: 94 });
-        const zipBlob = await zip.generateAsync({ type: "blob" });
-        assertNotAborted(signal);
-        downloadBlob(zipBlob, `tpe-video-overlays-${anchorKW}.zip`);
-        setExportStatus(onStatus, { status: "Overlays exported successfully!", percent: 100 }, 1500);
-};
-
 /** Exports a broadcast-grade H.264 / 48kHz AAC MP4 via native server-side FFmpeg compositing with live progress & brand motion. */
 export const runVideoMP4Export = async (
     draft: VideoDraft,
@@ -184,11 +128,7 @@ export const runVideoMP4Export = async (
     assertNotAborted(signal);
     setExportStatus(onStatus, { status: "Preparing broadcast MP4 export...", percent: 2 });
     if (!draft.videoUrl?.startsWith("/api/video/ingest")) {
-        throw new Error(
-            draft.videoUrl?.startsWith("blob:")
-                ? "Final MP4 compositing requires the local FFmpeg studio server — use PNG Overlays (.ZIP) or run locally for MP4 export."
-                : "Please upload a video clip first so FFmpeg can composite the stream."
-        );
+        throw new Error("Please upload a video clip first so FFmpeg can composite the stream.");
     }
     if (scenes.length === 0 && !draft.enableOutro) throw new Error("Add at least one scene before exporting.");
 

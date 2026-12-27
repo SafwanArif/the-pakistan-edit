@@ -196,13 +196,6 @@ export const useVideoElementSync = ({
         return true;
     };
 
-    useEffect(() => {
-        const g = globalThis as { __TPE_AV_DIAG__?: AvSyncDiagSnapshot };
-        const diag = avDiagRef.current;
-        g.__TPE_AV_DIAG__ = diag;
-        return () => { if (g.__TPE_AV_DIAG__ === diag) delete g.__TPE_AV_DIAG__; };
-    }, []);
-
     const forcedPrimaryFallbackRef = useRef(false);
     const scrubThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 

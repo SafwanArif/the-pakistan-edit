@@ -24,70 +24,57 @@ const makeSeg = (id: string, start: number, end: number, text: string, extra?: P
 describe("subtitleDraftMutations", () => {
     it("applyTrackLanguageStyle toggles EN and UR fonts/colors cleanly", () => {
         const base = createDefaultVideoDraft();
-        const urdu = applyTrackLanguageStyle(base, "primary", "ur");
+        const urdu = applyTrackLanguageStyle(base, "ur");
         expect(urdu.subtitleFont).toBe("noto-nastaliq");
         expect(urdu.subtitleColor).toBe("green");
         expect(urdu.subtitleBold).toBe(true);
 
-        const backToEn = applyTrackLanguageStyle(urdu, "primary", "en");
+        const backToEn = applyTrackLanguageStyle(urdu, "en");
         expect(backToEn.subtitleFont).toBe("plus-jakarta");
         expect(backToEn.subtitleColor).toBe("white");
         expect(backToEn.subtitleBold).toBe(false);
-
-        const withSec = {
-            ...base,
-            secondarySubtitles: { enabled: true, position: "middle" as const, font: "plus-jakarta" as const, backdrop: "none" as const, color: "white" as const, bold: false, speakerColor: false, subtitles: [] },
-        };
-        const secUrdu = applyTrackLanguageStyle(withSec, "secondary", "ur");
-        expect(secUrdu.secondarySubtitles?.font).toBe("noto-nastaliq");
-        expect(secUrdu.secondarySubtitles?.color).toBe("green");
     });
 
-    it("applySubtitleTrackSegments handles master, secondary hideOnMaster clearing, custom scene, and preferredLang Urdu guard", () => {
+    it("applySubtitleTrackSegments handles master, custom scene, and preferredLang Urdu guard", () => {
         const base = createDefaultVideoDraft();
         const enCue = makeSeg("e1", 0, 2, "Hello world");
         const urCue = makeSeg("u1", 0, 2, "تینوں پیار کراں");
 
-        const masterEn = applySubtitleTrackSegments(base, "primary", [], [enCue], { enableTrack: true, preferredLang: "en" });
+        const masterEn = applySubtitleTrackSegments(base, [], [enCue], { enableTrack: true, preferredLang: "en" });
         expect(masterEn.showSubtitles).toBe(true);
         expect(masterEn.subtitles).toEqual([enCue]);
         expect(masterEn.subtitleFont).toBeUndefined();
 
         const urduDraft = { ...base, subtitleFont: "noto-nastaliq" as const, subtitleColor: "green" as const, subtitleBold: true };
-        const switchedToEn = applySubtitleTrackSegments(urduDraft, "primary", [], [enCue], { enableTrack: true, preferredLang: "en" });
+        const switchedToEn = applySubtitleTrackSegments(urduDraft, [], [enCue], { enableTrack: true, preferredLang: "en" });
         expect(switchedToEn.subtitleFont).toBe("plus-jakarta");
 
         // preferredLang: "en" must NOT override Urdu script back to Latin font
-        const masterUr = applySubtitleTrackSegments(base, "primary", [], [urCue], { enableTrack: true, preferredLang: "en" });
+        const masterUr = applySubtitleTrackSegments(base, [], [urCue], { enableTrack: true, preferredLang: "en" });
         expect(masterUr.subtitleFont).toBe("noto-nastaliq");
 
-        // Custom scene secondary track initializes secondarySubtitles with hideOnMaster: true
+        // Custom scene writes to scene.subtitles and enables showSubtitles
         const scene = { id: "sc-custom", title: "Custom", duration: 10, mediaType: "video" as const, mediaUrl: "/api/video/ingest?id=a.mp4" };
         const withCustom = { ...base, scenes: [scene] };
-        const afterCustomSec = applySubtitleTrackSegments(withCustom, "secondary", [], [enCue], {
+        const afterCustom = applySubtitleTrackSegments(withCustom, [], [enCue], {
             activeCustomEntry: { idx: 0, scene },
             enableTrack: true,
         });
-        expect(afterCustomSec.scenes?.[0]?.secondarySubtitles).toEqual([enCue]);
-        expect(afterCustomSec.secondarySubtitles?.hideOnMaster).toBe(true);
-
-        // Editing Master secondary track clears hideOnMaster
-        const afterMasterSec = applySubtitleTrackSegments(afterCustomSec, "secondary", [], [enCue], { enableTrack: true });
-        expect(afterMasterSec.secondarySubtitles?.hideOnMaster).toBeUndefined();
-        expect(afterMasterSec.secondarySubtitles?.subtitles).toEqual([enCue]);
+        expect(afterCustom.scenes?.[0]?.subtitles).toEqual([enCue]);
+        expect(afterCustom.showSubtitles).toBe(true);
     });
 
-    it("applySubtitleTrackStyle updates primary and secondary overrides independently", () => {
+    it("applySubtitleTrackStyle updates subtitle overrides cleanly", () => {
         const base = createDefaultVideoDraft();
-        const p = applySubtitleTrackStyle(base, "primary", { position: "high", fontSize: 32, ignoreSafeZone: true });
+        const p = applySubtitleTrackStyle(base, { position: "high", fontSize: 32, ignoreSafeZone: true });
         expect(p.subtitlePosition).toBe("high");
         expect(p.subtitleFontSize).toBe(32);
         expect(p.subtitleIgnoreSafeZone).toBe(true);
 
-        const s = applySubtitleTrackStyle(p, "secondary", { color: "gold", ignoreSafeZone: undefined, offsetYByRatio: { "9:16": 24 } });
-        expect(s.secondarySubtitles?.color).toBe("gold");
-        expect(s.secondarySubtitles?.ignoreSafeZone).toBeUndefined();
-        expect(s.secondarySubtitles?.offsetYByRatio).toEqual({ "9:16": 24 });
+        const cleared = applySubtitleTrackStyle(p, { color: "gold", ignoreSafeZone: undefined, offsetYByRatio: { "9:16": 24 } });
+        expect(cleared.subtitleColor).toBe("gold");
+        expect(cleared.subtitleIgnoreSafeZone).toBeUndefined();
+        expect(cleared.subtitleOffsetYByRatio).toEqual({ "9:16": 24 });
     });
 
     it("pure cue mutations update text, translation, speaker, timing, insert, split, and combine", () => {

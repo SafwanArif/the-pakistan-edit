@@ -1,5 +1,4 @@
 import type {
-    SecondarySubtitleTrack,
     SubtitleBackdropId,
     SubtitleColorId,
     SubtitleFontId,
@@ -35,6 +34,7 @@ export interface SubtitleVerticalLayout {
 export interface SubtitleSeamLayout {
     parent: SubtitleVerticalLayout;
     translation: SubtitleVerticalLayout;
+    translationSolo: SubtitleVerticalLayout;
 }
 
 export interface ResolvedSubtitleTranslationStyle {
@@ -46,10 +46,7 @@ export interface ResolvedSubtitleTranslationStyle {
     bold: boolean;
 }
 
-export type SubtitleTrackId = "primary" | "secondary";
-
 export interface ResolvedSubtitleTrack {
-    id: SubtitleTrackId;
     enabled: boolean;
     subtitles: SubtitleSegment[];
     position: SubtitlePosition;
@@ -76,10 +73,10 @@ export const isCustomVideoScene = (
     scene: Pick<TimelineScene, "mediaUrl" | "mediaType"> | null | undefined
 ): boolean => Boolean(scene && scene.mediaUrl && scene.mediaType !== "image");
 
-/** Returns true when a scene stores clip-bound subtitles on `CC 1` or `CC 2`. */
+/** Returns true when a scene stores clip-bound subtitles. */
 export const hasSceneOwnSubtitles = (
-    scene: Pick<TimelineScene, "subtitles" | "secondarySubtitles"> | null | undefined
-): boolean => Boolean(scene && (scene.subtitles?.length || scene.secondarySubtitles?.length));
+    scene: Pick<TimelineScene, "subtitles"> | null | undefined
+): boolean => Boolean(scene?.subtitles?.length);
 
 /** Ratio-aware horizontal caption safe margins (px): centered on 4:5 & 16:9; asymmetric on 9:16 unless `ignoreSafeZone` is true. */
 export const getSubtitleHorizontalMargins = (
@@ -168,9 +165,13 @@ export const getSubtitleTranslationVerticalLayout = (
     const singleLineH = Math.max(24, Math.round(parentCssFontSize * parentLineHeight));
     const seamY = Math.min(canvasH - 20, parentTop + singleLineH);
     const safeGap = Math.round(clamp(finiteOr(gapPx, 0), SUBTITLE_TRANSLATION_GAP_BOUNDS.min, SUBTITLE_TRANSLATION_GAP_BOUNDS.max));
+    const visibleParentH = Math.min(singleLineH, Math.max(24, Math.round(parentCssFontSize * 1.35)));
+    const visibleParentTop = seamY - visibleParentH;
+    const soloTop = Math.max(0, Math.min(canvasH - 40, Math.round((visibleParentTop + seamY + safeGap) / 2)));
     return {
         parent: { anchor: "bottom", marginPx: Math.max(0, canvasH - seamY), assAlignment: 2 },
         translation: { anchor: "top", marginPx: Math.max(0, Math.min(canvasH - 40, seamY + safeGap)), assAlignment: 8 },
+        translationSolo: { anchor: "top", marginPx: soloTop, assAlignment: 8 },
     };
 };
 
@@ -180,52 +181,40 @@ export const isUrduFontId = (font?: SubtitleFontId): boolean =>
 const anyCueMatches = (
     subtitles: readonly SubtitleSegment[] | undefined,
     predicate: (c: SubtitleSegment) => boolean,
-    scenes?: readonly TimelineScene[],
-    trackId?: SubtitleTrackId
+    scenes?: readonly TimelineScene[]
 ): boolean => {
     if (subtitles?.some(predicate)) return true;
-    if (!scenes || !trackId) return false;
+    if (!scenes) return false;
     const linkedHiddenIds = new Set<string>();
     for (const sc of scenes) {
         if (!sc.hidden && sc.hookSourceSceneId) linkedHiddenIds.add(sc.hookSourceSceneId);
     }
-    return scenes.some((sc) => {
-        if (!isCustomVideoScene(sc) || (sc.hidden && !linkedHiddenIds.has(sc.id))) return false;
-        const list = trackId === "secondary" ? sc.secondarySubtitles : sc.subtitles;
-        return Boolean(list?.some(predicate));
-    });
+    return scenes.some((sc) =>
+        isCustomVideoScene(sc)
+        && (!sc.hidden || linkedHiddenIds.has(sc.id))
+        && Boolean(sc.subtitles?.some(predicate))
+    );
 };
 
-/** Returns true when any subtitle cue in `subtitles` (or visible/linked custom scenes for `trackId`) contains Urdu/Arabic script. */
+/** Returns true when any subtitle cue in `subtitles` (or visible/linked custom scenes) contains Urdu/Arabic script. */
 export const hasUrduScriptInSubtitles = (
     subtitles?: readonly SubtitleSegment[],
-    scenes?: readonly TimelineScene[],
-    trackId?: SubtitleTrackId
-): boolean => anyCueMatches(subtitles, (c) => URDU_SCRIPT_RE.test(c.text), scenes, trackId);
+    scenes?: readonly TimelineScene[]
+): boolean => anyCueMatches(subtitles, (c) => URDU_SCRIPT_RE.test(c.text), scenes);
 
-/** Returns true when any subtitle cue in `subtitles` (or visible/linked custom scenes for `trackId`) has a non-empty attached translation. */
+/** Returns true when any subtitle cue in `subtitles` (or visible/linked custom scenes) has a non-empty attached translation. */
 export const hasTranslationsInSubtitles = (
     subtitles?: readonly SubtitleSegment[],
-    scenes?: readonly TimelineScene[],
-    trackId?: SubtitleTrackId
-): boolean => anyCueMatches(subtitles, (c) => Boolean(c.translation?.trim()), scenes, trackId);
+    scenes?: readonly TimelineScene[]
+): boolean => anyCueMatches(subtitles, (c) => Boolean(c.translation?.trim()), scenes);
 
 /** Snaps track style to Urdu broadcast defaults (`Noto Nastaliq Urdu`, `green`, `bold: true`) when transitioning into Urdu. */
 export const applyUrduDefaultsIfTransitioned = (
     draft: VideoDraft,
-    track: SubtitleTrackId,
     prevSubs: readonly SubtitleSegment[] | undefined,
     nextSubs: readonly SubtitleSegment[]
 ): VideoDraft => {
     if (hasUrduScriptInSubtitles(prevSubs) || !hasUrduScriptInSubtitles(nextSubs)) return draft;
-    if (track === "secondary") {
-        const sec = draft.secondarySubtitles;
-        if (!sec) return draft;
-        return {
-            ...draft,
-            secondarySubtitles: { ...sec, font: isUrduFontId(sec.font) ? sec.font : "noto-nastaliq", color: "green", bold: true },
-        };
-    }
     return {
         ...draft,
         subtitleFont: isUrduFontId(draft.subtitleFont) ? draft.subtitleFont : "noto-nastaliq",
@@ -243,205 +232,40 @@ export const resolveTranslationStyle = (raw?: SubtitleTranslationStyle): Resolve
     bold: raw?.bold === true,
 });
 
-const resolveTrackStyle = (
-    id: SubtitleTrackId,
-    rawSubs: SubtitleSegment[],
-    enabled: boolean,
-    opts: {
-        position?: SubtitlePosition;
-        offsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
-        fontSize?: number;
-        font?: SubtitleFontId;
-        backdrop?: SubtitleBackdropId;
-        color?: SubtitleColorId;
-        bold?: boolean;
-        grow?: SubtitleGrowDirection;
-        speakerColor?: boolean;
-        ignoreSafeZone?: boolean;
-        translation?: SubtitleTranslationStyle;
-    },
-    scenes?: readonly TimelineScene[]
-): ResolvedSubtitleTrack => {
-    const isUrduTrack = hasUrduScriptInSubtitles(rawSubs, scenes, id) || isUrduFontId(opts.font);
+/** Resolves normalized subtitle track styling & cues from `draft`. */
+export const getPrimarySubtitleTrack = (draft: VideoDraft): ResolvedSubtitleTrack => {
+    const rawSubs = draft.subtitles || [];
+    const isUrduTrack = hasUrduScriptInSubtitles(rawSubs, draft.scenes) || isUrduFontId(draft.subtitleFont);
     return {
-        id,
-        enabled,
+        enabled: draft.showSubtitles !== false,
         subtitles: rawSubs,
-        position: normalizePos(opts.position),
-        offsetYByRatio: opts.offsetYByRatio,
-        fontSize: opts.fontSize,
-        font: isUrduTrack ? (isUrduFontId(opts.font) ? opts.font! : "noto-nastaliq") : (opts.font || "plus-jakarta"),
-        backdrop: opts.backdrop || "none",
-        color: opts.color ? normalizeColor(opts.color) : (isUrduTrack ? "green" : "white"),
-        bold: opts.bold !== undefined ? opts.bold : isUrduTrack,
-        ...(opts.grow ? { grow: opts.grow } : {}),
-        speakerColor: opts.speakerColor !== false,
-        ignoreSafeZone: Boolean(opts.ignoreSafeZone),
-        isUrduTrack,
-        translation: resolveTranslationStyle(opts.translation),
-    };
-};
-
-/** Resolves normalized primary (`CC 1`) subtitle track styling & cues from `draft`. */
-export const getPrimarySubtitleTrack = (draft: VideoDraft): ResolvedSubtitleTrack =>
-    resolveTrackStyle(
-        "primary",
-        draft.subtitles || [],
-        draft.showSubtitles !== false,
-        {
-            position: draft.subtitlePosition,
-            offsetYByRatio: draft.subtitleOffsetYByRatio,
-            fontSize: draft.subtitleFontSize,
-            font: draft.subtitleFont,
-            backdrop: draft.subtitleBackdrop,
-            color: draft.subtitleColor,
-            bold: draft.subtitleBold,
-            grow: draft.subtitleGrow,
-            speakerColor: draft.subtitleSpeakerColor,
-            ignoreSafeZone: draft.subtitleIgnoreSafeZone,
-            translation: draft.subtitleTranslation,
-        },
-        draft.scenes
-    );
-
-/** Resolves normalized secondary (`CC 2`) subtitle track styling & cues, or `null` when absent. */
-export const getSecondarySubtitleTrack = (draft: VideoDraft): ResolvedSubtitleTrack | null => {
-    const sec = draft.secondarySubtitles;
-    if (!sec) return null;
-    return resolveTrackStyle("secondary", sec.subtitles || [], sec.enabled !== false, sec, draft.scenes);
-};
-
-/** Creates a secondary (`CC 2`) subtitle track cloning only explicit non-Urdu `CC 1` overrides. */
-export const createSecondarySubtitleTrackFromPrimary = (
-    draft: VideoDraft,
-    subtitles: SubtitleSegment[] = []
-): SecondarySubtitleTrack => {
-    const primaryIsUrdu = isUrduFontId(draft.subtitleFont) || hasUrduScriptInSubtitles(draft.subtitles, draft.scenes, "primary");
-    return {
-        enabled: true,
-        subtitles,
         position: normalizePos(draft.subtitlePosition),
-        ...(draft.subtitleOffsetYByRatio ? { offsetYByRatio: { ...draft.subtitleOffsetYByRatio } } : {}),
-        ...(draft.subtitleFontSize !== undefined ? { fontSize: draft.subtitleFontSize } : {}),
-        ...(!primaryIsUrdu && draft.subtitleFont !== undefined ? { font: draft.subtitleFont } : {}),
-        ...(draft.subtitleBackdrop !== undefined ? { backdrop: draft.subtitleBackdrop } : {}),
-        ...(!primaryIsUrdu && draft.subtitleColor !== undefined ? { color: normalizeColor(draft.subtitleColor) } : {}),
-        ...(!primaryIsUrdu && draft.subtitleBold !== undefined ? { bold: draft.subtitleBold } : {}),
+        offsetYByRatio: draft.subtitleOffsetYByRatio,
+        fontSize: draft.subtitleFontSize,
+        font: isUrduTrack ? (isUrduFontId(draft.subtitleFont) ? draft.subtitleFont! : "noto-nastaliq") : (draft.subtitleFont || "plus-jakarta"),
+        backdrop: draft.subtitleBackdrop || "none",
+        color: draft.subtitleColor ? normalizeColor(draft.subtitleColor) : (isUrduTrack ? "green" : "white"),
+        bold: draft.subtitleBold !== undefined ? draft.subtitleBold : isUrduTrack,
         ...(draft.subtitleGrow ? { grow: draft.subtitleGrow } : {}),
-        ...(draft.subtitleSpeakerColor !== undefined ? { speakerColor: draft.subtitleSpeakerColor } : {}),
-        ...(draft.subtitleIgnoreSafeZone ? { ignoreSafeZone: true } : {}),
-        ...(draft.subtitleTranslation ? { translation: { ...draft.subtitleTranslation } } : {}),
+        speakerColor: draft.subtitleSpeakerColor !== false,
+        ignoreSafeZone: Boolean(draft.subtitleIgnoreSafeZone),
+        isUrduTrack,
+        translation: resolveTranslationStyle(draft.subtitleTranslation),
     };
 };
 
-/** Losslessly swaps vertical placement (`position`, `offsetYByRatio`, `grow`) between `CC 1` and `CC 2`. */
-export const swapSubtitleTrackPositions = (draft: VideoDraft): VideoDraft => {
-    const sec = draft.secondarySubtitles;
-    if (!sec) return draft;
-    const nextPrimaryPos = normalizePos(sec.position);
-    const nextPrimaryOffset = sec.offsetYByRatio ? { ...sec.offsetYByRatio } : undefined;
-    const nextPrimaryGrow = sec.grow;
-    const nextSecPos = normalizePos(draft.subtitlePosition);
-    const nextSecOffset = draft.subtitleOffsetYByRatio ? { ...draft.subtitleOffsetYByRatio } : undefined;
-    const nextSecGrow = draft.subtitleGrow;
-
-    const { subtitleOffsetYByRatio: _omitOff, subtitleGrow: _omitGrow, ...draftBase } = draft;
-    const { offsetYByRatio: _omitSecOff, grow: _omitSecGrow, ...secBase } = sec;
-    void _omitOff;
-    void _omitGrow;
-    void _omitSecOff;
-    void _omitSecGrow;
-
-    return {
-        ...draftBase,
-        subtitlePosition: nextPrimaryPos,
-        ...(nextPrimaryOffset ? { subtitleOffsetYByRatio: nextPrimaryOffset } : {}),
-        ...(nextPrimaryGrow ? { subtitleGrow: nextPrimaryGrow } : {}),
-        secondarySubtitles: {
-            ...secBase,
-            position: nextSecPos,
-            ...(nextSecOffset ? { offsetYByRatio: nextSecOffset } : {}),
-            ...(nextSecGrow ? { grow: nextSecGrow } : {}),
-        },
-    };
-};
-
-/** Returns true when `CC 2` is present for the given clip scope (`"master"` / null vs a custom scene ID). */
-export const hasSecondaryTrackForScope = (
-    draft: Pick<VideoDraft, "scenes" | "secondarySubtitles">,
-    scopeSceneId?: string | null
-): boolean => {
-    if (scopeSceneId && scopeSceneId !== "master") {
-        const sc = (draft.scenes || []).find((s) => s.id === scopeSceneId);
-        if (sc) return sc.secondarySubtitles !== undefined;
-    }
-    return Boolean(draft.secondarySubtitles && !draft.secondarySubtitles.hideOnMaster);
-};
-
-/** Adds/enables an independent `CC 2` track strictly on the target clip scope. */
-export const addSecondaryTrackForScope = (draft: VideoDraft, scopeSceneId?: string | null): VideoDraft => {
-    const scenes = draft.scenes || [];
-    if (scopeSceneId && scopeSceneId !== "master") {
-        const idx = scenes.findIndex((s) => s.id === scopeSceneId);
-        const target = idx >= 0 ? scenes[idx] : undefined;
-        if (target) {
-            const nextScenes = [...scenes];
-            nextScenes[idx] = { ...target, secondarySubtitles: target.secondarySubtitles ?? [] };
-            const baseSec = draft.secondarySubtitles ?? { ...createSecondarySubtitleTrackFromPrimary(draft), hideOnMaster: true };
-            return { ...draft, scenes: nextScenes, secondarySubtitles: baseSec };
-        }
-    }
-    if (draft.secondarySubtitles) {
-        const { hideOnMaster: _omitHide, ...cleanSec } = draft.secondarySubtitles;
-        void _omitHide;
-        return { ...draft, secondarySubtitles: cleanSec };
-    }
-    return { ...draft, secondarySubtitles: createSecondarySubtitleTrackFromPrimary(draft) };
-};
-
-/** Removes the `CC 2` track strictly from the target clip scope while preserving cues on other clips. */
-export const removeSecondaryTrackForScope = (draft: VideoDraft, scopeSceneId?: string | null): VideoDraft => {
-    const scenes = draft.scenes || [];
-    if (scopeSceneId && scopeSceneId !== "master") {
-        const idx = scenes.findIndex((s) => s.id === scopeSceneId);
-        const target = idx >= 0 ? scenes[idx] : undefined;
-        if (target) {
-            const nextTarget = { ...target };
-            delete nextTarget.secondarySubtitles;
-            const nextScenes = [...scenes];
-            nextScenes[idx] = nextTarget;
-            const anyCustomHasCc2 = nextScenes.some((s) => isCustomVideoScene(s) && s.secondarySubtitles !== undefined);
-            if (draft.secondarySubtitles?.hideOnMaster && !anyCustomHasCc2) {
-                const { secondarySubtitles: _omitSec, ...rest } = draft;
-                void _omitSec;
-                return { ...rest, scenes: nextScenes };
-            }
-            return { ...draft, scenes: nextScenes };
-        }
-    }
-    const anyCustomHasCc2 = scenes.some((s) => isCustomVideoScene(s) && s.secondarySubtitles !== undefined);
-    if (anyCustomHasCc2 && draft.secondarySubtitles) {
-        return { ...draft, secondarySubtitles: { ...draft.secondarySubtitles, subtitles: [], hideOnMaster: true } };
-    }
-    const { secondarySubtitles: _omitSec, ...rest } = draft;
-    void _omitSec;
-    return rest;
-};
-
-/** Counts all cues across Master (`CC 1` + `CC 2`) and custom uploaded video clips. */
-export const getTotalSubtitleCount = (draft: Pick<VideoDraft, "subtitles" | "secondarySubtitles" | "scenes">): number => {
-    let total = (draft.subtitles?.length ?? 0) + (draft.secondarySubtitles?.subtitles?.length ?? 0);
+/** Counts all cues across Master and custom uploaded video clips. */
+export const getTotalSubtitleCount = (draft: Pick<VideoDraft, "subtitles" | "scenes">): number => {
+    let total = draft.subtitles?.length ?? 0;
     for (const sc of draft.scenes || []) {
-        if (isCustomVideoScene(sc)) {
-            total += (sc.subtitles?.length ?? 0) + (sc.secondarySubtitles?.length ?? 0);
-        }
+        if (isCustomVideoScene(sc)) total += sc.subtitles?.length ?? 0;
     }
     return total;
 };
 
 /** Resolves whether captions should render on `scene`. */
 export const shouldShowSceneSubtitles = (
-    scene: (Pick<TimelineScene, "mediaUrl" | "mediaType" | "hookSourceSceneId" | "showSubtitles" | "hidden" | "subtitles" | "secondarySubtitles"> & { id?: string }) | null | undefined,
+    scene: (Pick<TimelineScene, "mediaUrl" | "mediaType" | "hookSourceSceneId" | "showSubtitles" | "hidden" | "subtitles"> & { id?: string }) | null | undefined,
     globalCcOn: boolean,
     scenes?: readonly TimelineScene[]
 ): boolean => {

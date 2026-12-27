@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyUrduDefaultsIfTransitioned, createAdjacentSubtitle, createDefaultVideoDraft, createSecondarySubtitleTrackFromPrimary, evaluateWordmarkWipe, getOutroSheenTime, getPrimarySubtitleTrack, getSceneBoundaries, getSecondarySubtitleTrack, getSubtitleTranslationVerticalLayout, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, normalizeTranscribeLanguageMode, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_COLOR_OPTIONS, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
-import { computeUncoveredSubtitleWindows, rechunkWhisperTranscript } from "@/lib/server/whisperRechunk";
+import { applyUrduDefaultsIfTransitioned, createAdjacentSubtitle, createDefaultVideoDraft, evaluateWordmarkWipe, getOutroSheenTime, getPrimarySubtitleTrack, getSceneBoundaries, getSubtitleTranslationVerticalLayout, getWordmarkSheenState, isDualSpeakerCue, joinConsecutiveCues, mediaTimeToTimelineTime, mergeDualSpeakerCues, normalizeTranscribeLanguageMode, scanSubtitleFillers, SPEAKER_2_ASS_BGR, splitCueToDualSpeaker, SUBTITLE_COLOR_OPTIONS, SUBTITLE_FONT_OPTIONS, timelineTimeToMediaTime, type SubtitleFontId, type SubtitleSegment, type VideoDraft } from "../../types/news";
+import { rechunkWhisperTranscript } from "@/lib/server/whisperRechunk";
 import { resolveBoundaryCut } from "../../components/templates/VideoCard/avSyncHelpers";
 import { getNextCutMediaTarget, shouldUseStandbyDeck } from "../../components/templates/VideoCard/dualDeckHelpers";
 import {
@@ -10,15 +10,11 @@ import {
     compute2dContourClearance,
 } from "@/app/admin/utils/nastaliqSpacingScanner";
 import {
-    addSecondaryTrackForScope,
     getSubtitleHorizontalMargins,
     getSubtitleOffsetBounds,
     getSubtitleOffsetY,
     getSubtitleVerticalLayout,
-    hasSecondaryTrackForScope,
-    removeSecondaryTrackForScope,
     shouldShowSceneSubtitles,
-    swapSubtitleTrackPositions,
 } from "../subtitleLayout";
 import {
     findSubtitleAtMediaTime,
@@ -549,93 +545,22 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             subtitleGrow: "up",
             subtitleIgnoreSafeZone: true,
         });
-        const sec = createSecondarySubtitleTrackFromPrimary(baseDraft, [
-            { id: "c2-1", start: 6.25, end: 8.0, text: "English translation" },
-        ]);
-        expect(sec.enabled).toBe(true);
-        expect(sec.position).toBe("high");
-        expect(sec.offsetYByRatio).toEqual({ "4:5": 36 });
-        expect(sec.font).toBe("dm-sans");
-        expect(sec.backdrop).toBe("shadow");
-        expect(sec.fontSize).toBe(34);
-        expect(sec.color).toBe("gold");
-        expect(sec.bold).toBe(false);
-        expect(sec.grow).toBe("up");
-        expect(sec.ignoreSafeZone).toBe(true);
         expect(SUBTITLE_COLOR_OPTIONS.gold.cssColor).toBe("#D1A84B");
         expect(SUBTITLE_COLOR_OPTIONS.green.cssColor).toBe("#4EB068");
         expect(SUBTITLE_COLOR_OPTIONS.green.assBgr).toBe("&H0068B04E");
 
-        const dualDraft: VideoDraft = {
+        const singleDraft: VideoDraft = {
             ...baseDraft,
             scenes: [{ id: "s1", title: "Clip", duration: 15, clipStartOffset: 0 }],
-            subtitles: [{ id: "c1-1", start: 1.0, end: 3.0, text: "کہاں ہے تو" }],
-            secondarySubtitles: sec,
+            subtitles: [
+                { id: "c1-1", start: 1.0, end: 3.0, text: "کہاں ہے تو" },
+                { id: "c1-2", start: 6.25, end: 8.0, text: "English translation" },
+            ],
         };
-        expect(getActiveSubtitleTimelineTimes(dualDraft)).toEqual([1.0, 6.25]);
+        expect(getActiveSubtitleTimelineTimes(singleDraft)).toEqual([1.0, 6.25]);
     });
 
-    it("losslessly swaps vertical placement between CC 1 and CC 2 while keeping text, styling, and track identity", () => {
-        const singleDraft = makeDraft({ subtitlePosition: "bottom", subtitleOffsetYByRatio: { "4:5": 15 } });
-        expect(swapSubtitleTrackPositions(singleDraft)).toBe(singleDraft);
-
-        const dualDraft: VideoDraft = makeDraft({
-            aspectRatio: "4:5",
-            subtitles: [{ id: "u1", start: 0, end: 2, text: "کہاں ہے تو" }],
-            subtitlePosition: "bottom",
-            subtitleOffsetYByRatio: { "4:5": 15 },
-            subtitleFont: "noto-nastaliq",
-            subtitleBackdrop: "none",
-            subtitleFontSize: 42,
-            subtitleColor: "green",
-            subtitleBold: false,
-            subtitleGrow: undefined,
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "e1", start: 0, end: 2, text: "Where are you" }],
-                position: "high",
-                offsetYByRatio: { "4:5": 40, "9:16": -12 },
-                font: "plus-jakarta",
-                backdrop: "shadow",
-                fontSize: 30,
-                color: "white",
-                bold: true,
-                grow: "up",
-            },
-        });
-
-        const swapped = swapSubtitleTrackPositions(dualDraft);
-        expect(swapped.subtitlePosition).toBe("high");
-        expect(swapped.subtitleOffsetYByRatio).toEqual({ "4:5": 40, "9:16": -12 });
-        expect(swapped.subtitleGrow).toBe("up");
-        expect(swapped.subtitles).toBe(dualDraft.subtitles);
-        expect(swapped.subtitleFont).toBe("noto-nastaliq");
-        expect(swapped.subtitleColor).toBe("green");
-        expect(swapped.subtitleBold).toBe(false);
-
-        expect(swapped.secondarySubtitles?.position).toBe("bottom");
-        expect(swapped.secondarySubtitles?.offsetYByRatio).toEqual({ "4:5": 15 });
-        expect("grow" in (swapped.secondarySubtitles ?? {})).toBe(false);
-        expect(swapped.secondarySubtitles?.subtitles).toBe(dualDraft.secondarySubtitles?.subtitles);
-        expect(swapped.secondarySubtitles?.font).toBe("plus-jakarta");
-        expect(swapped.secondarySubtitles?.color).toBe("white");
-        expect(swapped.secondarySubtitles?.bold).toBe(true);
-
-        // Cloned offset objects avoid mutating original draft references
-        expect(swapped.subtitleOffsetYByRatio).not.toBe(dualDraft.secondarySubtitles?.offsetYByRatio);
-        expect(swapped.secondarySubtitles?.offsetYByRatio).not.toBe(dualDraft.subtitleOffsetYByRatio);
-
-        // Calling swap a second time restores exact original positions on both tracks
-        const restored = swapSubtitleTrackPositions(swapped);
-        expect(restored.subtitlePosition).toBe("bottom");
-        expect(restored.subtitleOffsetYByRatio).toEqual({ "4:5": 15 });
-        expect("subtitleGrow" in restored).toBe(false);
-        expect(restored.secondarySubtitles?.position).toBe("high");
-        expect(restored.secondarySubtitles?.offsetYByRatio).toEqual({ "4:5": 40, "9:16": -12 });
-        expect(restored.secondarySubtitles?.grow).toBe("up");
-    });
-
-    it("isolates custom-clip scenes from Master subtitles and merges clip-bound CC 1 / CC 2 cues into one timeline", () => {
+    it("isolates custom-clip scenes from Master subtitles and merges clip-bound cues into one timeline", () => {
         const masterWithEmptyBroll = makeDraft({
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 5, clipStartOffset: 0 },
@@ -650,10 +575,9 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             { id: "m1", start: 1.0, end: 3.0, text: "Master line" },
         ]);
 
-        // Once the custom-clip card gets its own source-timed CC 1 & CC 2 cues, both merge cleanly onto the unified timeline
+        // Once the custom-clip card gets its own source-timed cues, they merge cleanly onto the unified timeline
         const mergedDraft: VideoDraft = {
             ...masterWithEmptyBroll,
-            secondarySubtitles: { enabled: true, subtitles: [] },
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 5, clipStartOffset: 0 },
                 {
@@ -663,85 +587,30 @@ describe("unified subtitle projection & O(log N) lookup", () => {
                     mediaUrl: "/api/video/ingest?id=new-clip.mp4",
                     clipStartOffset: 2,
                     mediaDuration: 20,
-                    subtitles: [{ id: "c1", start: 2.5, end: 4.5, text: "Custom clip cue" }],
-                    secondarySubtitles: [{ id: "c2", start: 3.0, end: 5.0, text: "Custom translation" }],
+                    subtitles: [{ id: "c1", start: 2.5, end: 4.5, text: "Custom clip cue", translation: "Custom translation" }],
                 },
             ],
         };
         expect(shouldShowSceneSubtitles(mergedDraft.scenes[1], true)).toBe(true);
         expect(getSceneSubtitles(mergedDraft, 5, 15)).toEqual([
-            { id: "c1", start: 2.5, end: 4.5, text: "Custom clip cue" },
+            { id: "c1", start: 2.5, end: 4.5, text: "Custom clip cue", translation: "Custom translation" },
         ]);
         // Angle starts at timeline 5.0s and clipStartOffset 2.0s -> source cue [2.5, 4.5] lands at [5.5, 7.5]
         expect(projectSubtitlesToTimeline(mergedDraft)).toEqual([
             { id: "m1", start: 1.0, end: 3.0, text: "Master line" },
-            { id: "c1", start: 5.5, end: 7.5, text: "Custom clip cue" },
+            { id: "c1", start: 5.5, end: 7.5, text: "Custom clip cue", translation: "Custom translation" },
         ]);
         expect(getMediaSubtitleTimelineTime(mergedDraft, 2.5, "angle-new")).toBe(5.5);
-        expect(getActiveSubtitleTimelineTimes(mergedDraft)).toEqual([1.0, 5.5, 6.0]);
-        expect(buildTimelineSrtContent(mergedDraft, "primary")).toContain("00:00:05,500 --> 00:00:07,500\nCustom clip cue");
-        expect(buildTimelineSrtContent(mergedDraft, "secondary")).toContain("00:00:06,000 --> 00:00:08,000\nCustom translation");
+        expect(getActiveSubtitleTimelineTimes(mergedDraft)).toEqual([1.0, 5.5]);
+        expect(buildTimelineSrtContent(mergedDraft)).toContain("00:00:05,500 --> 00:00:07,500\nCustom clip cue");
+        expect(buildTimelineSrtContent(mergedDraft, { translationOnly: true })).toContain("00:00:05,500 --> 00:00:07,500\nCustom translation");
     });
 
-    it("adds and removes CC 2 strictly per clip scope without deleting other clips' CC 2 tracks", () => {
-        const dualBase: VideoDraft = makeDraft({
-            subtitles: [{ id: "m1", start: 0, end: 2, text: "Master CC1" }],
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "m2", start: 0, end: 2, text: "Master CC2" }],
-                color: "gold",
-            },
-            scenes: [
-                { id: "scene-1", title: "Hook", duration: 5 },
-                {
-                    id: "angle-new",
-                    title: "Angle",
-                    duration: 10,
-                    mediaUrl: "/api/video/ingest?id=new-clip.mp4",
-                    subtitles: [{ id: "c1", start: 0, end: 2, text: "Clip CC1" }],
-                    secondarySubtitles: [{ id: "c2", start: 0, end: 2, text: "Clip CC2" }],
-                },
-            ],
-        });
-
-        // Removing CC 2 on 03. ANGLE preserves MASTER CC 2 completely
-        const afterRemoveAngle = removeSecondaryTrackForScope(dualBase, "angle-new");
-        expect(hasSecondaryTrackForScope(afterRemoveAngle, "angle-new")).toBe(false);
-        expect(hasSecondaryTrackForScope(afterRemoveAngle, "master")).toBe(true);
-        expect(afterRemoveAngle.secondarySubtitles?.subtitles).toEqual([{ id: "m2", start: 0, end: 2, text: "Master CC2" }]);
-        expect(afterRemoveAngle.scenes[1]?.secondarySubtitles).toBeUndefined();
-
-        // Removing CC 2 on MASTER while 03. ANGLE still has CC 2 keeps 03. ANGLE's CC 2 cues & shared style intact
-        const afterRemoveMaster = removeSecondaryTrackForScope(dualBase, "master");
-        expect(hasSecondaryTrackForScope(afterRemoveMaster, "master")).toBe(false);
-        expect(hasSecondaryTrackForScope(afterRemoveMaster, "angle-new")).toBe(true);
-        expect(afterRemoveMaster.secondarySubtitles?.hideOnMaster).toBe(true);
-        expect(afterRemoveMaster.secondarySubtitles?.subtitles).toEqual([]);
-        expect(afterRemoveMaster.secondarySubtitles?.color).toBe("gold");
-        expect(afterRemoveMaster.scenes[1]?.secondarySubtitles).toEqual([{ id: "c2", start: 0, end: 2, text: "Clip CC2" }]);
-
-        // Removing the last remaining custom clip's CC 2 cleans up the hidden shell completely
-        const afterRemoveBoth = removeSecondaryTrackForScope(afterRemoveMaster, "angle-new");
-        expect(afterRemoveBoth.secondarySubtitles).toBeUndefined();
-
-        // Adding CC 2 on 03. ANGLE when MASTER has none enables CC 2 on 03. ANGLE without activating MASTER CC 2
-        const noCc2 = makeDraft({
-            scenes: [
-                { id: "scene-1", title: "Hook", duration: 5 },
-                { id: "angle-new", title: "Angle", duration: 10, mediaUrl: "/api/video/ingest?id=new-clip.mp4" },
-            ],
-        });
-        const addedOnAngle = addSecondaryTrackForScope(noCc2, "angle-new");
-        expect(hasSecondaryTrackForScope(addedOnAngle, "angle-new")).toBe(true);
-        expect(hasSecondaryTrackForScope(addedOnAngle, "master")).toBe(false);
-    });
-
-    it("collects both CC 1 and CC 2 timeline and source .SRT exports across Master and custom-clip scenes", () => {
+    it("collects timeline and source .SRT exports across Master and custom-clip scenes", () => {
         const emptyDraft = makeDraft({ subtitles: [] });
         const emptyPresence = getSubtitleTrackPresence(emptyDraft);
         expect(emptyPresence).toEqual({
             hasPrimary: false,
-            hasSecondary: false,
             timelineFileCount: 0,
             sourceFileCount: 0,
         });
@@ -755,35 +624,15 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         });
         expect(getSubtitleTrackPresence(singleOnly)).toEqual({
             hasPrimary: true,
-            hasSecondary: false,
             timelineFileCount: 1,
             sourceFileCount: 1,
         });
         expect(collectTimelineSrtExports(singleOnly).map((f) => f.filename)).toEqual(["zayn.srt"]);
         expect(collectSourceSrtExports(singleOnly).map((f) => f.filename)).toEqual(["zayn-source.srt"]);
 
-        const cc2Only = makeDraft({
+        const bilingualMerged = makeDraft({
             videoName: "zayn.mp4",
-            subtitles: [],
-            secondarySubtitles: { enabled: true, subtitles: [{ id: "e1", start: 0, end: 2, text: "English line" }] },
-            scenes: [{ id: "s1", title: "Hook", duration: 5 }],
-        });
-        expect(getSubtitleTrackPresence(cc2Only)).toEqual({
-            hasPrimary: false,
-            hasSecondary: true,
-            timelineFileCount: 1,
-            sourceFileCount: 1,
-        });
-        expect(collectTimelineSrtExports(cc2Only).map((f) => f.filename)).toEqual(["zayn-cc2.srt"]);
-        expect(collectSourceSrtExports(cc2Only).map((f) => f.filename)).toEqual(["zayn-cc2-source.srt"]);
-
-        const dualMerged = makeDraft({
-            videoName: "zayn.mp4",
-            subtitles: [{ id: "u1", start: 1.0, end: 3.0, text: "آنکھوں میں آنسو نہیں ہے" }],
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "e1", start: 1.0, end: 3.0, text: "There are no tears in the eyes." }],
-            },
+            subtitles: [{ id: "u1", start: 1.0, end: 3.0, text: "آنکھوں میں آنسو نہیں ہے", translation: "There are no tears in the eyes." }],
             scenes: [
                 { id: "s1", title: "Hook", duration: 5, clipStartOffset: 0 },
                 {
@@ -793,34 +642,32 @@ describe("unified subtitle projection & O(log N) lookup", () => {
                     mediaUrl: "/api/video/ingest?id=angle2.mp4",
                     clipStartOffset: 2,
                     mediaDuration: 20,
-                    subtitles: [{ id: "cu1", start: 2.5, end: 4.5, text: "کہاں ہے تُو" }],
-                    secondarySubtitles: [{ id: "ce1", start: 2.5, end: 4.5, text: "Where are you" }],
+                    subtitles: [{ id: "cu1", start: 2.5, end: 4.5, text: "کہاں ہے تُو", translation: "Where are you" }],
                 },
             ],
         });
-        expect(getSubtitleTrackPresence(dualMerged)).toEqual({
+        expect(getSubtitleTrackPresence(bilingualMerged)).toEqual({
             hasPrimary: true,
-            hasSecondary: true,
             timelineFileCount: 2,
             sourceFileCount: 4,
         });
-        const timelineExports = collectTimelineSrtExports(dualMerged);
-        expect(timelineExports.map((f) => f.filename)).toEqual(["zayn-cc1.srt", "zayn-cc2.srt"]);
+        const timelineExports = collectTimelineSrtExports(bilingualMerged);
+        expect(timelineExports.map((f) => f.filename)).toEqual(["zayn.srt", "zayn-translation.srt"]);
         expect(timelineExports[0]?.content).toContain("آنکھوں میں آنسو نہیں ہے");
         expect(timelineExports[0]?.content).toContain("00:00:05,500 --> 00:00:07,500\nکہاں ہے تُو");
         expect(timelineExports[1]?.content).toContain("There are no tears in the eyes.");
         expect(timelineExports[1]?.content).toContain("00:00:05,500 --> 00:00:07,500\nWhere are you");
 
-        const sourceExports = collectSourceSrtExports(dualMerged);
+        const sourceExports = collectSourceSrtExports(bilingualMerged);
         expect(sourceExports.map((f) => f.filename)).toEqual([
-            "zayn-cc1-source.srt",
-            "zayn-cc2-source.srt",
-            "zayn-scene2-cc1-source.srt",
-            "zayn-scene2-cc2-source.srt",
+            "zayn-source.srt",
+            "zayn-translation-source.srt",
+            "zayn-scene2-source.srt",
+            "zayn-scene2-translation-source.srt",
         ]);
 
         const allMuted = makeDraft({
-            ...dualMerged,
+            ...bilingualMerged,
             scenes: [
                 { id: "s1", title: "Hook", duration: 5, showSubtitles: false },
                 {
@@ -829,8 +676,7 @@ describe("unified subtitle projection & O(log N) lookup", () => {
                     duration: 10,
                     mediaUrl: "/api/video/ingest?id=angle2.mp4",
                     showSubtitles: false,
-                    subtitles: [{ id: "cu1", start: 2.5, end: 4.5, text: "Muted" }],
-                    secondarySubtitles: [{ id: "ce1", start: 2.5, end: 4.5, text: "Muted EN" }],
+                    subtitles: [{ id: "cu1", start: 2.5, end: 4.5, text: "Muted", translation: "Muted EN" }],
                 },
             ],
         });
@@ -840,7 +686,6 @@ describe("unified subtitle projection & O(log N) lookup", () => {
     it("projects linked custom-clip subtitles onto Hook/Re-Hook when hookSourceSceneId targets a custom video card", () => {
         const linkedDraft = makeDraft({
             subtitles: [{ id: "m1", start: 0.5, end: 2.5, text: "Master line" }],
-            secondarySubtitles: { enabled: true, subtitles: [{ id: "m2", start: 0.5, end: 2.5, text: "Master translation" }] },
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 4, clipStartOffset: 5, hookSourceSceneId: "angle-new" },
                 { id: "scene-2", title: "Story", duration: 10, clipStartOffset: 0 },
@@ -851,20 +696,19 @@ describe("unified subtitle projection & O(log N) lookup", () => {
                     mediaUrl: "/api/video/ingest?id=new-clip.mp4",
                     clipStartOffset: 4,
                     mediaDuration: 20,
-                    subtitles: [{ id: "c1", start: 6.0, end: 8.5, text: "Angle hook Urdu" }],
-                    secondarySubtitles: [{ id: "c2", start: 6.0, end: 8.5, text: "Angle hook English" }],
+                    subtitles: [{ id: "c1", start: 6.0, end: 8.5, text: "Angle hook Urdu", translation: "Angle hook English" }],
                 },
             ],
         });
 
         expect(shouldShowSceneSubtitles(linkedDraft.scenes[0], true, linkedDraft.scenes)).toBe(true);
         expect(getSceneSubtitles(linkedDraft, 0, 4)).toEqual([
-            { id: "c1", start: 6.0, end: 8.5, text: "Angle hook Urdu" },
+            { id: "c1", start: 6.0, end: 8.5, text: "Angle hook Urdu", translation: "Angle hook English" },
         ]);
         // Hook [0..4] plays angle-new [5..9] -> cue [6..8.5] lands at [1.0..3.5]; Story [4..14] plays Master [0..10] -> m1 at [4.5..6.5]; Angle [14..24] plays [4..14] -> c1 at [16.0..18.5]
-        expect(buildTimelineSrtContent(linkedDraft, "primary")).toContain("00:00:01,000 --> 00:00:03,500\nAngle hook Urdu");
-        expect(buildTimelineSrtContent(linkedDraft, "primary")).toContain("00:00:04,500 --> 00:00:06,500\nMaster line");
-        expect(buildTimelineSrtContent(linkedDraft, "secondary")).toContain("00:00:01,000 --> 00:00:03,500\nAngle hook English");
+        expect(buildTimelineSrtContent(linkedDraft)).toContain("00:00:01,000 --> 00:00:03,500\nAngle hook Urdu");
+        expect(buildTimelineSrtContent(linkedDraft)).toContain("00:00:04,500 --> 00:00:06,500\nMaster line");
+        expect(buildTimelineSrtContent(linkedDraft, { translationOnly: true })).toContain("00:00:01,000 --> 00:00:03,500\nAngle hook English");
     });
 
     it("excludes hidden scenes from track presence and handles single-word/multiline dual-speaker and Urdu filler punctuation", () => {
@@ -925,30 +769,13 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         expect(enWithUrduPunct[0]?.afterText).not.toMatch(/um/i);
     });
 
-    it("normalizes transcribe language modes, computes uncovered gap windows, and merges gap-fill cues without overwriting", () => {
+    it("normalizes transcribe language modes", () => {
         expect(normalizeTranscribeLanguageMode("en")).toBe("en");
         expect(normalizeTranscribeLanguageMode("ur")).toBe("ur");
         expect(normalizeTranscribeLanguageMode("auto")).toBe("en");
         expect(normalizeTranscribeLanguageMode("ur-en")).toBe("en");
         expect(normalizeTranscribeLanguageMode("fr")).toBe("en");
         expect(normalizeTranscribeLanguageMode(undefined)).toBe("en");
-
-        // Detects uncovered gaps >= 1.0s, ignores short gaps < 1.0s, applies 0.12s guard pad, and subdivides > 20s spans
-        const windows = computeUncoveredSubtitleWindows(
-            [
-                { start: 0, end: 5 },
-                { start: 5.8, end: 10 }, // 0.8s gap -> ignored
-                { start: 13, end: 16 }, // 3.0s gap [10.12, 12.88]
-            ],
-            60
-        );
-        expect(windows).toEqual([
-            { start: 10.12, end: 12.88 },
-            { start: 16.12, end: 30.747 },
-            { start: 30.747, end: 45.373 },
-            { start: 45.373, end: 60 },
-        ]);
-        expect(computeUncoveredSubtitleWindows([], 0)).toEqual([]);
     });
 
     it("applies clean English/Urdu track defaults, seam-anchored attached translations, and 1:1 ASS export parity", () => {
@@ -973,22 +800,12 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             bold: false,
         });
 
-        // Uncustomized CC 1 cloned to CC 2 leaves style overrides undefined so Urdu auto-adapts
-        const autoSec = createSecondarySubtitleTrackFromPrimary(enDraft, [
-            { id: "u1", start: 0.5, end: 3.5, text: "نہ کِدرے جاویں سائیاں", translation: "Don't go anywhere, beloved" },
-        ]);
-        expect(autoSec.position).toBe("middle");
-        expect(autoSec.font).toBeUndefined();
-        expect(autoSec.backdrop).toBeUndefined();
-        expect(autoSec.color).toBeUndefined();
-        expect(autoSec.bold).toBeUndefined();
-
         const urduDraft: VideoDraft = {
             ...enDraft,
             subtitlePosition: "high",
-            secondarySubtitles: autoSec,
+            subtitles: [{ id: "u1", start: 0.5, end: 3.5, text: "نہ کِدرے جاویں سائیاں", translation: "Don't go anywhere, beloved" }],
         };
-        const urTrack = getSecondarySubtitleTrack(urduDraft)!;
+        const urTrack = getPrimarySubtitleTrack(urduDraft);
         expect(urTrack.isUrduTrack).toBe(true);
         expect(urTrack.font).toBe("noto-nastaliq");
         expect(urTrack.backdrop).toBe("none");
@@ -1014,12 +831,11 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         });
         expect(projected[0]?.translation).toBe("Matter of the heart");
 
-        // ASS export emits paired Secondary + SecondaryTranslation styles with exact default metrics
+        // ASS export emits paired Default + DefaultTranslation styles with exact default metrics
         const ass = buildAssSubtitles(
             {
                 ...urduDraft,
                 scenes: [{ id: "s1", title: "Clip", duration: 10, clipStartOffset: 0 }],
-                subtitles: [],
             },
             [{ id: "s1", title: "Clip", duration: 10, clipStartOffset: 0 }],
             [{ start: 0, end: 10 }],
@@ -1029,81 +845,44 @@ describe("unified subtitle projection & O(log N) lookup", () => {
             false,
             10
         )!;
-        expect(ass).toContain("Style: Secondary,Noto Nastaliq Urdu,105,&H0068B04E,&H0068B04E,&HB8000000,&H66000000,-1,0,0,0,100,100,0.4,0,1,0.6,1.5,2,120,120,");
-        expect(ass).toContain("Style: SecondaryTranslation,Plus Jakarta Sans Medium,53,&H00FFFFFF,&H00FFFFFF,&HB8000000,&H66000000,0,0,0,0,100,100,0.4,0,1,0.6,1.5,8,120,120,");
-        expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,Secondary,,0,0,0,,");
-        expect(ass).toContain("Dialogue: 1,0:00:00.50,0:00:03.50,SecondaryTranslation,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Don't go anywhere, beloved");
+        expect(ass).toContain("Style: Default,Noto Nastaliq Urdu,105,&H0068B04E,&H0068B04E,&HB8000000,&H66000000,-1,0,0,0,100,100,0.4,0,1,0.6,1.5,2,120,120,");
+        expect(ass).toContain("Style: DefaultTranslation,Plus Jakarta Sans Medium,53,&H00FFFFFF,&H00FFFFFF,&HB8000000,&H66000000,0,0,0,0,100,100,0.4,0,1,0.6,1.5,8,120,120,");
+        expect(ass).toContain("Dialogue: 0,0:00:00.50,0:00:03.50,Default,,0,0,0,,");
+        expect(ass).toContain("Dialogue: 0,0:00:00.50,0:00:03.50,DefaultTranslation,,0,0,0,,{\\xshad0\\yshad1.5\\blur1.4}Don't go anywhere, beloved");
 
-        // Transitioning a CC 2 track with stale English overrides onto Urdu auto-enables Nastaliq + Green + Bold ON
-        const staleEnglishSec: VideoDraft = {
+        // Transitioning from stale English overrides onto Urdu auto-enables Nastaliq + Green + Bold ON
+        const staleEnglish: VideoDraft = {
             ...enDraft,
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [],
-                font: "plus-jakarta",
-                color: "white",
-                bold: false,
-            },
+            subtitles: [],
+            subtitleFont: "plus-jakarta",
+            subtitleColor: "white",
+            subtitleBold: false,
         };
         const transitioned = applyUrduDefaultsIfTransitioned(
-            staleEnglishSec,
-            "secondary",
+            staleEnglish,
             [],
             [{ id: "u2", start: 0, end: 2, text: "دل کی بات" }]
         );
-        expect(transitioned.secondarySubtitles?.font).toBe("noto-nastaliq");
-        expect(transitioned.secondarySubtitles?.color).toBe("green");
-        expect(transitioned.secondarySubtitles?.bold).toBe(true);
+        expect(transitioned.subtitleFont).toBe("noto-nastaliq");
+        expect(transitioned.subtitleColor).toBe("green");
+        expect(transitioned.subtitleBold).toBe(true);
 
         // Editing an already-Urdu track preserves explicit user overrides (bold: false, white, noto-arabic)
         const manualUrdu: VideoDraft = {
             ...enDraft,
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "u2", start: 0, end: 2, text: "پہلی سطر" }],
-                font: "noto-arabic",
-                color: "white",
-                bold: false,
-            },
+            subtitles: [{ id: "u2", start: 0, end: 2, text: "پہلی سطر" }],
+            subtitleFont: "noto-arabic",
+            subtitleColor: "white",
+            subtitleBold: false,
         };
         const preserved = applyUrduDefaultsIfTransitioned(
             manualUrdu,
-            "secondary",
-            manualUrdu.secondarySubtitles!.subtitles,
+            manualUrdu.subtitles!,
             [{ id: "u2", start: 0, end: 2, text: "دوسری سطر" }]
         );
-        expect(preserved.secondarySubtitles?.font).toBe("noto-arabic");
-        expect(preserved.secondarySubtitles?.color).toBe("white");
-        expect(preserved.secondarySubtitles?.bold).toBe(false);
-    });
-
-    it("does not clone Urdu CC 1 font/colour/bold overrides onto a new CC 2 track so English defaults stay clean", () => {
-        const urduPrimary = makeDraft({
-            aspectRatio: "4:5",
-            subtitlePosition: "high",
-            subtitleOffsetYByRatio: { "4:5": 16 },
-            subtitleFontSize: 42,
-            subtitleBackdrop: "shadow",
-            subtitleFont: "noto-nastaliq",
-            subtitleColor: "green",
-            subtitleBold: true,
-            subtitles: [{ id: "u1", start: 1, end: 3.5, text: "رِل جاواں پنجابیاں دے نال" }],
-        });
-        const newSec = createSecondarySubtitleTrackFromPrimary(urduPrimary, [
-            { id: "c2-1", start: 1, end: 3.5, text: "" },
-        ]);
-        expect(newSec.font).toBeUndefined();
-        expect(newSec.color).toBeUndefined();
-        expect(newSec.bold).toBeUndefined();
-        expect(newSec.position).toBe("high");
-        expect(newSec.fontSize).toBe(42);
-        expect(newSec.backdrop).toBe("shadow");
-
-        const resolvedSec = getSecondarySubtitleTrack({ ...urduPrimary, secondarySubtitles: newSec })!;
-        expect(resolvedSec.isUrduTrack).toBe(false);
-        expect(resolvedSec.font).toBe("plus-jakarta");
-        expect(resolvedSec.color).toBe("white");
-        expect(resolvedSec.bold).toBe(false);
+        expect(preserved.subtitleFont).toBe("noto-arabic");
+        expect(preserved.subtitleColor).toBe("white");
+        expect(preserved.subtitleBold).toBe(false);
     });
 
     it("exports separate timeline and source translation .SRT files and counts them accurately", () => {
@@ -1124,14 +903,13 @@ describe("unified subtitle projection & O(log N) lookup", () => {
         });
         expect(getSubtitleTrackPresence(noTrDraft)).toEqual({
             hasPrimary: true,
-            hasSecondary: false,
             timelineFileCount: 1,
             sourceFileCount: 1,
         });
         expect(collectTimelineSrtExports(noTrDraft).every((f) => !f.isTranslation)).toBe(true);
         expect(collectSourceSrtExports(noTrDraft).every((f) => !f.isTranslation)).toBe(true);
 
-        const dualDraft = makeDraft({
+        const bilingualDraft = makeDraft({
             videoName: "imran.mp4",
             videoDuration: 20,
             scenes: [
@@ -1147,39 +925,30 @@ describe("unified subtitle projection & O(log N) lookup", () => {
                     subtitles: [{ id: "cs1", start: 0, end: 2, text: "شاباش", translation: "Bravo" }],
                 },
             ],
-            subtitles: [{ id: "c1", start: 1, end: 4, text: "English CC1" }],
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: segs,
-            },
+            subtitles: segs,
         });
-        expect(buildTimelineSrtContent(dualDraft, "secondary", { translationOnly: true })).toBe(
-            "1\n00:00:00,000 --> 00:00:02,000\nFirst line\n\n2\n00:00:04,000 --> 00:00:06,000\nThird line\n"
+        expect(buildTimelineSrtContent(bilingualDraft, { translationOnly: true })).toBe(
+            "1\n00:00:00,000 --> 00:00:02,000\nFirst line\n\n2\n00:00:04,000 --> 00:00:06,000\nThird line\n\n3\n00:00:10,000 --> 00:00:12,000\nBravo\n"
         );
-        expect(getSubtitleTrackPresence(dualDraft)).toEqual({
+        expect(getSubtitleTrackPresence(bilingualDraft)).toEqual({
             hasPrimary: true,
-            hasSecondary: true,
-            timelineFileCount: 4,
-            sourceFileCount: 5,
+            timelineFileCount: 2,
+            sourceFileCount: 4,
         });
 
-        const timelineFiles = collectTimelineSrtExports(dualDraft);
+        const timelineFiles = collectTimelineSrtExports(bilingualDraft);
         expect(timelineFiles.map((f) => f.filename)).toEqual([
-            "imran-cc1.srt",
-            "imran-cc1-translation.srt",
-            "imran-cc2.srt",
-            "imran-cc2-translation.srt",
+            "imran.srt",
+            "imran-translation.srt",
         ]);
         expect(timelineFiles.filter((f) => f.isTranslation).map((f) => f.filename)).toEqual([
-            "imran-cc1-translation.srt",
-            "imran-cc2-translation.srt",
+            "imran-translation.srt",
         ]);
 
-        const sourceFiles = collectSourceSrtExports(dualDraft);
+        const sourceFiles = collectSourceSrtExports(bilingualDraft);
         expect(sourceFiles.map((f) => f.filename)).toEqual([
-            "imran-cc1-source.srt",
-            "imran-cc2-source.srt",
-            "imran-cc2-translation-source.srt",
+            "imran-source.srt",
+            "imran-translation-source.srt",
             "imran-scene2-source.srt",
             "imran-scene2-translation-source.srt",
         ]);

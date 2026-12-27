@@ -30,7 +30,6 @@ import {
     getSubtitleTranslationVerticalLayout,
     getSubtitleVerticalLayout,
     getPrimarySubtitleTrack,
-    getSecondarySubtitleTrack,
     hasTranslationsInSubtitles,
     isUrduFontId,
     MIN_PROJECTED_CUE_SEC,
@@ -119,7 +118,6 @@ interface VideoCardProps {
     onTogglePlay?: () => void;
     onRegisterAudioUnlock?: (unlock: (() => void) | null) => void;
     onMediaAspectChange?: (aspect: number) => void;
-    companionAudioUrl?: string;
     overlayOnly?: boolean;
     overlaySceneIndex?: number;
     exportMotionMask?: VideoExportMotionMask;
@@ -197,6 +195,7 @@ const SubtitleTrackLayer: React.FC<{
         ? seamLayout.parent
         : getSubtitleVerticalLayout(draft.aspectRatio, track.position, offsetY, track.grow);
 
+    const mainText = activeSubtitle.text.trim();
     const translationText = activeSubtitle.translation?.trim() ?? "";
     const trStyle = track.translation;
     const trFontOpt = SUBTITLE_FONT_OPTIONS[trStyle.font] || SUBTITLE_FONT_OPTIONS["plus-jakarta"];
@@ -209,33 +208,36 @@ const SubtitleTrackLayer: React.FC<{
     const trLineHeight = trHasUrdu && !isUrduFontId(trStyle.font)
         ? SUBTITLE_FONT_OPTIONS["noto-nastaliq"].assScale
         : trFontOpt.assScale;
+    const trVertical = seamLayout ? (mainText ? seamLayout.translation : seamLayout.translationSolo) : null;
 
     return (
         <>
-            <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
-                <span
-                    dir="auto"
-                    className="tpe-video-caption"
-                    data-backdrop={track.backdrop}
-                    style={{
-                        color: track.speakerColor && !dualLines && activeSubtitle.speaker === 2 ? altSpeakerColor : baseColor,
-                        fontFamily: !dualLines && hasUrduCaption ? urduFontFamily : ccFontFamily, fontSize: `${ccFontSize}px`, fontWeight: track.bold ? 700 : 400,
-                        lineHeight: !dualLines && hasUrduCaption ? urduLineHeight : baseLineHeight,
-                        ...(hasUrduCaption ? { letterSpacing: '0px' } : {}),
-                    }}
-                >
-                    {dualLines
-                        ? dualLines.map((line, idx) => {
-                            const lineIsUrdu = URDU_SCRIPT_RE.test(line);
-                            return (
-                                <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: track.speakerColor && idx > 0 ? altSpeakerColor : baseColor, fontFamily: lineIsUrdu ? urduFontFamily : ccFontFamily, lineHeight: lineIsUrdu ? urduLineHeight : baseLineHeight, ...(lineIsUrdu ? { letterSpacing: '0px' } : {}) }}>{line}</span>
-                            );
-                        })
-                        : activeSubtitle.text.trim()}
-                </span>
-            </div>
-            {seamLayout && translationText && (
-                <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [seamLayout.translation.anchor]: `${seamLayout.translation.marginPx}px` }}>
+            {mainText && (
+                <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [ccVertical.anchor]: `${ccVertical.marginPx}px` }}>
+                    <span
+                        dir="auto"
+                        className="tpe-video-caption"
+                        data-backdrop={track.backdrop}
+                        style={{
+                            color: track.speakerColor && !dualLines && activeSubtitle.speaker === 2 ? altSpeakerColor : baseColor,
+                            fontFamily: !dualLines && hasUrduCaption ? urduFontFamily : ccFontFamily, fontSize: `${ccFontSize}px`, fontWeight: track.bold ? 700 : 400,
+                            lineHeight: !dualLines && hasUrduCaption ? urduLineHeight : baseLineHeight,
+                            ...(hasUrduCaption ? { letterSpacing: '0px' } : {}),
+                        }}
+                    >
+                        {dualLines
+                            ? dualLines.map((line, idx) => {
+                                const lineIsUrdu = URDU_SCRIPT_RE.test(line);
+                                return (
+                                    <span key={idx} dir="auto" className="tpe-video-caption-dual" style={{ color: track.speakerColor && idx > 0 ? altSpeakerColor : baseColor, fontFamily: lineIsUrdu ? urduFontFamily : ccFontFamily, lineHeight: lineIsUrdu ? urduLineHeight : baseLineHeight, ...(lineIsUrdu ? { letterSpacing: '0px' } : {}) }}>{line}</span>
+                                );
+                            })
+                            : mainText}
+                    </span>
+                </div>
+            )}
+            {trVertical && translationText && (
+                <div className="tpe-video-subtitle-wrap" style={{ insetInlineStart: `${ccMargins.left}px`, insetInlineEnd: `${ccMargins.right}px`, [trVertical.anchor]: `${trVertical.marginPx}px` }}>
                     <span
                         dir="auto"
                         className="tpe-video-caption"
@@ -261,25 +263,15 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     draft, activeScene, isOutro, currentTime, hideSubtitles,
 }) => {
     if (hideSubtitles || isOutro) return null;
-    const track1 = getPrimarySubtitleTrack(draft);
-    const track2 = getSecondarySubtitleTrack(draft);
+    const track = getPrimarySubtitleTrack(draft);
     const customSubSource = isCustomVideoScene(activeScene)
         ? activeScene
         : resolveHookLinkedScene(draft.scenes, activeScene);
-    const track1ForScene = customSubSource ? { ...track1, subtitles: customSubSource.subtitles || [] } : track1;
-    const track2ForScene = track2 ? (customSubSource ? { ...track2, subtitles: customSubSource.secondarySubtitles || [] } : track2) : null;
-    const show1 = track1ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track1.enabled, draft.scenes);
-    const show2 = Boolean(track2ForScene && track2ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track2ForScene.enabled, draft.scenes));
-    if (!show1 && !show2) return null;
-    const hasTr1 = show1
-        && hasTranslationsInSubtitles(track1.subtitles, draft.scenes, "primary")
-        && projectSubtitleListToTimeline(draft, track1.subtitles, track1.enabled, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "primary" }).some((c) => Boolean(c.translation?.trim()));
-    const hasTr2 = Boolean(
-        show2
-        && track2
-        && hasTranslationsInSubtitles(track2.subtitles, draft.scenes, "secondary")
-        && projectSubtitleListToTimeline(draft, track2.subtitles, track2.enabled, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "secondary" }).some((c) => Boolean(c.translation?.trim()))
-    );
+    const trackForScene = customSubSource ? { ...track, subtitles: customSubSource.subtitles || [] } : track;
+    const show = trackForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track.enabled, draft.scenes);
+    if (!show) return null;
+    const hasTr = hasTranslationsInSubtitles(track.subtitles, draft.scenes)
+        && projectSubtitleListToTimeline(draft, track.subtitles, track.enabled, { minCueDuration: MIN_PROJECTED_CUE_SEC }).some((c) => Boolean(c.translation?.trim()));
 
     let mediaTime: number;
     if (customSubSource && activeScene) {
@@ -290,12 +282,7 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     } else {
         mediaTime = wrapMediaTime(draft, currentTime, getMasterClipDuration(draft));
     }
-    return (
-        <>
-            {show1 && <SubtitleTrackLayer draft={draft} track={track1ForScene} mediaTime={mediaTime} hasTrackTranslations={hasTr1} />}
-            {show2 && track2ForScene && <SubtitleTrackLayer draft={draft} track={track2ForScene} mediaTime={mediaTime} hasTrackTranslations={hasTr2} />}
-        </>
-    );
+    return <SubtitleTrackLayer draft={draft} track={trackForScene} mediaTime={mediaTime} hasTrackTranslations={hasTr} />;
 };
 
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
@@ -483,7 +470,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
 const VideoCardInteractive: React.FC<VideoCardProps> = ({
     draft, isPlaying = false, isScrubbing = false, exactScrub = false, playbackMode = 'play-all', currentTime = 0, seekNonce = 0,
     isMuted = false, isLoadingStream = false, ingestStatus = null, onTimeUpdate, onTogglePlay,
-    onRegisterAudioUnlock, onMediaAspectChange, companionAudioUrl, showSafeZones = false, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
+    onRegisterAudioUnlock, onMediaAspectChange, showSafeZones = false, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
 }) => {
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
@@ -583,7 +570,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const previewVideoSrc = isMasterMedia && isServerIngest && Boolean(draft.sourceMediaInfo?.hasPreviewProxy)
         ? appendIngestQuery(videoSrc, 'track=preview')
         : videoSrc;
-    const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : (isMasterMedia && companionAudioUrl ? companionAudioUrl : videoSrc);
+    const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : videoSrc;
     const standbyVideoSrc = isServerIngest ? appendIngestQuery(previewVideoSrc, 'deck=standby') : previewVideoSrc;
     const keyframeTimes = isMasterMedia
         ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))

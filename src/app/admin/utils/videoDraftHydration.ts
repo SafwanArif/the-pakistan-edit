@@ -5,66 +5,26 @@ import {
     type SourceMediaInfo,
     type VideoDraft,
 } from "@/types/news";
-import { extractIngestMediaId, revokeBlobUrl } from "@/utils/idUtils";
-import { inspectVideoBlob, type LocatedIsoBmffMoov } from "./clientMediaInspector";
-import { canUseServerIngest } from "./serverCapabilities";
+import { extractIngestMediaId } from "@/utils/idUtils";
 import { clearMasterMediaFields, stripSceneMediaUrl } from "./videoIngestHelpers";
 
 interface SidecarHydrationDeps {
     draft: VideoDraft;
     hydratedUrl: string;
-    savedBlob: Blob | undefined;
-    pendingMigrationBlob: Blob | undefined;
     signal: AbortSignal;
-    hasUserMutated: () => boolean;
     getLiveDraft: () => VideoDraft;
     fetchSourceFrameIndex: (url: string, signal: AbortSignal) => Promise<SourceFrameIndex | undefined>;
     patchDraftAtomically: (updater: (curr: VideoDraft) => VideoDraft, persist?: boolean) => void;
-    createCompanionAudio: (blob: Blob, moov?: LocatedIsoBmffMoov | null) => Promise<string | undefined>;
-    replaceCompanionAudio: (nextUrl: string | undefined) => void;
     syncHistoryVideoClear: (clearedUrl: string) => void;
     syncHistorySceneMediaClear: (sceneId: string, clearedUrl: string) => void;
-    shouldStartMigration: () => boolean;
-    markMigrationStarted: () => void;
-    ingestVideoBlob: (blob: Blob, name: string | undefined, opts: { preserveScenes: boolean; isBackgroundMigration: boolean }) => Promise<unknown>;
 }
 
-/** Lazily rehydrates IDB blob inspection, companion audio, frame index, waveform, cropdetect, proxy, and missing-cache self-healing. */
+/** Lazily backfills server-cached frame index, waveform, cropdetect, preview proxy, and self-heals 404 ingest URLs. */
 export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void {
     const {
-        draft, hydratedUrl, savedBlob, pendingMigrationBlob, signal,
-        hasUserMutated, getLiveDraft, fetchSourceFrameIndex, patchDraftAtomically, createCompanionAudio,
-        replaceCompanionAudio, syncHistoryVideoClear, syncHistorySceneMediaClear,
-        shouldStartMigration, markMigrationStarted, ingestVideoBlob,
+        draft, hydratedUrl, signal, getLiveDraft, fetchSourceFrameIndex,
+        patchDraftAtomically, syncHistoryVideoClear, syncHistorySceneMediaClear,
     } = deps;
-
-    const needsAudioRail = Boolean(savedBlob && hydratedUrl?.startsWith("blob:"));
-    const needsInspection = Boolean(savedBlob && (!draft.sourceKeyframeTimes?.length || !draft.sourceMediaInfo));
-    if (savedBlob && (needsAudioRail || needsInspection)) {
-        void (async () => {
-            const inspected = await inspectVideoBlob(savedBlob).catch(() => null);
-            if (signal.aborted) return;
-            if (needsInspection && inspected) {
-                patchDraftAtomically((curr) => {
-                    if (curr.videoUrl !== hydratedUrl) return curr;
-                    return {
-                        ...curr,
-                        sourceFps: curr.sourceFps ?? inspected.mediaInfo.exactFps,
-                        sourceKeyframeTimes: curr.sourceKeyframeTimes?.length
-                            ? curr.sourceKeyframeTimes
-                            : (inspected.keyframeTimes.length ? inspected.keyframeTimes : undefined),
-                        sourceMediaInfo: curr.sourceMediaInfo ? { ...inspected.mediaInfo, ...curr.sourceMediaInfo } : inspected.mediaInfo,
-                    };
-                });
-            }
-            if (needsAudioRail && inspected?.mediaInfo.hasAudio !== false) {
-                const audioUrl = await createCompanionAudio(savedBlob, inspected?.locatedMoov).catch(() => undefined);
-                if (!audioUrl) return;
-                if (signal.aborted || getLiveDraft().videoUrl !== hydratedUrl) { revokeBlobUrl(audioUrl); return; }
-                replaceCompanionAudio(audioUrl);
-            }
-        })();
-    }
 
     if (draft.sourceFrameLogUrl && !draft.sourceFrameIndex) {
         const frameUrl = draft.sourceFrameLogUrl;
@@ -163,13 +123,5 @@ export function runVideoDraftSidecarHydration(deps: SidecarHydrationDeps): void 
             }, true);
             syncHistorySceneMediaClear(scId, scUrl);
         }).catch(() => {});
-    }
-
-    if (pendingMigrationBlob && shouldStartMigration()) {
-        void canUseServerIngest().then((canIngest) => {
-            if (signal.aborted || hasUserMutated() || !canIngest || getLiveDraft().videoUrl !== hydratedUrl) return;
-            markMigrationStarted();
-            void ingestVideoBlob(pendingMigrationBlob, draft.videoName, { preserveScenes: true, isBackgroundMigration: true });
-        });
     }
 }

@@ -5,7 +5,6 @@ import { createDefaultVideoDraft, type VideoDraft } from "@/types/news";
 import {
     createInitialVideoHistory,
     pushVideoHistoryEntry,
-    revertSingleHistoryEdit,
     type VideoHistoryState,
 } from "../utils/videoHistory";
 
@@ -19,7 +18,7 @@ interface UseVideoHistoryControllerOptions {
     mergeTransient: (restored: VideoDraft, current: VideoDraft) => VideoDraft;
 }
 
-/** Manages bounded Video Studio undo/redo history, debounced snapshot commits, selective revert, and history patching. */
+/** Manages bounded linear Video Studio undo/redo snapshots and debounced commits. */
 export function useVideoHistoryController({
     videoDraftRef,
     trackDraftMediaUrls,
@@ -27,7 +26,7 @@ export function useVideoHistoryController({
     commitDraft,
     mergeTransient,
 }: UseVideoHistoryControllerOptions) {
-    const [historyState, setHistoryState] = useState<VideoHistoryState>(() => createInitialVideoHistory(createDefaultVideoDraft(), 0));
+    const [historyState, setHistoryState] = useState<VideoHistoryState>(() => createInitialVideoHistory(createDefaultVideoDraft()));
     const [hasPendingHistoryEdit, setHasPendingHistoryEdit] = useState(false);
     const historyRef = useRef<VideoHistoryState>(historyState);
     const hasPendingHistoryRef = useRef(false);
@@ -50,14 +49,14 @@ export function useVideoHistoryController({
     const resetHistory = (draft: VideoDraft, options?: { preserveServerCache?: boolean }) => {
         clearHistoryTimer();
         trackDraftMediaUrls(draft);
-        setHistoryImmediate(createInitialVideoHistory(draft, 0));
+        setHistoryImmediate(createInitialVideoHistory(draft));
         pruneUnreferencedSessionMedia(undefined, draft, Boolean(options?.preserveServerCache));
     };
 
-    const flushHistorySnapshot = (draft: VideoDraft, label?: string) => {
+    const flushHistorySnapshot = (draft: VideoDraft) => {
         clearHistoryTimer();
         trackDraftMediaUrls(draft);
-        setHistoryImmediate(pushVideoHistoryEntry(historyRef.current, draft, { label }));
+        setHistoryImmediate(pushVideoHistoryEntry(historyRef.current, draft));
         pruneUnreferencedSessionMedia();
     };
 
@@ -84,24 +83,24 @@ export function useVideoHistoryController({
 
     const patchHistorySnapshots = (mapper: (snapshot: VideoDraft) => VideoDraft, prune = false) => {
         let changed = false;
-        const nextEntries = historyRef.current.entries.map((entry) => {
-            const nextSnap = mapper(entry.snapshot);
-            if (nextSnap === entry.snapshot) return entry;
+        const nextSnapshots = historyRef.current.snapshots.map((snap) => {
+            const nextSnap = mapper(snap);
+            if (nextSnap === snap) return snap;
             changed = true;
-            return { ...entry, snapshot: nextSnap };
+            return nextSnap;
         });
         if (!changed) return;
-        const next: VideoHistoryState = { ...historyRef.current, entries: nextEntries };
+        const next: VideoHistoryState = { ...historyRef.current, snapshots: nextSnapshots };
         historyRef.current = next;
         setHistoryState(next);
         if (prune) pruneUnreferencedSessionMedia();
     };
 
     const applyHistoryIndex = (base: VideoHistoryState, nextIdx: number) => {
-        const entry = base.entries[nextIdx];
-        if (!entry) return;
-        setHistoryImmediate({ entries: base.entries, index: nextIdx });
-        void commitDraft(mergeTransient(entry.snapshot, videoDraftRef.current));
+        const snap = base.snapshots[nextIdx];
+        if (!snap) return;
+        setHistoryImmediate({ snapshots: base.snapshots, index: nextIdx });
+        void commitDraft(mergeTransient(snap, videoDraftRef.current));
     };
 
     const undo = () => {
@@ -113,30 +112,9 @@ export function useVideoHistoryController({
     const redo = () => {
         if (hasPendingHistoryRef.current) return;
         const base = historyRef.current;
-        if (base.index >= base.entries.length - 1) return;
+        if (base.index >= base.snapshots.length - 1) return;
         clearHistoryTimer();
         applyHistoryIndex(base, base.index + 1);
-    };
-
-    const jumpToHistoryIndex = (targetIndex: number) => {
-        const base = flushPendingHistory();
-        const nextIdx = Math.max(0, Math.min(base.entries.length - 1, Math.trunc(targetIndex)));
-        if (nextIdx === base.index) return;
-        applyHistoryIndex(base, nextIdx);
-    };
-
-    const revertHistoryItem = (targetIndex: number) => {
-        const base = flushPendingHistory();
-        if (targetIndex <= 0 || targetIndex > base.index) return;
-        const prevEntry = base.entries[targetIndex - 1];
-        const targetEntry = base.entries[targetIndex];
-        if (!prevEntry || !targetEntry) return;
-        const reverted = mergeTransient(
-            revertSingleHistoryEdit(videoDraftRef.current, prevEntry.snapshot, targetEntry.snapshot),
-            videoDraftRef.current
-        );
-        void commitDraft(reverted);
-        flushHistorySnapshot(reverted, `Reverted: ${targetEntry.label}`);
     };
 
     return {
@@ -146,14 +124,11 @@ export function useVideoHistoryController({
         clearHistoryTimer,
         resetHistory,
         flushHistorySnapshot,
-        flushPendingHistory,
         scheduleHistorySnapshot,
         patchHistorySnapshots,
         undo,
         redo,
-        jumpToHistoryIndex,
-        revertHistoryItem,
         canUndo: historyState.index > 0 || (hasPendingHistoryEdit && historyState.index >= 0),
-        canRedo: !hasPendingHistoryEdit && historyState.index < historyState.entries.length - 1,
+        canRedo: !hasPendingHistoryEdit && historyState.index < historyState.snapshots.length - 1,
     };
 }

@@ -2,7 +2,7 @@ import type { SubtitleSegment, TimelineScene, VideoDraft } from "../types/news";
 import { cleanCueText, finiteOr, roundMs } from "./primitives";
 import { buildWrappedMediaSlices } from "./sceneHeadingAndHook";
 import { findSceneSpanAtTime, getMasterClipDuration, getSceneMediaSpans, getTimelineStructure, getTotalVideoDuration, resolveHookLinkedScene, wrapMediaToLoopAnchor } from "./sceneTimeline";
-import { isCustomVideoScene, MIN_PROJECTED_CUE_SEC, shouldShowSceneSubtitles, type SubtitleTrackId } from "./subtitleLayout";
+import { isCustomVideoScene, MIN_PROJECTED_CUE_SEC, shouldShowSceneSubtitles } from "./subtitleLayout";
 import { timelineTimeToMediaTime, wrapMediaTime } from "./videoTimeline";
 
 const sortedSubtitleCache = new WeakMap<readonly SubtitleSegment[], { sorted: boolean; maxDur: number }>();
@@ -25,12 +25,15 @@ const getSubtitleArrayMeta = (subtitles: readonly SubtitleSegment[]): { sorted: 
     return meta;
 };
 
-/** Finds the active non-empty subtitle cue at `mediaTime` using `[start, end)` with 2ms tolerance (O(log N) when sorted). */
+const hasCueContent = (seg: Pick<SubtitleSegment, "text" | "translation">): boolean =>
+    cleanCueText(seg.text).length > 0 || cleanCueText(seg.translation ?? "").length > 0;
+
+/** Finds the active non-empty subtitle cue (or TR-only cue) at `mediaTime` using `[start, end)` with 2ms tolerance (O(log N) when sorted). */
 export const findSubtitleAtMediaTime = (subtitles: readonly SubtitleSegment[] | undefined, mediaTime: number): SubtitleSegment | undefined => {
     if (!subtitles?.length || !Number.isFinite(mediaTime)) return undefined;
     const t = mediaTime + 0.002;
     const isMatch = (seg: SubtitleSegment): boolean =>
-        Number.isFinite(seg.start) && Number.isFinite(seg.end) && t >= seg.start && t < seg.end && cleanCueText(seg.text).length > 0;
+        Number.isFinite(seg.start) && Number.isFinite(seg.end) && t >= seg.start && t < seg.end && hasCueContent(seg);
     if (subtitles.length > 8) {
         const meta = getSubtitleArrayMeta(subtitles);
         if (meta.sorted) {
@@ -172,7 +175,7 @@ const normalizeCueListOrder = (rawSubs: readonly SubtitleSegment[]): readonly Su
         ? rawSubs
         : rawSubs.filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end)).toSorted((a, b) => a.start - b.start);
 
-/** Projects a track (`CC 1` or `CC 2`) across Master + custom-video scenes into one unified timeline. */
+/** Projects subtitle cues across Master + custom-video scenes into one unified timeline. */
 export const projectSubtitleListToTimeline = (
     draft: VideoDraft,
     rawSubs: readonly SubtitleSegment[],
@@ -182,22 +185,25 @@ export const projectSubtitleListToTimeline = (
         bounds?: { start: number; end: number }[];
         masterDuration?: number;
         minCueDuration?: number;
-        trackId?: SubtitleTrackId;
     }
 ): SubtitleSegment[] => {
-    const trackId: SubtitleTrackId = options?.trackId ?? "primary";
     const scenes = options?.scenes ?? draft.scenes ?? [];
-    const hasCustomCues = scenes.some((sc) =>
-        isCustomVideoScene(sc) && (trackId === "secondary" ? sc.secondarySubtitles?.length : sc.subtitles?.length)
-    );
+    const hasCustomCues = scenes.some((sc) => isCustomVideoScene(sc) && Boolean(sc.subtitles?.length));
     if (!rawSubs.length && !hasCustomCues) return [];
 
     const masterSubs = rawSubs.length ? normalizeCueListOrder(rawSubs) : [];
     if (!scenes.length) {
         return trackEnabled
             ? masterSubs
-                .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start && cleanCueText(s.text).length > 0)
-                .map((s) => ({ ...s, text: cleanCueText(s.text) }))
+                .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start && hasCueContent(s))
+                .map((s) => {
+                    const cleanedTrans = s.translation ? cleanCueText(s.translation) : "";
+                    return {
+                        ...s,
+                        text: cleanCueText(s.text),
+                        ...(cleanedTrans ? { translation: cleanedTrans } : {}),
+                    };
+                })
             : [];
     }
 
@@ -218,9 +224,7 @@ export const projectSubtitleListToTimeline = (
         const ownCustomVid = isCustomVideoScene(sc);
         const linkedCustom = !ownCustomVid ? resolveHookLinkedScene(scenes, sc) : undefined;
         const subOwner = ownCustomVid ? sc : linkedCustom;
-        const rawSceneSubs = subOwner
-            ? (trackId === "secondary" ? subOwner.secondarySubtitles : subOwner.subtitles)
-            : masterSubs;
+        const rawSceneSubs = subOwner ? subOwner.subtitles : masterSubs;
         if (!rawSceneSubs?.length) continue;
 
         const subs = subOwner ? normalizeCueListOrder(rawSceneSubs) : masterSubs;
@@ -233,8 +237,8 @@ export const projectSubtitleListToTimeline = (
                 const seg = subs[sIdx]!;
                 if (!Number.isFinite(seg.start) || !Number.isFinite(seg.end) || seg.end <= slice.mediaStart || seg.start >= slice.mediaEnd) continue;
                 const cleanText = cleanCueText(seg.text);
-                if (!cleanText) continue;
                 const cleanTrans = seg.translation ? cleanCueText(seg.translation) : "";
+                if (!cleanText && !cleanTrans) continue;
                 const tStart = roundMs(slice.timelineStart + (Math.max(seg.start, slice.mediaStart) - slice.mediaStart));
                 const tEnd = roundMs(slice.timelineStart + (Math.min(seg.end, slice.mediaEnd) - slice.mediaStart));
                 if (tEnd <= tStart) continue;
@@ -267,7 +271,7 @@ export const projectSubtitlesToTimeline = (
     draft: VideoDraft,
     options?: { scenes?: TimelineScene[]; bounds?: { start: number; end: number }[]; masterDuration?: number; minCueDuration?: number }
 ): SubtitleSegment[] =>
-    projectSubtitleListToTimeline(draft, draft.subtitles || [], draft.showSubtitles !== false, { ...options, trackId: "primary" });
+    projectSubtitleListToTimeline(draft, draft.subtitles || [], draft.showSubtitles !== false, options);
 
 /** Resolves the subtitle track owner for any scene. */
 export const resolveSceneSubtitleOwner = (
@@ -303,16 +307,11 @@ export const getSceneSubtitles = (draft: VideoDraft, startSec: number, endSec: n
     return subs.filter((seg) => slices.some((sl) => seg.end > sl.mediaStart && seg.start < sl.mediaEnd));
 };
 
-/** Returns sorted timeline timestamps (in seconds) for all subtitle cues visible on-screen across `CC 1` and enabled `CC 2`. */
+/** Returns sorted timeline timestamps (in seconds) for all subtitle cues visible on-screen. */
 export const getActiveSubtitleTimelineTimes = (draft: VideoDraft): number[] => {
+    const projected = projectSubtitleListToTimeline(draft, draft.subtitles || [], draft.showSubtitles !== false, { minCueDuration: MIN_PROJECTED_CUE_SEC });
+    if (!projected.length) return [];
     const times = new Set<number>();
-    const p = projectSubtitleListToTimeline(draft, draft.subtitles || [], draft.showSubtitles !== false, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "primary" });
-    for (const c of p) times.add(c.start);
-    const sec = draft.secondarySubtitles;
-    const hasCustomCc2 = (draft.scenes || []).some((sc) => !sc.hidden && Boolean(resolveSceneSubtitleOwner(draft.scenes, sc)?.secondarySubtitles?.length));
-    if (sec?.enabled !== false && (sec?.subtitles?.length || hasCustomCc2)) {
-        const sProj = projectSubtitleListToTimeline(draft, sec?.subtitles || [], true, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "secondary" });
-        for (const c of sProj) times.add(c.start);
-    }
-    return times.size ? [...times].toSorted((a, b) => a - b) : [];
+    for (const c of projected) times.add(c.start);
+    return [...times].toSorted((a, b) => a - b);
 };

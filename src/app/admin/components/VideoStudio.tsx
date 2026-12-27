@@ -43,17 +43,11 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const {
         isMounted,
         videoDraft,
-        companionAudioUrl,
         updateVideoDraft,
         undo,
         redo,
         canUndo,
         canRedo,
-        historyEntries,
-        historyIndex,
-        flushPendingHistory,
-        jumpToHistoryIndex,
-        revertHistoryItem,
         clearVideo,
         resetVideoDraft,
         loadVideoProject,
@@ -63,6 +57,8 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         dismissPendingRelinks,
         isOptimisingVideo,
         ingestStatus,
+        ingestError,
+        clearIngestError,
         ingestVideoBlob,
         isPlaying,
         play,
@@ -116,20 +112,16 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         }
     };
 
-    const runVideoExport = (kind: 'overlay' | 'mp4') => {
+    const handleExportVideoMP4 = () => {
         void runExport(
             async (onStatus, signal) => {
                 const mod = await loadVideoExportEngine();
-                if (kind === 'overlay') await mod.runVideoOverlayExport(videoDraftRef.current, onStatus, signal);
-                else await mod.runVideoMP4Export(videoDraftRef.current, onStatus, signal);
+                await mod.runVideoMP4Export(videoDraftRef.current, onStatus, signal);
             },
-            kind === 'overlay' ? "VIDEO_OVERLAY_EXPORT_ERROR:" : "VIDEO_MP4_EXPORT_ERROR:",
+            "VIDEO_MP4_EXPORT_ERROR:",
             { replaceActive: true }
         );
     };
-
-    const handleExportVideoOverlay = () => runVideoExport('overlay');
-    const handleExportVideoMP4 = () => runVideoExport('mp4');
 
     const handleTogglePlaybackMode = () => {
         setPlaybackMode((m) => (m === 'play-all' ? 'loop-angle' : 'play-all'));
@@ -156,26 +148,8 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     })();
 
     const totalVideoDuration = getTotalVideoDuration(videoDraft);
-    const activeCompanionAudioUrl = videoDraft.videoUrl?.startsWith("blob:") ? companionAudioUrl : undefined;
     const isOverlayOpen = Boolean(exportStatus);
-    const ribbonHistory = {
-        items: historyEntries.map((entry, idx) => ({
-            id: entry.id,
-            label: entry.label,
-            timestamp: entry.timestamp,
-            index: idx,
-            isCurrent: idx === historyIndex,
-            isFuture: idx > historyIndex,
-            canRevertIndividual: idx > 0 && idx <= historyIndex,
-        })),
-        canUndo,
-        canRedo,
-        onUndo: undo,
-        onRedo: redo,
-        onJumpTo: jumpToHistoryIndex,
-        onRevertItem: revertHistoryItem,
-        onOpenHistory: () => { void flushPendingHistory(); },
-    };
+    const bannerError = projectError || ingestError;
 
     const handleSaveProject = () => {
         setProjectError(null);
@@ -211,7 +185,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                 <VideoDraftForm
                     draft={videoDraft}
                     onChange={updateVideoDraft}
-                    onExportOverlay={handleExportVideoOverlay}
                     onExportMP4={handleExportVideoMP4}
                     onClearVideo={clearVideo}
                     onReset={resetVideoDraft}
@@ -221,7 +194,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                     onModeChange={onModeChange}
                     activeSceneIndex={activeVideoScene.sceneIndex}
                     isOutro={activeVideoScene.isOutro}
-                    history={ribbonHistory}
                     project={ribbonProject}
                 />
             </header>
@@ -253,10 +225,10 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         });
                     }}
                 />
-                {(projectError || pendingRelinks.length > 0) && (
-                    <div role={projectError ? "alert" : "status"} className="tpe-flex-row tpe-project-bar">
-                        {projectError && (
-                            <span className="tpe-project-bar-error">{projectError}</span>
+                {(bannerError || pendingRelinks.length > 0) && (
+                    <div role={bannerError ? "alert" : "status"} className="tpe-flex-row tpe-project-bar">
+                        {bannerError && (
+                            <span className="tpe-project-bar-error">{bannerError}</span>
                         )}
                         {pendingRelinks.length > 0 && (
                             <div className="tpe-flex-row tpe-project-relink-list">
@@ -281,7 +253,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         )}
                         <button
                             type="button"
-                            onClick={() => { setProjectError(null); dismissPendingRelinks(); }}
+                            onClick={() => { setProjectError(null); clearIngestError(); dismissPendingRelinks(); }}
                             className="tpe-mode-btn tpe-project-bar-dismiss"
                             aria-label="Dismiss project notice"
                             title="Dismiss"
@@ -313,7 +285,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                     {/* Right Pane: Focused Program Monitor with Platform Switcher & Docked Transport */}
                     <StudioVideoMonitor
                         draft={videoDraft}
-                        companionAudioUrl={activeCompanionAudioUrl}
                         updateDraft={updateVideoDraft}
                         onUndo={undo}
                         onRedo={redo}

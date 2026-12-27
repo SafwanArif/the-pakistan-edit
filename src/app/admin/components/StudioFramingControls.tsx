@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Activity, useRef, useState } from "react";
-import { getActiveSceneAtTime, getTotalSubtitleCount, type VideoAspectRatio, type VideoDraft, type VideoFraming, type VideoKeyframe } from "@/types/news";
+import { getActiveSceneAtTime, getTotalSubtitleCount, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { isPrimaryPointer } from "../utils/domUtils";
@@ -71,7 +71,6 @@ interface StudioFramingControlsProps {
     onSetKfEditSide: (side: 'post' | 'pre') => void;
     onToggleEasing: () => void;
     onClearAllKeyframes: () => void;
-    onImportKeyframes: (keyframes: VideoKeyframe[]) => void;
     onFramingSliderChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
     onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
     transcribe: WhisperTranscribeController;
@@ -83,7 +82,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
     onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
-    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onImportKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
+    onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
     const scheduleFocus = useSafeRaf();
@@ -238,7 +237,6 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     onSetKfEditSide={onSetKfEditSide}
                     onToggleEasing={onToggleEasing}
                     onClearAllKeyframes={onClearAllKeyframes}
-                    onImportKeyframes={onImportKeyframes}
                     onFramingSliderChange={onFramingSliderChange}
                 />
             )}

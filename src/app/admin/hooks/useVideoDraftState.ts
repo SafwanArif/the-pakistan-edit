@@ -9,7 +9,7 @@ import {
 } from "@/types/news";
 import { runVideoDraftSidecarHydration } from "../utils/videoDraftHydration";
 import { revokeBlobUrl } from "@/utils/idUtils";
-import { del, get } from "idb-keyval";
+import { get } from "idb-keyval";
 import { isAbortError } from "../utils/exportStatus";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";
 import { useVideoHistoryController } from "./useVideoHistoryController";
@@ -17,8 +17,6 @@ import { useVideoMasterIngest } from "./useVideoMasterIngest";
 import { useVideoPlaybackClock } from "./useVideoPlaybackClock";
 import { useVideoProjectPersistence } from "./useVideoProjectPersistence";
 import { deleteServerCachedVideo } from "../utils/serverCapabilities";
-import { type LocatedIsoBmffMoov } from "../utils/clientMediaInspector";
-import { extractAudioM4aBlob } from "../utils/m4aAudioRemuxer";
 import { STORAGE_KEYS } from "../utils/storageKeys";
 import type { PendingMediaRelink } from "../utils/videoProjectFile";
 import {
@@ -78,62 +76,38 @@ const fetchSourceFrameIndex = async (url: string, signal: AbortSignal): Promise<
     }
 };
 
-const loadInitialVideoDraft = async (): Promise<{
-    draft: VideoDraft;
-    savedBlob: Blob | undefined;
-    pendingMigrationBlob: Blob | undefined;
-}> => {
+const loadInitialVideoDraft = async (): Promise<VideoDraft> => {
     let draft = createDefaultVideoDraft();
-    let savedBlob: Blob | undefined;
-    let pendingMigrationBlob: Blob | undefined;
-
     try {
-        const [savedDraft, blobRecord] = await Promise.all([
-            get<VideoDraft>(STORAGE_KEYS.VIDEO_DRAFT),
-            get<Blob>(STORAGE_KEYS.VIDEO_BLOB),
-        ]);
-        savedBlob = blobRecord;
+        const savedDraft = await get<VideoDraft>(STORAGE_KEYS.VIDEO_DRAFT);
         if (savedDraft) {
             draft = normalizeHydratedVideoDraft(savedDraft, draft);
-            if (savedBlob && draft.videoUrl?.startsWith("/api/video/ingest")) {
-                void del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
-            } else if (savedBlob) {
-                pendingMigrationBlob = savedBlob;
-            } else if (draft.videoUrl?.startsWith("blob:")) {
+            if (draft.videoUrl?.startsWith("blob:")) {
                 draft.videoUrl = "";
                 draft.videoName = "";
             }
-        } else if (savedBlob) {
-            pendingMigrationBlob = savedBlob;
         }
     } catch (err) {
         console.warn("VIDEO_HYDRATION_FAILED:", err);
     }
-    return { draft, savedBlob, pendingMigrationBlob };
-};
-
-const createCompanionAudioUrlForBlob = async (blob: Blob, preLocatedMoov?: LocatedIsoBmffMoov | null): Promise<string> => {
-    const m4aBlob = await extractAudioM4aBlob(blob, preLocatedMoov).catch(() => null);
-    return URL.createObjectURL(m4aBlob ?? blob);
+    return draft;
 };
 
 /**
- * Local-first state orchestrator for Video drafts with disk-backed HTTP 206 byte-range
- * video streaming, `.m4a` companion audio rails, and delegated 120Hz playback clock.
+ * Local-first state orchestrator for Video drafts backed by the local FFmpeg studio server
+ * (HTTP 206 byte-range streaming & delegated 120Hz playback clock).
  */
 export const useVideoDraftState = () => {
     const [isMounted, setIsMounted] = useState(false);
     const [videoDraft, setVideoDraft] = useState<VideoDraft>(createDefaultVideoDraft);
     const [isOptimisingVideo, setIsOptimisingVideo] = useState(false);
     const [ingestStatus, setIngestStatus] = useState<string | null>(null);
-    const [companionAudioUrl, setCompanionAudioUrl] = useState<string | undefined>(undefined);
+    const [ingestError, setIngestError] = useState<string | null>(null);
     const [projectSessionId, setProjectSessionId] = useState(0);
 
-    const companionAudioUrlRef = useRef<string | undefined>(undefined);
     const activeUploadJobsRef = useRef(0);
     const trackedSessionUrlsRef = useRef<Set<string>>(new Set());
     const videoDraftRef = useRef<VideoDraft>(videoDraft);
-    const migrationStartedRef = useRef(false);
     const hasUserMutatedRef = useRef(false);
 
     const { saveNow: saveDraftNow, cancel: cancelDraftSave, scheduleSave: scheduleDraftSave } = useDebouncedIdbSave<VideoDraft>(
@@ -161,11 +135,11 @@ export const useVideoDraftState = () => {
             : Promise.resolve(saveOpsRef.current.scheduleDraftSave(nextDraft));
     }, [trackDraftMediaUrls]);
 
-    const historyRefBridge = useRef<VideoHistoryState["entries"]>([]);
+    const historyRefBridge = useRef<VideoHistoryState["snapshots"]>([]);
     const pruneUnreferencedSessionMedia = useCallback((extraRetained: string[] = [], liveDraftOverride?: VideoDraft, preserveServerCache = false) => {
         const live = new Set<string>(extraRetained);
         collectDraftMediaUrls(liveDraftOverride ?? videoDraftRef.current, live);
-        for (const entry of historyRefBridge.current) collectDraftMediaUrls(entry.snapshot, live);
+        for (const snap of historyRefBridge.current) collectDraftMediaUrls(snap, live);
         for (const url of Array.from(trackedSessionUrlsRef.current)) {
             if (live.has(url)) continue;
             if (preserveServerCache && url.startsWith("/api/video/ingest")) continue;
@@ -183,12 +157,12 @@ export const useVideoDraftState = () => {
     });
     const {
         historyState, historyRef, hasPendingHistoryEdit, clearHistoryTimer, resetHistory,
-        flushHistorySnapshot, flushPendingHistory, scheduleHistorySnapshot, patchHistorySnapshots,
-        undo, redo, jumpToHistoryIndex, revertHistoryItem,
+        flushHistorySnapshot, scheduleHistorySnapshot, patchHistorySnapshots,
+        undo, redo,
     } = history;
     useLayoutEffect(() => {
-        historyRefBridge.current = historyState.entries;
-    }, [historyState.entries]);
+        historyRefBridge.current = historyState.snapshots;
+    }, [historyState.snapshots]);
 
     const beginUploadJob = useCallback((status: string) => {
         activeUploadJobsRef.current += 1;
@@ -213,14 +187,6 @@ export const useVideoDraftState = () => {
         if (persist) saveOpsRef.current.scheduleDraftSave(next);
     }, [trackDraftMediaUrls]);
 
-    const replaceCompanionAudioUrl = useCallback((next?: string) => {
-        if (companionAudioUrlRef.current && companionAudioUrlRef.current !== next) {
-            revokeBlobUrl(companionAudioUrlRef.current);
-        }
-        companionAudioUrlRef.current = next;
-        setCompanionAudioUrl(next);
-    }, []);
-
     const handlePersistDuration = (mediaDuration: number) => {
         patchDraftAtomically((prev) => {
             if (prev.videoDuration && Math.abs(prev.videoDuration - mediaDuration) <= 1.5) return prev;
@@ -242,16 +208,13 @@ export const useVideoDraftState = () => {
         videoDraftRef,
         pendingRelinksRef,
         setIngestStatus,
+        onIngestError: setIngestError,
         beginUploadJob,
         endUploadJob,
-        createCompanionAudioUrl: createCompanionAudioUrlForBlob,
-        replaceCompanionAudioUrl,
         fetchSourceFrameIndex,
         updatePendingRelinks: (updater) => updatePendingRelinksBridgeRef.current(updater),
         commitDraft,
         resetHistory,
-        patchHistorySnapshots,
-        pruneUnreferencedSessionMedia,
         resetPlaybackState,
     });
     const { ingestAbortRef, abortInFlightIngest, ingestVideoBlob } = ingest;
@@ -272,7 +235,6 @@ export const useVideoDraftState = () => {
         abortInFlightIngest: abortInFlightIngestSafe,
         cancelDraftSave,
         resetPlaybackState,
-        replaceCompanionAudioUrl,
         markUserMutated: () => { hasUserMutatedRef.current = true; },
         bumpProjectSessionId: () => setProjectSessionId((n) => n + 1),
         commitDraft,
@@ -284,6 +246,7 @@ export const useVideoDraftState = () => {
         beginUploadJob,
         endUploadJob,
         setIngestStatus,
+        onIngestError: setIngestError,
     });
     const {
         loadProjectAbortRef,
@@ -305,25 +268,20 @@ export const useVideoDraftState = () => {
         ingestAbortRef.current?.abort();
         loadProjectAbortRef.current?.abort();
         abortAllRelinks();
-        revokeBlobUrl(companionAudioUrlRef.current);
-        companionAudioUrlRef.current = undefined;
         const allBlobUrls = new Set<string>(trackedSessionUrlsRef.current);
         collectDraftMediaUrls(videoDraftRef.current, allBlobUrls);
-        for (const entry of historyRef.current.entries) collectDraftMediaUrls(entry.snapshot, allBlobUrls);
+        for (const snap of historyRef.current.snapshots) collectDraftMediaUrls(snap, allBlobUrls);
         for (const url of allBlobUrls) if (url.startsWith("blob:")) revokeBlobUrl(url);
         trackedSessionUrlsRef.current.clear();
     }, [abortAllRelinks, clearHistoryTimer, historyRef, ingestAbortRef, loadProjectAbortRef]);
 
     const updateVideoDraft = useCallback((newDraft: VideoDraft) => {
         const masterChanged = newDraft.videoUrl !== videoDraftRef.current.videoUrl;
-        if (masterChanged) {
-            abortInFlightIngestSafe();
-            if (!newDraft.videoUrl?.startsWith("blob:")) replaceCompanionAudioUrl(undefined);
-        }
+        if (masterChanged) abortInFlightIngestSafe();
         void commitDraft(newDraft);
         if (masterChanged) resetHistory(newDraft);
         else scheduleHistorySnapshot();
-    }, [abortInFlightIngestSafe, commitDraft, replaceCompanionAudioUrl, resetHistory, scheduleHistorySnapshot]);
+    }, [abortInFlightIngestSafe, commitDraft, resetHistory, scheduleHistorySnapshot]);
 
     const runPatchDraftAtomically = useEffectEvent(patchDraftAtomically);
     const runSyncHistoryVideoClear = useEffectEvent((deadUrl: string) => {
@@ -335,19 +293,14 @@ export const useVideoDraftState = () => {
             return { ...snap, scenes: snap.scenes.map((s) => (s.id === sceneId && s.mediaUrl === deadUrl ? stripSceneMediaUrl(s) : s)) };
         });
     });
-    const runReplaceCompanionAudio = useEffectEvent(replaceCompanionAudioUrl);
-    const runIngestVideoBlob = useEffectEvent(ingestVideoBlob);
     const runResetHistory = useEffectEvent(resetHistory);
 
     useEffect(() => {
         let cancelled = false;
         const ac = new AbortController();
-        void loadInitialVideoDraft().then(({ draft, savedBlob, pendingMigrationBlob }) => {
+        void loadInitialVideoDraft().then((draft) => {
             if (cancelled) return;
             if (hasUserMutatedRef.current) { setIsMounted(true); return; }
-            if (pendingMigrationBlob && (!draft.videoUrl || draft.videoUrl.startsWith("blob:"))) {
-                draft.videoUrl = URL.createObjectURL(pendingMigrationBlob);
-            }
             const hydratedUrl = draft.videoUrl;
             videoDraftRef.current = draft;
             setVideoDraft(draft);
@@ -357,20 +310,12 @@ export const useVideoDraftState = () => {
             runVideoDraftSidecarHydration({
                 draft,
                 hydratedUrl,
-                savedBlob,
-                pendingMigrationBlob,
                 signal: ac.signal,
-                hasUserMutated: () => hasUserMutatedRef.current,
                 getLiveDraft: () => videoDraftRef.current,
                 fetchSourceFrameIndex,
                 patchDraftAtomically: runPatchDraftAtomically,
-                createCompanionAudio: createCompanionAudioUrlForBlob,
-                replaceCompanionAudio: runReplaceCompanionAudio,
                 syncHistoryVideoClear: runSyncHistoryVideoClear,
                 syncHistorySceneMediaClear: runSyncHistorySceneMediaClear,
-                shouldStartMigration: () => !migrationStartedRef.current,
-                markMigrationStarted: () => { migrationStartedRef.current = true; },
-                ingestVideoBlob: runIngestVideoBlob,
             });
         });
         return () => { cancelled = true; ac.abort(); };
@@ -380,7 +325,7 @@ export const useVideoDraftState = () => {
         abortInFlightIngestSafe();
         cancelDraftSave();
         resetPlaybackState();
-        replaceCompanionAudioUrl(undefined);
+        setIngestError(null);
         return videoDraftRef.current;
     };
 
@@ -389,7 +334,6 @@ export const useVideoDraftState = () => {
         setProjectSessionId((n) => n + 1);
         const current = releaseDraftMedia();
         updatePendingRelinks([]);
-        await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
         const nextDraft: VideoDraft = {
             ...resetClipBoundFields(current),
             videoUrl: "",
@@ -412,7 +356,6 @@ export const useVideoDraftState = () => {
         const saved = commitDraft(freshDraft, true);
         resetHistory(freshDraft);
         await saved;
-        await del(STORAGE_KEYS.VIDEO_BLOB).catch(() => {});
     };
 
     const { resetPlaybackState: _omitReset, ...playbackApi } = playback;
@@ -421,17 +364,11 @@ export const useVideoDraftState = () => {
     return {
         isMounted,
         videoDraft,
-        companionAudioUrl,
         updateVideoDraft,
         undo,
         redo,
         canUndo: historyState.index > 0 || (hasPendingHistoryEdit && historyState.index >= 0),
-        canRedo: !hasPendingHistoryEdit && historyState.index < historyState.entries.length - 1,
-        historyEntries: historyState.entries,
-        historyIndex: historyState.index,
-        flushPendingHistory,
-        jumpToHistoryIndex,
-        revertHistoryItem,
+        canRedo: !hasPendingHistoryEdit && historyState.index < historyState.snapshots.length - 1,
         clearVideo,
         resetVideoDraft,
         loadVideoProject,
@@ -441,6 +378,8 @@ export const useVideoDraftState = () => {
         dismissPendingRelinks,
         isOptimisingVideo,
         ingestStatus,
+        ingestError,
+        clearIngestError: () => setIngestError(null),
         ingestVideoBlob,
         isMuted: Boolean(videoDraft.isMuted),
         ...playbackApi,

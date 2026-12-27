@@ -6,10 +6,7 @@ import {
     normalizeTranscribeLanguageMode,
     type TranscribeLanguageMode,
 } from "@/utils/subtitleEditorial";
-import {
-    computeUncoveredSubtitleWindows, rechunkWhisperTranscript,
-    type TimeRange, type WhisperJsonSegment,
-} from "@/lib/server/whisperRechunk";
+import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/lib/server/whisperRechunk";
 import {
     assertDiskHeadroom, buildSpeechChunksFromSilence, buildWhisperLanguageFlags, CACHE_DIR, createByteLimitTransform, createFfmpegProgressListener,
     createNdjsonResponse, getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, HttpRouteError, jsonNoStore,
@@ -24,7 +21,6 @@ export const maxDuration = 300;
 
 const WHISPER_DIR = path.join(process.cwd(), "tools", "whisper");
 const WHISPER_BINS = ["whisper-cli.exe", "main.exe", "whisper-cli", "main"] as const;
-const MAX_EXCLUDE_RANGES = 2000;
 const MAX_TRANSCRIBE_BODY_BYTES = 1024 * 1024;
 const LANGUAGE_LABELS: Record<TranscribeLanguageMode, string> = {
     en: "ENGLISH",
@@ -72,25 +68,10 @@ interface WhisperCppJson {
     transcription?: WhisperJsonSegment[];
 }
 
-const sanitizeExcludeRanges = (raw: unknown): TimeRange[] | undefined => {
-    if (!Array.isArray(raw)) return undefined;
-    const out: TimeRange[] = [];
-    for (const item of raw) {
-        if (out.length >= MAX_EXCLUDE_RANGES) break;
-        if (!item || typeof item !== "object") continue;
-        const start = Number((item as { start?: unknown }).start);
-        const end = Number((item as { end?: unknown }).end);
-        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start) {
-            out.push({ start, end });
-        }
-    }
-    return out;
-};
-
 const runTranscriptionPipeline = async (
     videoPath: string,
     whisper: WhisperSetup,
-    opts: { language: TranscribeLanguageMode; excludeRanges?: TimeRange[] },
+    opts: { language: TranscribeLanguageMode },
     onProgress?: (stage: string, percent: number) => void,
     signal?: AbortSignal
 ): Promise<SubtitleSegment[]> => {
@@ -100,7 +81,6 @@ const runTranscriptionPipeline = async (
     const wavPath = path.join(CACHE_DIR, `audio-${uid}.wav`);
     const jsonPrefix = path.join(CACHE_DIR, `subs-${uid}`);
     const chunkJsonPaths = new Set<string>([`${jsonPrefix}.json`]);
-    const isGapFill = opts.excludeRanges !== undefined;
     const langTag = LANGUAGE_LABELS[opts.language];
 
     const unpin = pinCachedMedia([videoPath]);
@@ -143,40 +123,29 @@ const runTranscriptionPipeline = async (
             const dtwFlags = whisper.dtwPreset ? ["-nfa", "-dtw", whisper.dtwPreset] : [];
             const langFlags = buildWhisperLanguageFlags(opts.language);
             const baseWhisperFlags = ["-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(), ...langFlags, "-sns", "-pp", ...dtwFlags, "-ojf"];
-            const maxWindowSec = 24;
-
             const allItems: WhisperJsonSegment[] = [];
-            let chunks: SpeechWindow[];
-            if (isGapFill) {
-                chunks = computeUncoveredSubtitleWindows(opts.excludeRanges!, wavDurationSec, { minGapSec: 1.0, maxWindowSec });
-                if (chunks.length === 0) {
-                    onProgress?.("NO UNCOVERED GAPS FOUND", 100);
-                    return [];
-                }
-            } else {
-                onProgress?.("DETECTING SPEECH WINDOWS...", 26);
-                let silenceStderr = "";
-                try {
-                    await spawnExec("ffmpeg", [
-                        "-hide_banner", "-loglevel", "info", "-nostats",
-                        "-i", wavPath, "-af", "highpass=f=200,lowpass=f=3400,silencedetect=noise=-30dB:d=0.6",
-                        "-f", "null", "-",
-                    ], {
-                        signal,
-                        timeoutMs: 30_000,
-                        onStderrLine: (line) => { if (line.includes("silence_")) silenceStderr += `${line}\n`; },
-                    });
-                } catch (err) {
-                    if (signal?.aborted) throw err;
-                }
-                const silences = parseFfmpegSilences(silenceStderr, wavDurationSec);
-                chunks = buildSpeechChunksFromSilence(silences, wavDurationSec);
+            onProgress?.("DETECTING SPEECH WINDOWS...", 26);
+            let silenceStderr = "";
+            try {
+                await spawnExec("ffmpeg", [
+                    "-hide_banner", "-loglevel", "info", "-nostats",
+                    "-i", wavPath, "-af", "highpass=f=200,lowpass=f=3400,silencedetect=noise=-30dB:d=0.6",
+                    "-f", "null", "-",
+                ], {
+                    signal,
+                    timeoutMs: 30_000,
+                    onStderrLine: (line) => { if (line.includes("silence_")) silenceStderr += `${line}\n`; },
+                });
+            } catch (err) {
+                if (signal?.aborted) throw err;
             }
+            const silences = parseFfmpegSilences(silenceStderr, wavDurationSec);
+            const chunks: SpeechWindow[] = buildSpeechChunksFromSilence(silences, wavDurationSec);
 
             const totalChunkSec = Math.max(0.1, chunks.reduce((sum, c) => sum + Math.max(0.1, c.end - c.start), 0));
             let completedChunkSec = 0;
             let maxOverallPct = -1;
-            const modePrefix = isGapFill ? "FILLING GAPS" : "TRANSCRIBING";
+            const modePrefix = "TRANSCRIBING";
 
             onProgress?.(`LOADING WHISPER ${whisper.modelLabel} [${langTag}]${chunks.length > 1 ? ` (${chunks.length} WINDOWS)` : ""}...`, 28);
             for (let ci = 0; ci < chunks.length; ci++) {
@@ -221,7 +190,7 @@ const runTranscriptionPipeline = async (
                 for (const item of chunkItems) {
                     const fromSec = Number(item.offsets?.from) / 1000;
                     const nextStart = chunks[ci + 1]?.start;
-                    const maxSec = isGapFill ? chunk.end + 0.15 : (nextStart !== undefined ? nextStart - 0.02 : chunk.end + 0.5);
+                    const maxSec = nextStart !== undefined ? nextStart - 0.02 : chunk.end + 0.5;
                     const insideWindow = Number.isFinite(fromSec) && fromSec >= chunk.start - 0.15 && fromSec <= maxSec;
                     if (insideWindow) allItems.push(item);
                 }
@@ -270,10 +239,9 @@ export async function POST(request: Request) {
         }
         let body: unknown;
         try { body = JSON.parse(rawBody); } catch { return jsonNoStore({ error: "Invalid JSON request body." }, 400); }
-        const bodyObj = body && typeof body === "object" ? body as { videoUrl?: unknown; language?: unknown; excludeRanges?: unknown } : {};
+        const bodyObj = body && typeof body === "object" ? body as { videoUrl?: unknown; language?: unknown } : {};
         const rawVideoUrl = typeof bodyObj.videoUrl === "string" ? bodyObj.videoUrl : undefined;
         const language = normalizeTranscribeLanguageMode(bodyObj.language);
-        const excludeRanges = sanitizeExcludeRanges(bodyObj.excludeRanges);
         const pinned = await resolveAndPinCachedVideo(rawVideoUrl);
         if (!pinned) return jsonNoStore({ error: "Transcribe requires an ingested studio video on disk." }, 400);
         releasePin = pinned.unpin;
@@ -285,7 +253,7 @@ export async function POST(request: Request) {
                 error: "Local Whisper not installed yet. Place whisper-cli.exe and a GGML model inside tools/whisper/.",
             }, 422);
         }
-        const pipelineOpts = excludeRanges !== undefined ? { language, excludeRanges } : { language };
+        const pipelineOpts = { language };
 
         if (request.headers.get("accept")?.includes("application/x-ndjson")) {
             pinOwnedByStream = true;

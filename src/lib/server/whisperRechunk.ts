@@ -1,10 +1,5 @@
 import type { SubtitleSegment } from "../../types/news";
-import { round2, roundMs } from "../../utils/primitives";
-
-export interface TimeRange {
-    start: number;
-    end: number;
-}
+import { round2 } from "../../utils/primitives";
 
 export interface SubtitleRhythmConfig {
     targetMaxWords: number;
@@ -71,59 +66,6 @@ const WHISPER_SPECIAL_TOKEN_RE = /^\[_[^\]]*\]$/;
 const PURE_PUNCT_RE = /^[\s.,!?;:—–\-'"”’()[\]،؛۔؟…]+$/;
 const SENTENCE_END_RE = /[.!?۔؟]["'”’)\]]*$/;
 const CLAUSE_END_RE = /[,;:—–،؛]["'”’)\]]*$/;
-
-/** Computes sorted, padded, subdivided uncovered audio windows for non-destructive gap-fill transcription. */
-export const computeUncoveredSubtitleWindows = (
-    existing: readonly TimeRange[],
-    totalDurationSec: number,
-    opts?: { minGapSec?: number; guardPadSec?: number; maxWindowSec?: number }
-): TimeRange[] => {
-    if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) return [];
-    const minGapSec = opts?.minGapSec ?? 1.0;
-    const guardPadSec = opts?.guardPadSec ?? 0.12;
-    const maxWindowSec = opts?.maxWindowSec ?? 20;
-
-    const padded = existing
-        .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
-        .map((r) => ({
-            start: Math.max(0, r.start - guardPadSec),
-            end: Math.min(totalDurationSec, r.end + guardPadSec),
-        }))
-        .filter((r) => r.end > r.start)
-        .sort((a, b) => a.start - b.start || a.end - b.end);
-
-    const occupied: TimeRange[] = [];
-    for (const span of padded) {
-        const prev = occupied[occupied.length - 1];
-        if (prev && span.start <= prev.end + 0.01) prev.end = Math.max(prev.end, span.end);
-        else occupied.push({ ...span });
-    }
-
-    const rawGaps: TimeRange[] = [];
-    let cursor = 0;
-    for (const occ of occupied) {
-        if (occ.start - cursor >= minGapSec) rawGaps.push({ start: cursor, end: occ.start });
-        cursor = Math.max(cursor, occ.end);
-    }
-    if (totalDurationSec - cursor >= minGapSec) rawGaps.push({ start: cursor, end: totalDurationSec });
-
-    const windows: TimeRange[] = [];
-    for (const gap of rawGaps) {
-        const dur = gap.end - gap.start;
-        if (dur > maxWindowSec + 0.5) {
-            const count = Math.ceil(dur / maxWindowSec);
-            const step = dur / count;
-            for (let i = 0; i < count; i++) {
-                const start = gap.start + i * step;
-                const end = i === count - 1 ? gap.end : gap.start + (i + 1) * step;
-                windows.push({ start: roundMs(start), end: roundMs(end) });
-            }
-        } else {
-            windows.push({ start: roundMs(gap.start), end: roundMs(gap.end) });
-        }
-    }
-    return windows;
-};
 
 const cleanRawText = (raw: string): string =>
     raw.replace(NON_SPEECH_BRACKET_RE, " ").replace(/\s+/g, " ").trim();

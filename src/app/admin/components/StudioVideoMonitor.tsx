@@ -3,7 +3,7 @@
 import React, { useState, useRef, useLayoutEffect } from "react";
 import { MonitorHeaderBar } from "./MonitorHeaderBar";
 import {
-    type VideoDraft, type VideoAspectRatio, type VideoKeyframe, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe,
+    type VideoDraft, type VideoAspectRatio, DEFAULT_STAR_CUES, clamp, ensureSortedKeyframes, interpolateKeyframe,
     formatTimecode, parseTimeInput, setSceneClipStartOffset, getActiveSourceCrop, getBodyMediaSlices,
     getKeyframeParkTolerance, getMasterClipDuration, getSceneBoundaries, getSceneRoleColor, getActiveSubtitleTimelineTimes,
     getTimelineStructure, getSceneRoleLabel, getDefaultVideoFraming, getTotalSubtitleCount, is45LetterboxZoom, resolveRationalFps,
@@ -45,7 +45,6 @@ const formatTelemetryLabel = (zoom: number, posX: number, yVal: number | undefin
 
 interface StudioVideoMonitorProps {
     draft: VideoDraft;
-    companionAudioUrl?: string;
     updateDraft: (draft: VideoDraft) => void;
     onUndo?: () => void;
     onRedo?: () => void;
@@ -75,7 +74,7 @@ interface StudioVideoMonitorProps {
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
 export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
-    draft, companionAudioUrl, updateDraft, onUndo, onRedo, onSaveProject, canUndo = false, canRedo = false, isPlaying, play, pause, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
+    draft, updateDraft, onUndo, onRedo, onSaveProject, canUndo = false, canRedo = false, isPlaying, play, pause, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
     const [isHookHandleDragging, setIsHookHandleDragging] = useState(false);
@@ -85,7 +84,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const [kfEditSide, setKfEditSide] = useState<'post' | 'pre'>('post');
     const [starPreviewNonce, setStarPreviewNonce] = useState(0);
     const [sheenPreviewNonce, setSheenPreviewNonce] = useState(0);
-    const [showAvDiag, setShowAvDiag] = useState(false);
     const [showSafeZones, setShowSafeZones] = useState(false);
     const [liveMediaAspect, setLiveMediaAspect] = useState<number | null>(null);
     const [prevMediaKey, setPrevMediaKey] = useState(draft.videoUrl);
@@ -168,11 +166,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const bodyMediaSlices = getBodyMediaSlices(draft.scenes, masterClipDur);
     const bodyStartSec = timelineStruct.storyIdx >= 0 ? timelineStruct.preStoryDur : 0;
     const outroStart = sceneBounds.length > 0 ? sceneBounds[sceneBounds.length - 1]!.end : 0;
-    const activeSubtitleTimes = getTotalSubtitleCount({ scenes: draft.scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles }) > 0
+    const activeSubtitleTimes = getTotalSubtitleCount({ scenes: draft.scenes, subtitles: draft.subtitles }) > 0
         ? getActiveSubtitleTimelineTimes({
             scenes: draft.scenes,
             subtitles: draft.subtitles,
-            secondarySubtitles: draft.secondarySubtitles,
             videoDuration: draft.videoDuration,
             showSubtitles: draft.showSubtitles,
         } as VideoDraft)
@@ -246,11 +243,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const handleClearAllKeyframes = () => {
         if (!draft.keyframes?.length) return;
         updateDraft({ ...draft, keyframes: [] });
-    };
-
-    const handleImportKeyframes = (keyframes: VideoKeyframe[]) => {
-        setKfEditSide('post');
-        updateDraft({ ...draft, keyframes });
     };
 
     const handleRemoveKeyframe = () => {
@@ -477,12 +469,10 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                 activeCrop={activeCrop}
                 isCropBarsActive={isCropBarsActive}
                 isLoadingStream={isLoadingStream}
-                showAvDiag={showAvDiag}
                 showSafeZones={showSafeZones}
                 isTopBox45={isTopBox45}
                 activeZoom={activeFraming.zoom}
                 onSelectAspectRatio={handleSelectAspectRatio}
-                onToggleAvDiag={() => setShowAvDiag((v) => !v)}
                 onToggleCropBars={() => updateDraft({ ...draft, cropBlackBars: !isCropBarsActive })}
                 onToggleSafeZones={() => setShowSafeZones((v) => !v)}
             />
@@ -536,7 +526,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     }}
                 >
                     <div className="tpe-monitor-scaler" style={{ width: `${dimensions.width}px`, height: `${dimensions.height}px`, transform: `scale(${scale})` }}>
-                        <VideoCard draft={draft} companionAudioUrl={companionAudioUrl} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} exactScrub={isHookHandleDragging} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
+                        <VideoCard draft={draft} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} exactScrub={isHookHandleDragging} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
                     </div>
                 </div>
 
@@ -621,7 +611,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     onJumpKeyframe={handleJumpKeyframe} onJumpSubtitle={handleJumpSubtitle} onJumpStarCue={handleJumpStarCue} onPreviewStar={handlePreviewStar} onPreviewSheen={handlePreviewSheen} activeSubtitleCount={activeSubtitleTimes.length} onAddOrUpdateKeyframe={handleAddOrUpdateKeyframe}
                     onRemoveKeyframe={handleRemoveKeyframe} onUpdateKeyframeTime={handleUpdateKeyframeTime}
                     onSetKfEditSide={handleSetKfEditSide}
-                    onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes} onImportKeyframes={handleImportKeyframes}
+                    onToggleEasing={toggleActiveKeyframeEasing} onClearAllKeyframes={handleClearAllKeyframes}
                     onFramingSliderChange={handleFramingSliderChange} onDefaultFramingChange={handleDefaultFramingChange}
                     transcribe={transcribe}
                 />

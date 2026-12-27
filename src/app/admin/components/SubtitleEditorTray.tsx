@@ -2,13 +2,12 @@
 
 import React, { useEffect, useReducer, useRef, useState } from "react";
 import {
-    type SubtitleSegment, type SubtitleTrackId, type VideoDraft,
-    SUBTITLE_FONT_OPTIONS, addSecondaryTrackForScope, clamp,
-    getActiveSceneAtTime, getMediaSubtitleTimelineTime, getPrimarySubtitleTrack, getSceneRoleLabel, getSecondarySubtitleTrack,
-    hasSecondaryTrackForScope, hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, removeSecondaryTrackForScope, resolveSceneSubtitleOwner, resolveSubtitleFontSize,
-    scanSubtitleFillers, swapSubtitleTrackPositions, type FillerSuggestion, type TranscribeLanguageMode,
+    type SubtitleSegment, type VideoDraft,
+    SUBTITLE_FONT_OPTIONS, clamp,
+    getActiveSceneAtTime, getMediaSubtitleTimelineTime, getPrimarySubtitleTrack, getSceneRoleLabel,
+    hasTranslationsInSubtitles, hasUrduScriptInSubtitles, isCustomVideoScene, isUrduFontId, joinConsecutiveCues, mergeDualSpeakerCues, parseSrtContent, resolveSceneSubtitleOwner, resolveSubtitleFontSize,
+    scanSubtitleFillers, type FillerSuggestion, type TranscribeLanguageMode,
 } from "@/types/news";
-import { generateShortId } from "@/utils/idUtils";
 import { SearchIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 import {
@@ -82,7 +81,7 @@ interface SubtitleEditorTrayProps {
     transcribe: WhisperTranscribeController;
 }
 
-/** Inline speech-to-text subtitle generator and live per-line editor (supports dual CC 1 & CC 2 tracks and custom angle clips). */
+/** Inline speech-to-text subtitle generator and live per-line editor (supports attached translations and custom angle clips). */
 export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     draft, activeDisplayTime, isVisible = true, onChange, seekTo, transcribe,
 }) => {
@@ -104,28 +103,17 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
         : null;
     const activeCustomScene = activeCustomEntry?.scene ?? null;
 
-    const [requestedTrack, setRequestedTrack] = useState<SubtitleTrackId>("primary");
-    const [langByTrack, setLangByTrack] = useState<Partial<Record<SubtitleTrackId, TranscribeLanguageMode>>>({});
-    const [skipCc1, setSkipCc1] = useState(true);
-    const hasSecondaryTrack = hasSecondaryTrackForScope(draft, activeCustomScene?.id ?? null);
-    const activeTrack: SubtitleTrackId = requestedTrack === "secondary" && hasSecondaryTrack ? "secondary" : "primary";
-    const trackData = activeTrack === "secondary"
-        ? (getSecondarySubtitleTrack(draft) ?? getPrimarySubtitleTrack(draft))
-        : getPrimarySubtitleTrack(draft);
-    const scopedPrimarySubs = activeCustomScene ? (activeCustomScene.subtitles ?? EMPTY_SUBTITLES) : (draft.subtitles ?? EMPTY_SUBTITLES);
-    const scopedSecondarySubs = activeCustomScene ? (activeCustomScene.secondarySubtitles ?? EMPTY_SUBTITLES) : (draft.secondarySubtitles?.subtitles ?? EMPTY_SUBTITLES);
-    const subtitles = activeTrack === "secondary" ? scopedSecondarySubs : scopedPrimarySubs;
-    const canSkipCc1 = activeTrack === "secondary" && scopedPrimarySubs.length > 0;
-    const scopedIsUrdu = hasUrduScriptInSubtitles(subtitles) || isUrduFontId(
-        activeTrack === "secondary" ? draft.secondarySubtitles?.font : draft.subtitleFont
-    );
+    const [lang, setLang] = useState<TranscribeLanguageMode | null>(null);
+    const trackData = getPrimarySubtitleTrack(draft);
+    const subtitles = activeCustomScene ? (activeCustomScene.subtitles ?? EMPTY_SUBTITLES) : (draft.subtitles ?? EMPTY_SUBTITLES);
+    const scopedIsUrdu = hasUrduScriptInSubtitles(subtitles) || isUrduFontId(draft.subtitleFont);
     const scopedHasTranslations = hasTranslationsInSubtitles(subtitles);
-    const defaultLang: TranscribeLanguageMode = (scopedIsUrdu || (canSkipCc1 && !hasUrduScriptInSubtitles(scopedPrimarySubs))) ? "ur" : "en";
-    const activeLang: TranscribeLanguageMode = langByTrack[activeTrack] ?? defaultLang;
+    const defaultLang: TranscribeLanguageMode = scopedIsUrdu ? "ur" : "en";
+    const activeLang: TranscribeLanguageMode = lang ?? defaultLang;
     const setActiveLang = (mode: TranscribeLanguageMode) => {
-        setLangByTrack((prev) => ({ ...prev, [activeTrack]: mode }));
+        setLang(mode);
         if (subtitles.length === 0) {
-            const styled = applyTrackLanguageStyle(draft, activeTrack, mode);
+            const styled = applyTrackLanguageStyle(draft, mode);
             if (styled !== draft) onChange(styled);
         }
     };
@@ -134,7 +122,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     const scopeLabel = activeCustomEntry
         ? getSceneRoleLabel(scenes, activeCustomEntry.idx)
         : "MASTER";
-    const nextSessionKey = `${activeCustomScene ? activeCustomScene.id : "master"}::${scopeMediaUrl}::${transcribe.generation}::${activeTrack}`;
+    const nextSessionKey = `${activeCustomScene ? activeCustomScene.id : "master"}::${scopeMediaUrl}::${transcribe.generation}`;
     const [state, dispatch] = useReducer(
         subtitleTrayReducer,
         { sessionKey: nextSessionKey, subtitles },
@@ -166,7 +154,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     };
 
     const patchActiveSubtitles = (nextSubs: SubtitleSegment[], enableTrack = false, preferredLang?: TranscribeLanguageMode) => {
-        onChange(applySubtitleTrackSegments(draft, activeTrack, subtitles, nextSubs, {
+        onChange(applySubtitleTrackSegments(draft, subtitles, nextSubs, {
             activeCustomEntry,
             enableTrack,
             preferredLang,
@@ -174,35 +162,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     };
 
     const patchActiveStyle = (patch: TrackStylePatch) => {
-        onChange(applySubtitleTrackStyle(draft, activeTrack, patch));
-    };
-
-    const handleAddCc2 = () => {
-        onChange(addSecondaryTrackForScope(draft, activeCustomScene?.id ?? null));
-        setRequestedTrack("secondary");
-    };
-
-    const handleRemoveCc2 = () => {
-        onChange(removeSecondaryTrackForScope(draft, activeCustomScene?.id ?? null));
-        setRequestedTrack("primary");
-    };
-
-    const handleSwapCcPositions = () => {
-        if (!draft.secondarySubtitles) return;
-        onChange(swapSubtitleTrackPositions(draft));
-    };
-
-    const handleCopyTimingsFromCc1 = () => {
-        if (!scopedPrimarySubs.length) return;
-        const cloned: SubtitleSegment[] = scopedPrimarySubs.map((seg) => ({
-            id: `sub2-${generateShortId()}`,
-            start: seg.start,
-            end: seg.end,
-            text: "",
-        }));
-        patchActiveSubtitles(cloned, true, activeLang);
-        dispatch({ type: "SET_PANEL", panel: "lines" });
-        if (cloned[0]) dispatch({ type: "SET_FOCUS_ROW", rowId: cloned[0].id });
+        onChange(applySubtitleTrackStyle(draft, patch));
     };
 
     const handleImportSrtFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -218,7 +178,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
         dispatch({
             type: "IMPORT_SUBTITLES",
             subtitles: parsed.segments,
-            notice: `Imported ${parsed.segments.length} cue${parsed.segments.length === 1 ? "" : "s"} into ${scopeLabel} · ${activeTrack === "secondary" ? "CC 2" : "CC 1"}`,
+            notice: `Imported ${parsed.segments.length} cue${parsed.segments.length === 1 ? "" : "s"} into ${scopeLabel}`,
         });
         patchActiveSubtitles(parsed.segments, true);
     };
@@ -453,7 +413,7 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
     };
 
     const ratio = draft.aspectRatio;
-    const masterTotalCount = (draft.subtitles?.length ?? 0) + (draft.secondarySubtitles?.subtitles?.length ?? 0);
+    const masterTotalCount = draft.subtitles?.length ?? 0;
 
     return (
         <div className="tpe-flex-col tpe-sub-tray">
@@ -471,27 +431,11 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                 customVideoEntries={customVideoEntries}
                 activeCustomScene={activeCustomScene}
                 masterTotalCount={masterTotalCount}
-                scopeLabel={scopeLabel}
-                activeTrack={activeTrack}
-                hasSecondaryTrack={hasSecondaryTrack}
-                scopedPrimarySubs={scopedPrimarySubs}
-                scopedSecondarySubs={scopedSecondarySubs}
                 subtitlesLength={subtitles.length}
                 isTranscribing={transcribe.isTranscribing}
                 activeLang={activeLang}
-                canSkipCc1={canSkipCc1}
-                skipCc1={skipCc1}
                 onSelectScope={setSelectedScope}
-                onSelectTrack={setRequestedTrack}
-                onAddCc2={handleAddCc2}
-                onRemoveCc2={handleRemoveCc2}
-                onSwapPositions={handleSwapCcPositions}
-                onClearTrack={() => {
-                    dispatch({ type: "SET_PANEL", panel: null });
-                    patchActiveSubtitles([]);
-                }}
                 onSelectLang={setActiveLang}
-                onToggleSkipCc1={() => setSkipCc1((v) => !v)}
             />
             <div className="tpe-flex-row tpe-sub-strip">
                 {subtitles.length === 0 ? (
@@ -499,13 +443,10 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                         <button
                             type="button"
                             disabled={!scopeMediaUrl || transcribe.isTranscribing}
-                            onClick={() => transcribe.startTranscribe(activeTrack, activeCustomScene?.id ?? null, {
-                                language: activeLang,
-                                ...(canSkipCc1 && skipCc1 ? { excludeRanges: scopedPrimarySubs.map((s) => ({ start: s.start, end: s.end })) } : {}),
-                            })}
+                            onClick={() => transcribe.startTranscribe(activeCustomScene?.id ?? null, { language: activeLang })}
                             className="tpe-mode-btn tpe-nested-action tpe-tabular-nums tpe-sub-gen-btn"
                             data-busy={transcribe.isTranscribing}
-                            title={`Detect speech with local Whisper on ${scopeLabel} into ${activeTrack === "secondary" ? "CC 2" : "CC 1"}`}
+                            title={`Detect speech with local Whisper on ${scopeLabel}`}
                         >
                             {transcribe.isTranscribing
                                 ? `TRANSCRIBING ${transcribe.progress ? `${transcribe.progress.percent}%` : ""}...`
@@ -516,21 +457,10 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                             disabled={transcribe.isTranscribing}
                             onClick={() => srtInputRef.current?.click()}
                             className="tpe-mode-btn tpe-nested-action"
-                            title={`Import a source-timed .SRT subtitle file for ${scopeLabel} (${activeTrack === "secondary" ? "CC 2" : "CC 1"})`}
+                            title={`Import a source-timed .SRT subtitle file for ${scopeLabel}`}
                         >
                             IMPORT .SRT
                         </button>
-                        {activeTrack === "secondary" && scopedPrimarySubs.length > 0 && (
-                            <button
-                                type="button"
-                                disabled={transcribe.isTranscribing}
-                                onClick={handleCopyTimingsFromCc1}
-                                className="tpe-mode-btn tpe-nested-action"
-                                title="Clone all timestamps from CC 1 with blank lines ready to type translations"
-                            >
-                                COPY TIMINGS FROM CC 1
-                            </button>
-                        )}
                     </div>
                 ) : (
                     <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Subtitle sections">
@@ -587,7 +517,6 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                 <SubtitleStyleDeck
                     draft={draft}
                     ratio={ratio}
-                    activeTrack={activeTrack}
                     activeCustomSceneId={activeCustomScene?.id ?? null}
                     trackData={trackData}
                     subtitles={subtitles}
@@ -600,6 +529,10 @@ export const SubtitleEditorTray: React.FC<SubtitleEditorTrayProps> = ({
                     srtInputRef={srtInputRef}
                     onCopyText={copyTextToClipboard}
                     onPatchStyle={patchActiveStyle}
+                    onClearAll={() => {
+                        dispatch({ type: "SET_PANEL", panel: null });
+                        patchActiveSubtitles([]);
+                    }}
                 />
             )}
 

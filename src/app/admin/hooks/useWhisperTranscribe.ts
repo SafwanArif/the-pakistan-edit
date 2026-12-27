@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-    applyUrduDefaultsIfTransitioned, createSecondarySubtitleTrackFromPrimary, getSceneRoleLabel,
-    type SubtitleSegment, type SubtitleTrackId, type TranscribeLanguageMode, type VideoDraft,
+    applyUrduDefaultsIfTransitioned, getSceneRoleLabel,
+    type SubtitleSegment, type TranscribeLanguageMode, type VideoDraft,
 } from "@/types/news";
 import { isAbortError } from "../utils/exportStatus";
 import { consumeNdjsonStream } from "../utils/ndjsonStream";
@@ -11,7 +11,6 @@ import { useLatestRef } from "./useTimelinePrimitives";
 
 interface StartTranscribeOptions {
     language?: TranscribeLanguageMode;
-    excludeRanges?: { start: number; end: number }[];
 }
 
 export interface WhisperTranscribeController {
@@ -21,7 +20,7 @@ export interface WhisperTranscribeController {
     errorMsg: string | null;
     noticeMsg: string | null;
     generation: number;
-    startTranscribe: (targetTrack?: SubtitleTrackId, targetSceneId?: string | null, options?: StartTranscribeOptions) => void;
+    startTranscribe: (targetSceneId?: string | null, options?: StartTranscribeOptions) => void;
     cancelTranscribe: () => void;
 }
 
@@ -96,9 +95,7 @@ export function useWhisperTranscribe(
         const liveUrl = active.sceneId
             ? (draft.scenes || []).find((s) => s.id === active.sceneId)?.mediaUrl ?? ""
             : draft.videoUrl;
-        if (liveUrl !== active.url) {
-            active.controller.abort();
-        }
+        if (liveUrl !== active.url) active.controller.abort();
     }, [draft.videoUrl, draft.scenes]);
 
     useEffect(() => () => {
@@ -117,7 +114,6 @@ export function useWhisperTranscribe(
     }, [isTranscribing]);
 
     const startTranscribe = (
-        targetTrack: SubtitleTrackId = "primary",
         targetSceneId?: string | null,
         options?: StartTranscribeOptions
     ) => {
@@ -129,16 +125,7 @@ export function useWhisperTranscribe(
         if (!requestedVideoUrl || (activeRunRef.current && !activeRunRef.current.controller.signal.aborted)) return;
 
         const language: TranscribeLanguageMode = options?.language ?? "en";
-        const excludeRanges = options?.excludeRanges?.length ? options.excludeRanges : undefined;
-        const requestBody: { videoUrl: string; language: TranscribeLanguageMode; excludeRanges?: { start: number; end: number }[] } = {
-            videoUrl: requestedVideoUrl,
-            language,
-            ...(excludeRanges ? { excludeRanges } : {}),
-        };
-
-        const scopePrefix = targetScene
-            ? `${getSceneRoleLabel(scenes, targetSceneIdx)} · `
-            : "";
+        const scopePrefix = targetScene ? `${getSceneRoleLabel(scenes, targetSceneIdx)} · ` : "";
 
         const controller = new AbortController();
         activeRunRef.current = { controller, sceneId: targetScene ? targetScene.id : null, url: requestedVideoUrl };
@@ -149,7 +136,7 @@ export function useWhisperTranscribe(
         setNoticeMsg(null);
 
         void executeTranscribeRequest({
-            requestBody,
+            requestBody: { videoUrl: requestedVideoUrl, language },
             controller,
             scopePrefix,
             onProgress: (stage, percent) => setProgress((prev) => ({ stage, percent: percent ?? (prev?.percent ?? 0) })),
@@ -159,52 +146,27 @@ export function useWhisperTranscribe(
             } else if (!controller.signal.aborted) {
                 const resolvedSegments = outcome.segments;
                 const { draft: latestDraft, onChange: commit } = latestRef.current;
-                if (resolvedSegments.length === 0 && excludeRanges) {
-                    setNoticeMsg("No speech detected outside CC 1 timestamps.");
-                } else if (targetSceneId) {
+                if (targetSceneId) {
                     const liveScenes = latestDraft.scenes || [];
                     const liveIdx = liveScenes.findIndex((s) => s.id === targetSceneId);
                     const liveScene = liveIdx >= 0 ? liveScenes[liveIdx] : undefined;
                     if (liveScene && liveScene.mediaUrl === requestedVideoUrl) {
-                        const prevSubs = targetTrack === "secondary" ? liveScene.secondarySubtitles : liveScene.subtitles;
+                        const prevSubs = liveScene.subtitles;
                         const updatedScene = { ...liveScene };
-                        if (targetTrack === "secondary") {
-                            if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
-                            updatedScene.secondarySubtitles = resolvedSegments;
-                        } else {
-                            if (latestDraft.showSubtitles === false) updatedScene.showSubtitles = true;
-                            else if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
-                            updatedScene.subtitles = resolvedSegments;
-                        }
+                        if (latestDraft.showSubtitles === false) updatedScene.showSubtitles = true;
+                        else if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
+                        updatedScene.subtitles = resolvedSegments;
                         const nextScenes = [...liveScenes];
                         nextScenes[liveIdx] = updatedScene;
-                        const nextSec = targetTrack === "secondary"
-                            ? (latestDraft.secondarySubtitles
-                                ? { ...latestDraft.secondarySubtitles, enabled: true }
-                                : { ...createSecondarySubtitleTrackFromPrimary(latestDraft, []), hideOnMaster: true })
-                            : latestDraft.secondarySubtitles;
                         setGeneration((g) => g + 1);
-                        const nextDraft: VideoDraft = {
-                            ...latestDraft,
-                            scenes: nextScenes,
-                            ...(targetTrack === "secondary" && nextSec ? { secondarySubtitles: nextSec } : {}),
-                        };
-                        commit(applyUrduDefaultsIfTransitioned(nextDraft, targetTrack, prevSubs, resolvedSegments));
-                        if (!excludeRanges && resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
+                        commit(applyUrduDefaultsIfTransitioned({ ...latestDraft, scenes: nextScenes }, prevSubs, resolvedSegments));
+                        if (resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
                     }
                 } else if (latestDraft.videoUrl === requestedVideoUrl) {
                     setGeneration((g) => g + 1);
-                    if (targetTrack === "secondary") {
-                        const prevSubs = latestDraft.secondarySubtitles?.subtitles;
-                        const nextSec = latestDraft.secondarySubtitles
-                            ? { ...latestDraft.secondarySubtitles, enabled: true, hideOnMaster: undefined, subtitles: resolvedSegments }
-                            : createSecondarySubtitleTrackFromPrimary(latestDraft, resolvedSegments);
-                        commit(applyUrduDefaultsIfTransitioned({ ...latestDraft, secondarySubtitles: nextSec }, targetTrack, prevSubs, resolvedSegments));
-                    } else {
-                        const prevSubs = latestDraft.subtitles;
-                        commit(applyUrduDefaultsIfTransitioned({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true }, targetTrack, prevSubs, resolvedSegments));
-                    }
-                    if (!excludeRanges && resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
+                    const prevSubs = latestDraft.subtitles;
+                    commit(applyUrduDefaultsIfTransitioned({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true }, prevSubs, resolvedSegments));
+                    if (resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
                 }
             }
             if (!activeRunRef.current || activeRunRef.current.controller === controller) {

@@ -48,15 +48,7 @@ describe("videoProjectFile lightweight serializer & validator", () => {
                     pre: { time: 10.0, zoom: 100, posX: 50, posY: 50 },
                 },
             ],
-            subtitles: [{ id: "u1", start: 1.0, end: 3.0, text: "آنکھوں میں آنسو نہیں ہے" }],
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "e1", start: 1.0, end: 3.0, text: "There are no tears in the eyes." }],
-                color: "white",
-                position: "bottom",
-                backdrop: "shadow",
-                bold: false,
-            },
+            subtitles: [{ id: "u1", start: 1.0, end: 3.0, text: "آنکھوں میں آنسو نہیں ہے", translation: "There are no tears in the eyes." }],
             scenes: [
                 { id: "scene-1", title: "Hook", duration: 5.5, clipStartOffset: 10.0 },
                 {
@@ -68,8 +60,7 @@ describe("videoProjectFile lightweight serializer & validator", () => {
                     mediaType: "video",
                     mediaDuration: 19.4,
                     clipStartOffset: 3.2,
-                    subtitles: [{ id: "cu1", start: 3.5, end: 6.0, text: "کہاں ہے تُو" }],
-                    secondarySubtitles: [{ id: "ce1", start: 3.5, end: 6.0, text: "Where are you" }],
+                    subtitles: [{ id: "cu1", start: 3.5, end: 6.0, text: "کہاں ہے تُو", translation: "Where are you" }],
                     showSubtitles: true,
                 },
             ],
@@ -85,8 +76,7 @@ describe("videoProjectFile lightweight serializer & validator", () => {
         expect(envelope.draft.videoName).toBe("Zayn ==Kahan Hai Tu==.mkv");
         expect(envelope.draft.scenes[1]?.mediaUrl).toBeUndefined();
         expect(envelope.draft.scenes[1]?.mediaName).toBe("aur_broll.mp4");
-        expect(envelope.draft.scenes[1]?.subtitles).toEqual([{ id: "cu1", start: 3.5, end: 6.0, text: "کہاں ہے تُو" }]);
-        expect(envelope.draft.scenes[1]?.secondarySubtitles).toEqual([{ id: "ce1", start: 3.5, end: 6.0, text: "Where are you" }]);
+        expect(envelope.draft.scenes[1]?.subtitles).toEqual([{ id: "cu1", start: 3.5, end: 6.0, text: "کہاں ہے تُو", translation: "Where are you" }]);
 
         expect(envelope.mediaManifest).toEqual([
             { scope: "master", name: "Zayn ==Kahan Hai Tu==.mkv", mediaType: "video", duration: 45.2 },
@@ -109,10 +99,36 @@ describe("videoProjectFile lightweight serializer & validator", () => {
         expect(parsed.draft.outroAudioFade).toBe("fade-3");
         expect(parsed.draft.outroAudioDuration).toBe(4.5);
         expect(parsed.draft.keyframes?.[0]?.pre).toEqual({ time: 10.0, zoom: 100, posX: 50, posY: 50 });
-        expect(parsed.draft.secondarySubtitles?.subtitles).toEqual([{ id: "e1", start: 1.0, end: 3.0, text: "There are no tears in the eyes." }]);
+        expect(parsed.draft.subtitles).toEqual([{ id: "u1", start: 1.0, end: 3.0, text: "آنکھوں میں آنسو نہیں ہے", translation: "There are no tears in the eyes." }]);
         expect(parsed.draft.scenes[1]?.mediaName).toBe("aur_broll.mp4");
-        expect(parsed.draft.scenes[1]?.subtitles).toEqual([{ id: "cu1", start: 3.5, end: 6.0, text: "کہاں ہے تُو" }]);
+        expect(parsed.draft.scenes[1]?.subtitles).toEqual([{ id: "cu1", start: 3.5, end: 6.0, text: "کہاں ہے تُو", translation: "Where are you" }]);
         expect(parsed.mediaManifest).toHaveLength(2);
+    });
+
+    it("silently strips legacy secondarySubtitles from root and scenes when parsing older .tpe.json files", () => {
+        const legacyPayload = {
+            format: VIDEO_PROJECT_FORMAT,
+            version: VIDEO_PROJECT_VERSION,
+            draft: {
+                ...createDefaultVideoDraft(),
+                secondarySubtitles: { enabled: true, subtitles: [{ id: "old", start: 0, end: 2, text: "Old CC2" }] },
+                scenes: [
+                    {
+                        id: "s1",
+                        title: "Hook",
+                        duration: 5,
+                        subtitles: [{ id: "k1", start: 0, end: 2, text: "Keep" }],
+                        secondarySubtitles: [{ id: "drop", start: 0, end: 2, text: "Drop me" }],
+                    },
+                ],
+            },
+        };
+        const parsed = parseVideoProjectFile(JSON.stringify(legacyPayload));
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect("secondarySubtitles" in parsed.draft).toBe(false);
+        expect("secondarySubtitles" in (parsed.draft.scenes[0] ?? {})).toBe(false);
+        expect(parsed.draft.scenes[0]?.subtitles).toEqual([{ id: "k1", start: 0, end: 2, text: "Keep" }]);
     });
 
     it("rejects empty, oversized, malformed, or wrong-format/version project files", () => {

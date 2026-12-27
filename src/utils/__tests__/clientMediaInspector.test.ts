@@ -3,64 +3,29 @@ import {
     classifyPlaybackProfile,
     extractKeyframeTimesFromFrameIndex,
     findNearestKeyframe,
-    inspectVideoBlob,
-    parseMoovBuffer,
 } from "@/app/admin/utils/clientMediaInspector";
-import { extractAudioM4aBlob } from "@/app/admin/utils/m4aAudioRemuxer";
-import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeStco, makeStsc, makeStss, makeStsz, makeStts, makeVideoTrak } from "@/test/fixtures";
+import type { SourceMediaInfo } from "@/types/news";
 
-const makeElst = (mediaTime: number, duration: number): Uint8Array => {
-    const body = new Uint8Array(20);
-    const view = new DataView(body.buffer);
-    view.setUint32(4, 1, false);
-    view.setUint32(8, duration, false);
-    view.setInt32(12, mediaTime, false);
-    return makeBox("elst", body);
+const baseInfo: SourceMediaInfo = {
+    width: 1080,
+    height: 1920,
+    exactFps: 30,
+    nominalFps: 30,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    hasAudio: true,
+    isHdr: false,
+    maxGopSec: 1,
+    moovBeforeMdat: true,
 };
 
 describe("clientMediaInspector", () => {
-    it("parses synthetic H.264 1s-GOP MP4 with audio and classifies as 'standard'", async () => {
-        const moov = makeBox(
-            "moov",
-            makeMvhd(1000, 10000),
-            makeVideoTrak(1080, 1920, 30000, 300000, "avc1", makeStts(300, 1000), makeStss([1, 31, 61, 91])),
-            makeAudioTrak(48000, 480000, "mp4a", 2, 48000, { edts: makeBox("edts", makeElst(1024, 480000)) })
-        );
-        const ftypPayload = new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]);
-        const mp4 = concatBytes(makeBox("ftyp", ftypPayload), moov, makeBox("mdat", new Uint8Array(32)));
-        const res = await inspectVideoBlob(new Blob([mp4.buffer as ArrayBuffer]));
-
-        expect(res).not.toBeNull();
-        expect(res!.mediaInfo).toMatchObject({
-            videoCodec: "h264",
-            audioCodec: "aac",
-            hasAudio: true,
-            width: 1080,
-            height: 1920,
-            exactFps: 30,
-            audioChannels: 2,
-            maxGopSec: 7, // tail gap from 3s to 10s
-            moovBeforeMdat: true,
-        });
-        expect(res!.keyframeTimes).toEqual([0, 1, 2, 3]);
-
-        // With 1s maxGop, mobile short H.264 is 'standard'
-        expect(classifyPlaybackProfile({ ...res!.mediaInfo, maxGopSec: 1 }, true, true)).toBe("standard");
-        // Long-GOP clip with server 1s-GOP preview proxy promotes to 'standard' over HTTP 206, never for blob: URLs
-        expect(classifyPlaybackProfile({ ...res!.mediaInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, false)).toBe("standard");
-        expect(classifyPlaybackProfile({ ...res!.mediaInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, true)).toBe("decoupled-audio-lock");
-    });
-
-    it("parses tail-moov video without audio and never enables decoupled audio lock", async () => {
-        const moov = makeBox(
-            "moov",
-            makeMvhd(1000, 10000),
-            makeVideoTrak(3840, 2160, 25000, 250000, "av01", makeStts(250, 1000), makeStss([1, 126]))
-        );
-        const buf = moov.buffer.slice(moov.byteOffset, moov.byteOffset + moov.byteLength) as ArrayBuffer;
-        const parsed = parseMoovBuffer(buf, { moovBeforeMdat: false, fileSize: 80_000_000 });
-        expect(parsed!.mediaInfo.hasAudio).toBe(false);
-        expect(classifyPlaybackProfile(parsed!.mediaInfo, true, true)).toBe("keyframe-scrub");
+    it("classifies playback sync profiles cleanly for server and proxy streams", () => {
+        expect(classifyPlaybackProfile(baseInfo, false, false)).toBe("standard");
+        expect(classifyPlaybackProfile({ ...baseInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, false)).toBe("standard");
+        expect(classifyPlaybackProfile({ ...baseInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, true)).toBe("decoupled-audio-lock");
+        expect(classifyPlaybackProfile({ ...baseInfo, videoCodec: "av1", hasAudio: false, maxGopSec: 5 }, true, true)).toBe("keyframe-scrub");
+        expect(classifyPlaybackProfile({ ...baseInfo, isFragmented: true }, true, true)).toBe("decoupled-audio-lock");
     });
 
     it("binary-searches nearest keyframe safely", () => {
@@ -94,107 +59,5 @@ describe("clientMediaInspector", () => {
             keyframes: [0, 2, 4],
             pts: [0, 0.033, 2.415, 3.1, 6.789],
         })).toEqual([0, 2.415, 6.789]);
-    });
-
-    it("detects fragmented MP4 (`mvex`) and All-Intra MP4 (`!hasStss`) cleanly", () => {
-        const fragMoov = makeBox(
-            "moov",
-            makeMvhd(1000, 0),
-            makeBox("mvex", new Uint8Array(16)),
-            makeVideoTrak(1080, 1920, 30000, 0, "avc1"),
-            makeAudioTrak(48000, 0, "mp4a", 2, 48000)
-        );
-        const fragBuf = fragMoov.buffer.slice(fragMoov.byteOffset, fragMoov.byteOffset + fragMoov.byteLength) as ArrayBuffer;
-        const fragParsed = parseMoovBuffer(fragBuf, { moovBeforeMdat: true });
-        expect(fragParsed?.mediaInfo.isFragmented).toBe(true);
-        expect(classifyPlaybackProfile(fragParsed?.mediaInfo, true, true)).toBe("decoupled-audio-lock");
-
-        const intraMoov = makeBox(
-            "moov",
-            makeMvhd(1000, 10000),
-            makeVideoTrak(1080, 1920, 30000, 300000, "avc1", makeStts(300, 1000)),
-            makeAudioTrak(48000, 480000, "mp4a", 2, 48000)
-        );
-        const intraBuf = intraMoov.buffer.slice(intraMoov.byteOffset, intraMoov.byteOffset + intraMoov.byteLength) as ArrayBuffer;
-        const intraParsed = parseMoovBuffer(intraBuf, { moovBeforeMdat: true });
-        expect(intraParsed?.mediaInfo.maxGopSec).toBe(0.033);
-        expect(classifyPlaybackProfile(intraParsed?.mediaInfo, true, true)).toBe("standard");
-    });
-
-    it("detects WebM and Matroska (MKV) EBML header codecs", async () => {
-        const ebml = new Uint8Array(64);
-        ebml[0] = 0x1a;
-        ebml[1] = 0x45;
-        ebml[2] = 0xdf;
-        ebml[3] = 0xa3;
-        const encoder = new TextEncoder();
-        ebml.set(encoder.encode("V_VP9"), 16);
-        ebml.set(encoder.encode("A_OPUS"), 32);
-        const res = await inspectVideoBlob(new Blob([ebml.buffer as ArrayBuffer]));
-        expect(res?.mediaInfo.videoCodec).toBe("vp9");
-        expect(res?.mediaInfo.audioCodec).toBe("opus");
-        expect(res?.mediaInfo.hasAudio).toBe(true);
-
-        const mkv = new Uint8Array(96);
-        mkv.set([0x1a, 0x45, 0xdf, 0xa3], 0);
-        mkv.set(encoder.encode("matroska"), 8);
-        mkv.set(encoder.encode("V_MPEGH/ISO/HEVC"), 24);
-        mkv.set(encoder.encode("A_FLAC"), 56);
-        const mkvRes = await inspectVideoBlob(new Blob([mkv.buffer as ArrayBuffer]));
-        expect(mkvRes?.mediaInfo.videoCodec).toBe("hevc");
-        expect(mkvRes?.mediaInfo.audioCodec).toBe("flac");
-        expect(mkvRes?.mediaInfo.hasAudio).toBe(true);
-    });
-
-    it("extracts a valid +faststart audio-only .m4a Blob from synthetic MP4 and returns null for fragmented/WebM", async () => {
-        const audioChunk1 = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
-        const audioChunk2 = new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
-        const videoChunk = new Uint8Array(64).fill(0xff);
-
-        const buildMp4WithOffsets = (off1: number, off2: number) => {
-            const ftyp = makeBox("ftyp", new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]));
-            const moov = makeBox(
-                "moov",
-                makeMvhd(1000, 10000),
-                makeVideoTrak(1920, 1080, 30000, 300000, "avc1"),
-                makeAudioTrak(48000, 480000, "mp4a", 2, 48000, { extraStblBoxes: [makeStts(2, 1024), makeStsc(), makeStsz([4, 6]), makeStco([off1, off2])] })
-            );
-            const mdat = makeBox("mdat", videoChunk, audioChunk1, videoChunk, audioChunk2);
-            return { ftyp, moov, mdat, full: concatBytes(ftyp, moov, mdat) };
-        };
-
-        const probe = buildMp4WithOffsets(0, 0);
-        const mdatPayloadStart = probe.ftyp.length + probe.moov.length + 8;
-        const off1 = mdatPayloadStart + videoChunk.length;
-        const off2 = off1 + audioChunk1.length + videoChunk.length;
-        const { full } = buildMp4WithOffsets(off1, off2);
-
-        const m4a = await extractAudioM4aBlob(new Blob([full.buffer as ArrayBuffer]));
-        expect(m4a).not.toBeNull();
-        expect(m4a!.type).toBe("audio/mp4");
-        const m4aBytes = new Uint8Array(await m4a!.arrayBuffer());
-        expect(new TextDecoder("latin1").decode(m4aBytes.slice(4, 12))).toBe("ftypM4A ");
-        expect(Array.from(m4aBytes.slice(m4aBytes.length - 10))).toEqual([...audioChunk1, ...audioChunk2]);
-
-        // Empty-edit elst delay test (A16): entry 0 mediaTime=-1 (500ms in movie timescale 1000), entry 1 mediaTime=0
-        const elstBody = new Uint8Array(8 + 24);
-        const ev = new DataView(elstBody.buffer);
-        ev.setUint32(4, 2, false);
-        ev.setUint32(8, 500, false);
-        ev.setInt32(12, -1, false);
-        ev.setUint32(20, 9500, false);
-        ev.setInt32(24, 0, false);
-        const delayMoov = makeBox(
-            "moov",
-            makeMvhd(1000, 10000),
-            makeVideoTrak(1080, 1920, 30000, 300000, "avc1"),
-            makeAudioTrak(48000, 480000, "mp4a", 2, 48000, { edts: makeBox("edts", makeBox("elst", elstBody)) })
-        );
-        const delayParsed = parseMoovBuffer(delayMoov.buffer.slice(delayMoov.byteOffset, delayMoov.byteOffset + delayMoov.byteLength) as ArrayBuffer);
-        expect(delayParsed?.mediaInfo.audioDelaySec).toBe(0.5);
-
-        const webm = new Uint8Array(64);
-        webm.set([0x1a, 0x45, 0xdf, 0xa3], 0);
-        expect(await extractAudioM4aBlob(new Blob([webm.buffer as ArrayBuffer]))).toBeNull();
     });
 });

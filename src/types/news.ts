@@ -34,22 +34,6 @@ export interface SubtitleTranslationStyle {
     color?: SubtitleColorId;
     bold?: boolean;
 }
-export interface SecondarySubtitleTrack {
-    enabled: boolean;
-    subtitles: SubtitleSegment[];
-    hideOnMaster?: boolean;
-    position?: SubtitlePosition;
-    offsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
-    fontSize?: number;
-    font?: SubtitleFontId;
-    backdrop?: SubtitleBackdropId;
-    color?: SubtitleColorId;
-    bold?: boolean;
-    grow?: SubtitleGrowDirection;
-    speakerColor?: boolean;
-    ignoreSafeZone?: boolean;
-    translation?: SubtitleTranslationStyle;
-}
 export interface StarSpinCue { id: string; time: number; direction?: "ltr" | "rtl"; }
 export interface VideoKeyframeState { time?: number; zoom: number; posX: number; posY?: number; panY?: number; }
 export interface VideoKeyframeBase { id: string; time: number; zoom: number; posX: number; posY?: number; panY?: number; }
@@ -100,7 +84,7 @@ export interface TimelineScene {
     fadeOut?: boolean; fadeOutPreset?: FadePresetMode; fadeIn?: boolean; fadeInPreset?: FadePresetMode;
     headingStart?: number; headingEnd?: number; headingTransition?: HeadingTransitionStyle;
     showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean; hidden?: boolean;
-    subtitles?: SubtitleSegment[]; secondarySubtitles?: SubtitleSegment[];
+    subtitles?: SubtitleSegment[];
 }
 
 export const DEFAULT_OUTRO_CTA = "Follow @thePakistanEdit for verified institutional intelligence";
@@ -130,7 +114,6 @@ export interface VideoDraft {
     subtitleOffsetYByRatio?: Partial<Record<VideoAspectRatio, number>>;
     subtitleFontSize?: number; subtitleFont?: SubtitleFontId; subtitleBackdrop?: SubtitleBackdropId; subtitleColor?: SubtitleColorId; subtitleBold?: boolean; subtitleGrow?: SubtitleGrowDirection; subtitleSpeakerColor?: boolean; subtitleIgnoreSafeZone?: boolean;
     subtitleTranslation?: SubtitleTranslationStyle;
-    secondarySubtitles?: SecondarySubtitleTrack;
     enableMotion?: boolean; enableLogo?: boolean; motionWordmark?: boolean; motionText?: boolean; showProgressBar?: boolean; progressBarAnchor?: "footage" | "canvas";
     starCues?: StarSpinCue[]; sheenCues?: StarSpinCue[]; sheenDirection?: "ltr" | "rtl"; starMorphDuration?: number; starHoldDuration?: number; starScale?: number;
     starSpinMode?: StarSpinMode; starSequence?: StarSequenceMode; starHoldFeel?: StarHoldFeel;

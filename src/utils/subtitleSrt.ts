@@ -3,7 +3,7 @@ import { downloadBlob } from "./downloadBlob";
 import { generateShortId } from "./idUtils";
 import { cleanCueText, finiteOr } from "./primitives";
 import { resolveQuantizedExportTimeline } from "./sceneRipple";
-import { isCustomVideoScene, MIN_PROJECTED_CUE_SEC, type SubtitleTrackId } from "./subtitleLayout";
+import { isCustomVideoScene, MIN_PROJECTED_CUE_SEC } from "./subtitleLayout";
 import { projectSubtitleListToTimeline, resolveSceneSubtitleOwner } from "./subtitleTimeline";
 
 const toSrtTime = (sec: number): string => {
@@ -27,19 +27,18 @@ export const buildSrtContent = (segments: SubtitleSegment[], options?: { transla
         .map((seg, i) => `${i + 1}\n${toSrtTime(seg.start)} --> ${toSrtTime(seg.end)}\n${seg.body}\n`)
         .join("\n");
 
-const projectTrackForSrt = (draft: VideoDraft, track: SubtitleTrackId, exportDraftOverride?: VideoDraft): SubtitleSegment[] => {
-    const subs = track === "secondary" ? (draft.secondarySubtitles?.subtitles || []) : (draft.subtitles || []);
+const projectSubsForSrt = (draft: VideoDraft, exportDraftOverride?: VideoDraft): SubtitleSegment[] => {
+    const subs = draft.subtitles || [];
     if (!draft.scenes?.length) return subs;
     const exportDraft = exportDraftOverride ?? resolveQuantizedExportTimeline(draft).exportDraft;
-    return projectSubtitleListToTimeline(exportDraft, subs, true, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: track });
+    return projectSubtitleListToTimeline(exportDraft, subs, true, { minCueDuration: MIN_PROJECTED_CUE_SEC });
 };
 
 /** Builds timeline-aligned `.SRT` subtitles on the exact quantized export frame grid matching FFmpeg burn-in. */
 export const buildTimelineSrtContent = (
     draft: VideoDraft,
-    track: SubtitleTrackId = "primary",
     options?: { translationOnly?: boolean }
-): string => buildSrtContent(projectTrackForSrt(draft, track), options);
+): string => buildSrtContent(projectSubsForSrt(draft), options);
 
 /** Returns a Windows-safe base filename for exported video, subtitle, and keyframe files. */
 export const getVideoExportBaseName = (draft: Pick<VideoDraft, "videoName">): string => {
@@ -51,14 +50,12 @@ export const getVideoExportBaseName = (draft: Pick<VideoDraft, "videoName">): st
 export interface SrtExportFile {
     filename: string;
     content: string;
-    track: SubtitleTrackId;
     scopeSceneId: string | null;
     isTranslation?: boolean;
 }
 
 export interface SubtitleTrackPresence {
     hasPrimary: boolean;
-    hasSecondary: boolean;
     timelineFileCount: number;
     sourceFileCount: number;
 }
@@ -67,82 +64,66 @@ const hasPlayableCue = (list?: readonly SubtitleSegment[]): boolean =>
     Boolean(list?.some((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text.trim().length > 0));
 
 const hasPlayableTranslationCue = (list?: readonly SubtitleSegment[]): boolean =>
-    Boolean(list?.some((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.text.trim().length > 0 && Boolean(c.translation?.trim())));
+    Boolean(list?.some((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && Boolean(c.translation?.trim())));
 
-/** O(scenes) summary of populated CC 1 / CC 2 tracks and custom-clip subtitle scopes for export menus. */
+/** O(scenes) summary of populated subtitles and attached translations across Master and custom-clip scopes. */
 export const getSubtitleTrackPresence = (draft: VideoDraft): SubtitleTrackPresence => {
     const countPair = (list?: readonly SubtitleSegment[]) => ({
         cue: hasPlayableCue(list) ? 1 : 0,
         tr: hasPlayableTranslationCue(list) ? 1 : 0,
     });
-    const m1 = countPair(draft.subtitles);
-    const m2 = countPair(draft.secondarySubtitles?.subtitles);
+    const master = countPair(draft.subtitles);
     const scenes = draft.scenes || [];
     const visibleOwnerIds = new Set<string>();
-    let customCc1Owners = 0, customCc1TrOwners = 0, customCc2Owners = 0, customCc2TrOwners = 0;
-    let sourceCustomCc1 = 0, sourceCustomCc1Tr = 0, sourceCustomCc2 = 0, sourceCustomCc2Tr = 0;
+    let customOwners = 0, customTrOwners = 0;
+    let sourceCustom = 0, sourceCustomTr = 0;
     for (const sc of scenes) {
         if (!sc.hidden) {
             const owner = resolveSceneSubtitleOwner(scenes, sc);
             if (owner && !visibleOwnerIds.has(owner.id)) {
                 visibleOwnerIds.add(owner.id);
-                const o1 = countPair(owner.subtitles);
-                const o2 = countPair(owner.secondarySubtitles);
-                customCc1Owners += o1.cue; customCc1TrOwners += o1.tr;
-                customCc2Owners += o2.cue; customCc2TrOwners += o2.tr;
+                const o = countPair(owner.subtitles);
+                customOwners += o.cue;
+                customTrOwners += o.tr;
             }
         }
         if (isCustomVideoScene(sc)) {
-            const s1 = countPair(sc.subtitles);
-            const s2 = countPair(sc.secondarySubtitles);
-            sourceCustomCc1 += s1.cue; sourceCustomCc1Tr += s1.tr;
-            sourceCustomCc2 += s2.cue; sourceCustomCc2Tr += s2.tr;
+            const s = countPair(sc.subtitles);
+            sourceCustom += s.cue;
+            sourceCustomTr += s.tr;
         }
     }
-    const hasPrimary = Boolean(m1.cue || customCc1Owners);
-    const hasPrimaryTr = Boolean(m1.tr || customCc1TrOwners);
-    const hasSecondary = Boolean(m2.cue || customCc2Owners);
-    const hasSecondaryTr = Boolean(m2.tr || customCc2TrOwners);
+    const hasPrimary = Boolean(master.cue || customOwners);
+    const hasPrimaryTr = Boolean(master.tr || customTrOwners);
     return {
         hasPrimary,
-        hasSecondary,
-        timelineFileCount: (hasPrimary ? 1 : 0) + (hasPrimaryTr ? 1 : 0) + (hasSecondary ? 1 : 0) + (hasSecondaryTr ? 1 : 0),
-        sourceFileCount: m1.cue + m1.tr + m2.cue + m2.tr + sourceCustomCc1 + sourceCustomCc1Tr + sourceCustomCc2 + sourceCustomCc2Tr,
+        timelineFileCount: (hasPrimary ? 1 : 0) + (hasPrimaryTr ? 1 : 0),
+        sourceFileCount: master.cue + master.tr + sourceCustom + sourceCustomTr,
     };
 };
 
-const pushTrackExportWithTranslation = (
+const pushWithTranslation = (
     files: SrtExportFile[],
     base: string,
-    track: SubtitleTrackId,
     scopeSceneId: string | null,
     content: string,
     translationContent: string,
     nameStem: string,
     suffix: string
 ): void => {
-    if (!content.trim()) return;
-    files.push({ filename: `${base}${nameStem}${suffix}.srt`, content, track, scopeSceneId });
-    if (translationContent.trim()) {
-        files.push({ filename: `${base}${nameStem}-translation${suffix}.srt`, content: translationContent, track, scopeSceneId, isTranslation: true });
-    }
+    if (content.trim()) files.push({ filename: `${base}${nameStem}${suffix}.srt`, content, scopeSceneId });
+    if (translationContent.trim()) files.push({ filename: `${base}${nameStem}-translation${suffix}.srt`, content: translationContent, scopeSceneId, isTranslation: true });
 };
 
-/** Collects non-empty timeline-aligned `.SRT` exports across CC 1, CC 2, and any attached translations (single projection pass per track). */
+/** Collects non-empty timeline-aligned `.SRT` exports (main + optional attached translation). */
 export const collectTimelineSrtExports = (draft: VideoDraft): SrtExportFile[] => {
-    const { hasPrimary, hasSecondary } = getSubtitleTrackPresence(draft);
-    if (!hasPrimary && !hasSecondary) return [];
-    const exportDraft = draft.scenes?.length ? resolveQuantizedExportTimeline(draft).exportDraft : undefined;
-    const cc1Segs = hasPrimary ? projectTrackForSrt(draft, "primary", exportDraft) : [];
-    const cc2Segs = hasSecondary ? projectTrackForSrt(draft, "secondary", exportDraft) : [];
-    const cc1 = cc1Segs.length ? buildSrtContent(cc1Segs) : "";
-    const cc2 = cc2Segs.length ? buildSrtContent(cc2Segs) : "";
-    const hasCc1 = cc1.trim().length > 0;
-    const hasCc2 = cc2.trim().length > 0;
-    const base = getVideoExportBaseName(draft);
+    const segs = projectSubsForSrt(draft);
+    if (!segs.length) return [];
+    const main = buildSrtContent(segs);
+    const tr = buildSrtContent(segs, { translationOnly: true });
+    if (!main.trim() && !tr.trim()) return [];
     const files: SrtExportFile[] = [];
-    if (hasCc1) pushTrackExportWithTranslation(files, base, "primary", null, cc1, buildSrtContent(cc1Segs, { translationOnly: true }), hasCc2 ? "-cc1" : "", "");
-    if (hasCc2) pushTrackExportWithTranslation(files, base, "secondary", null, cc2, buildSrtContent(cc2Segs, { translationOnly: true }), "-cc2", "");
+    pushWithTranslation(files, getVideoExportBaseName(draft), null, main, tr, "", "");
     return files;
 };
 
@@ -150,16 +131,15 @@ export const collectTimelineSrtExports = (draft: VideoDraft): SrtExportFile[] =>
 export const collectSourceSrtExports = (draft: VideoDraft): SrtExportFile[] => {
     const base = getVideoExportBaseName(draft);
     const files: SrtExportFile[] = [];
-    const pushScopePair = (cc1Segs: readonly SubtitleSegment[] | undefined, cc2Segs: readonly SubtitleSegment[] | undefined, sceneSuffix: string, scopeSceneId: string | null) => {
-        const cc1 = cc1Segs?.length ? buildSrtContent([...cc1Segs]) : "";
-        const cc2 = cc2Segs?.length ? buildSrtContent([...cc2Segs]) : "";
-        const hasCc2 = cc2.trim().length > 0;
-        if (cc1.trim()) pushTrackExportWithTranslation(files, base, "primary", scopeSceneId, cc1, buildSrtContent([...cc1Segs!], { translationOnly: true }), `${sceneSuffix}${hasCc2 ? "-cc1" : ""}`, "-source");
-        if (hasCc2) pushTrackExportWithTranslation(files, base, "secondary", scopeSceneId, cc2, buildSrtContent([...cc2Segs!], { translationOnly: true }), `${sceneSuffix}-cc2`, "-source");
+    const pushScope = (segs: readonly SubtitleSegment[] | undefined, sceneSuffix: string, scopeSceneId: string | null) => {
+        if (!segs?.length) return;
+        const main = buildSrtContent([...segs]);
+        const tr = buildSrtContent([...segs], { translationOnly: true });
+        if (main.trim() || tr.trim()) pushWithTranslation(files, base, scopeSceneId, main, tr, sceneSuffix, "-source");
     };
-    pushScopePair(draft.subtitles, draft.secondarySubtitles?.subtitles, "", null);
+    pushScope(draft.subtitles, "", null);
     (draft.scenes || []).forEach((sc, idx) => {
-        if (isCustomVideoScene(sc)) pushScopePair(sc.subtitles, sc.secondarySubtitles, `-scene${idx + 1}`, sc.id);
+        if (isCustomVideoScene(sc)) pushScope(sc.subtitles, `-scene${idx + 1}`, sc.id);
     });
     return files;
 };
@@ -183,36 +163,27 @@ export const downloadAllSourceSrtFiles = (draft: VideoDraft): number => download
 
 export const downloadSrtFile = (
     draft: VideoDraft,
-    track: SubtitleTrackId = "primary",
     options?: { translationOnly?: boolean }
 ): void => {
-    const subs = track === "secondary" ? draft.secondarySubtitles?.subtitles : draft.subtitles;
-    const hasCustomCues = (draft.scenes || []).some((sc) =>
-        isCustomVideoScene(sc) && Boolean(track === "secondary" ? sc.secondarySubtitles?.length : sc.subtitles?.length)
-    );
-    if (!subs?.length && !hasCustomCues) return;
-    const trackSuffix = track === "secondary" ? "-cc2" : "";
+    const hasCustomCues = (draft.scenes || []).some((sc) => isCustomVideoScene(sc) && Boolean(sc.subtitles?.length));
+    if (!draft.subtitles?.length && !hasCustomCues) return;
     const trSuffix = options?.translationOnly ? "-translation" : "";
-    downloadSingleSrt(buildTimelineSrtContent(draft, track, options), `${getVideoExportBaseName(draft)}${trackSuffix}${trSuffix}.srt`);
+    downloadSingleSrt(buildTimelineSrtContent(draft, options), `${getVideoExportBaseName(draft)}${trSuffix}.srt`);
 };
 
 export const downloadSourceSrtFile = (
     draft: VideoDraft,
-    track: SubtitleTrackId = "primary",
     scopeSceneId?: string | null,
     options?: { translationOnly?: boolean }
 ): void => {
     const scIdx = scopeSceneId ? (draft.scenes || []).findIndex((s) => s.id === scopeSceneId) : -1;
     const scopedScene = scIdx >= 0 ? draft.scenes?.[scIdx] : undefined;
     const isScoped = Boolean(scopedScene && isCustomVideoScene(scopedScene));
-    const subs = isScoped
-        ? (track === "secondary" ? scopedScene!.secondarySubtitles : scopedScene!.subtitles)
-        : (track === "secondary" ? draft.secondarySubtitles?.subtitles : draft.subtitles);
+    const subs = isScoped ? scopedScene!.subtitles : draft.subtitles;
     if (!subs?.length) return;
     const sceneSuffix = isScoped ? `-scene${scIdx + 1}` : "";
-    const trackSuffix = track === "secondary" ? "-cc2" : "";
     const trSuffix = options?.translationOnly ? "-translation" : "";
-    downloadSingleSrt(buildSrtContent(subs, options), `${getVideoExportBaseName(draft)}${sceneSuffix}${trackSuffix}${trSuffix}-source.srt`);
+    downloadSingleSrt(buildSrtContent(subs, options), `${getVideoExportBaseName(draft)}${sceneSuffix}${trSuffix}-source.srt`);
 };
 
 export const MAX_SRT_BYTES = 2 * 1024 * 1024;

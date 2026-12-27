@@ -262,7 +262,6 @@ export const materializeVisibleExportScenes = (scenes: readonly TimelineScene[])
                 copy.mediaWidth = linked.mediaWidth;
                 copy.mediaHeight = linked.mediaHeight;
                 copy.subtitles = linked.subtitles;
-                copy.secondarySubtitles = linked.secondarySubtitles;
                 delete copy.hookSourceSceneId;
             }
         }

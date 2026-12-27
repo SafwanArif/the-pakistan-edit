@@ -74,25 +74,19 @@ export function getMasterChecklistItems(draft: VideoDraft): MasterCheckItem[] {
     const activeCcSize = resolveSubtitleFontSize(draft);
     const seenOwnerIds = new Set<string>();
     const usesMaster = visibleScenes.some((sc) => !resolveEffectiveSceneMedia(scenes, sc).mediaUrl);
-    let totalSubCues = usesMaster
-        ? (draft.subtitles?.length ?? 0) + (draft.secondarySubtitles?.hideOnMaster !== true ? (draft.secondarySubtitles?.subtitles?.length ?? 0) : 0)
-        : 0;
-    let hasActiveCustomCc1 = false;
-    let hasActiveCustomCc2 = false;
+    let totalSubCues = usesMaster ? (draft.subtitles?.length ?? 0) : 0;
+    let hasActiveCustomCc = false;
     for (const sc of visibleScenes) {
         const owner = resolveSceneSubtitleOwner(scenes, sc);
         if (!owner) continue;
         if (!seenOwnerIds.has(owner.id)) {
             seenOwnerIds.add(owner.id);
-            totalSubCues += (owner.subtitles?.length ?? 0) + (owner.secondarySubtitles?.length ?? 0);
+            totalSubCues += owner.subtitles?.length ?? 0;
         }
         const localCcAllowed = sc.showSubtitles !== undefined ? sc.showSubtitles : draft.showSubtitles !== false;
-        if (localCcAllowed && owner.subtitles?.length) hasActiveCustomCc1 = true;
-        if (draft.secondarySubtitles?.enabled !== false && owner.secondarySubtitles?.length) hasActiveCustomCc2 = true;
+        if (localCcAllowed && owner.subtitles?.length) hasActiveCustomCc = true;
     }
-    const hasCc1 = hasActiveCustomCc1 || Boolean(usesMaster && draft.subtitles?.length && draft.showSubtitles !== false);
-    const hasCc2 = hasActiveCustomCc2 || Boolean(usesMaster && draft.secondarySubtitles?.subtitles?.length && draft.secondarySubtitles?.enabled !== false && draft.secondarySubtitles?.hideOnMaster !== true);
-    const hasSubs = hasCc1 || hasCc2;
+    const hasSubs = hasActiveCustomCc || Boolean(usesMaster && draft.subtitles?.length && draft.showSubtitles !== false);
     const activeFont = SUBTITLE_FONT_OPTIONS[draft.subtitleFont || "plus-jakarta"]?.label || "Plus Jakarta Sans";
     const activeBackdrop = draft.subtitleBackdrop || "none";
     const hasCustomMedia = visibleScenes.some((s) => Boolean(resolveEffectiveSceneMedia(scenes, s).mediaUrl));

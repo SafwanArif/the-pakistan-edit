@@ -253,7 +253,7 @@ describe("getSceneCheckItems & normalizeEditorialPrefix (Portion E Stage 2)", ()
         expect(normalizeEditorialPrefix(":::")).toBeNull();
     });
 
-    it("excludes hidden scenes from active totals and counts custom-clip + CC2 subtitle tracks in whisper-cc", () => {
+    it("excludes hidden scenes from active totals and counts custom-clip subtitle tracks in whisper-cc", () => {
         const hiddenDraft = makeDraft({
             aspectRatio: "9:16",
             subtitleFontSize: 48,
@@ -261,7 +261,7 @@ describe("getSceneCheckItems & normalizeEditorialPrefix (Portion E Stage 2)", ()
             showSubtitles: false,
             scenes: [
                 { id: "h1", title: "H", subtitle: "S", duration: 4 },
-                { id: "s1", title: "Story", subtitle: "S", duration: 56, mediaUrl: "/api/video/ingest?id=custom1", mediaType: "video", subtitles: [{ id: "c1", start: 0, end: 2, text: "Custom CC1" }], showSubtitles: true },
+                { id: "s1", title: "Story", subtitle: "S", duration: 56, mediaUrl: "/api/video/ingest?id=custom1", mediaType: "video", subtitles: [{ id: "c1", start: 0, end: 2, text: "Custom CC" }], showSubtitles: true },
                 { id: "hidden-angle", title: "Hidden", subtitle: "S", duration: 15, hidden: true, mediaUrl: "/api/video/ingest?id=hidden", mediaType: "video", subtitles: [{ id: "hsub", start: 0, end: 2, text: "Hidden" }] },
             ],
         });
@@ -272,25 +272,6 @@ describe("getSceneCheckItems & normalizeEditorialPrefix (Portion E Stage 2)", ()
         const whisper = items.find((i) => i.id === "whisper-cc");
         expect(whisper?.passed).toBe(true);
         expect(whisper?.detail).toContain("1 CC"); // excludes hidden-angle's cue
-
-        // Master CC2 hidden on Master must not falsely count as active captions
-        const hiddenCc2Draft = makeDraft({
-            aspectRatio: "9:16",
-            subtitleFontSize: 48,
-            subtitleBackdrop: "shadow",
-            showSubtitles: false,
-            secondarySubtitles: {
-                enabled: true,
-                hideOnMaster: true,
-                subtitles: [{ id: "m2", start: 0, end: 2, text: "Hidden Master CC2" }],
-                position: "bottom",
-                color: "white",
-                bold: false,
-                font: "plus-jakarta",
-            },
-            scenes: [{ id: "h1", title: "H", subtitle: "S", duration: 10 }],
-        });
-        expect(getMasterChecklistItems(hiddenCc2Draft).find((i) => i.id === "whisper-cc")?.passed).toBe(false);
 
         // Hidden Hook scene returns no checklist items
         expect(getSceneCheckItems("hook", { id: "h0", title: "H", subtitle: "S", duration: 4, hidden: true }, hiddenDraft)).toEqual([]);

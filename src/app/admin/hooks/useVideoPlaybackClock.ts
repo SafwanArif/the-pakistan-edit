@@ -34,19 +34,14 @@ const resolveActiveSubtitleId = (
     const customVid = isCustomVideoScene(sc);
     const linkedCustom = !customVid ? resolveHookLinkedScene(draft.scenes, sc) : undefined;
     const customSubSource = customVid ? sc : linkedCustom;
-    const cc1Subs = customSubSource ? (customSubSource.subtitles || []) : (draft.subtitles || []);
-    const cc2Subs = customSubSource ? (customSubSource.secondarySubtitles || []) : (draft.secondarySubtitles?.subtitles || []);
-    const show1 = cc1Subs.length > 0 && shouldShowSceneSubtitles(sc, draft.showSubtitles !== false, draft.scenes);
-    const show2 = Boolean(cc2Subs.length > 0 && draft.secondarySubtitles && shouldShowSceneSubtitles(sc, draft.secondarySubtitles.enabled !== false, draft.scenes));
-    if (!show1 && !show2) return "";
+    const subs = customSubSource ? (customSubSource.subtitles || []) : (draft.subtitles || []);
+    if (!subs.length || !shouldShowSceneSubtitles(sc, draft.showSubtitles !== false, draft.scenes)) return "";
 
     const sceneBounds = bounds ?? getSceneBoundaries(draft.scenes);
     const mediaTime = customSubSource && sc
         ? getSceneLocalMediaTime({ ...sc, mediaDuration: customSubSource.mediaDuration }, timelineTime, sceneBounds[sceneState.sceneIndex]?.start ?? 0)
         : wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft));
-    const id1 = show1 ? (findSubtitleAtMediaTime(cc1Subs, mediaTime)?.id ?? "") : "";
-    const id2 = show2 ? (findSubtitleAtMediaTime(cc2Subs, mediaTime)?.id ?? "") : "";
-    return `${id1}|${id2}`;
+    return findSubtitleAtMediaTime(subs, mediaTime)?.id ?? "";
 };
 
 interface UseVideoPlaybackClockOptions {

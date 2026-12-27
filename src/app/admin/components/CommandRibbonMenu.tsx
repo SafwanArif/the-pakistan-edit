@@ -4,30 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { PostMode } from "@/types/carousel";
 import { CarouselIcon, VideoIcon } from "@/components/icons/TPEIcons";
 import { TPEVectorLogo, type LogoMotionConfig } from "@/components/templates/TPEVectorLogo";
-import { handleTabKeyDown } from "../utils/domUtils";
 import { useNativePopover } from "./EditorialTools";
-import { HistoryStepButtons } from "./StudioPrimitives";
-
-interface CommandHistoryItem {
-    id: string;
-    label: string;
-    timestamp: number;
-    index: number;
-    isCurrent: boolean;
-    isFuture: boolean;
-    canRevertIndividual: boolean;
-}
-
-export interface CommandHistoryController {
-    items: readonly CommandHistoryItem[];
-    canUndo: boolean;
-    canRedo: boolean;
-    onUndo: () => void;
-    onRedo: () => void;
-    onJumpTo: (index: number) => void;
-    onRevertItem: (index: number) => void;
-    onOpenHistory?: () => void;
-}
 
 export interface CommandProjectController {
     onSave: () => void;
@@ -39,7 +16,6 @@ interface CommandRibbonMenuProps {
     onModeChange: (mode: PostMode) => void;
     onReset?: () => void | Promise<void>;
     disabled?: boolean;
-    history?: CommandHistoryController;
     project?: CommandProjectController;
 }
 
@@ -57,22 +33,13 @@ const FX_GLOSSARY_ITEMS: readonly [token: string, label: string, fx: string][] =
     ['&&text&&', 'White Label Box', 'white'],
 ];
 
-const formatHistoryTime = (timestamp: number): string => {
-    if (!timestamp || timestamp <= 0) return "START";
-    const d = new Date(timestamp);
-    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
-};
-
-/** Brand logo trigger and native top-layer popover menu for studio mode switching, project file save/load, formatting glossary, draft reset, and edit History. */
-export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onModeChange, onReset, disabled = false, history, project }) => {
+/** Brand logo trigger and native top-layer popover menu for studio mode switching, project file save/load, formatting glossary, and draft reset. */
+export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onModeChange, onReset, disabled = false, project }) => {
     const projectFileInputRef = useRef<HTMLInputElement>(null);
-    const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const [confirmReset, setConfirmReset] = useState(false);
-    const [activeTab, setActiveTab] = useState<"menu" | "history">("menu");
     const [animationNonce, setAnimationNonce] = useState(0);
     const [isLoadingProject, setIsLoadingProject] = useState(false);
     const pop = useNativePopover((open) => {
-        if (open && activeTab === "history") history?.onOpenHistory?.();
         if (!open) setConfirmReset(false);
     });
     const isOpen = pop.open;
@@ -92,22 +59,9 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onMo
         void Promise.resolve(onReset()).catch((err) => console.error("RESET_DRAFT_ERROR:", err));
     };
 
-    const onTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
-        const tabs: readonly ("menu" | "history")[] = ["menu", "history"];
-        handleTabKeyDown(e, idx, tabs.length, (nextIdx) => {
-            const nextTab = tabs[nextIdx];
-            if (!nextTab) return;
-            if (nextTab === "history") history?.onOpenHistory?.();
-            setActiveTab(nextTab);
-            tabRefs.current[nextIdx]?.focus();
-        });
-    };
-
     const effectiveOpen = isOpen && !disabled;
-    const triggerLabel = effectiveOpen ? "Close mode, history, and draft menu" : "Open mode, history, and draft menu";
+    const triggerLabel = effectiveOpen ? "Close mode and draft menu" : "Open mode and draft menu";
     const modeLabel = mode === "carousel" ? "CAROUSEL" : "VIDEO";
-    const resolvedTab = history ? activeTab : "menu";
-    const editCount = history ? Math.max(0, history.items.length - 1) : 0;
 
     return (
         <div className="tpe-rel tpe-ribbon-menu">
@@ -133,7 +87,7 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onMo
                 popoverTarget={pop.popoverId}
                 aria-label={triggerLabel}
                 aria-expanded={effectiveOpen}
-                aria-haspopup={history ? "dialog" : "menu"}
+                aria-haspopup="menu"
                 title={triggerLabel}
                 style={pop.triggerStyle}
                 className="tpe-logo-wrapper"
@@ -146,176 +100,86 @@ export const CommandRibbonMenu: React.FC<CommandRibbonMenuProps> = ({ mode, onMo
                 id={pop.popoverId}
                 popover="auto"
                 role="dialog"
-                aria-label={history ? "Mode, history, and draft options" : "Mode and draft options"}
+                aria-label="Mode and draft options"
                 data-anchor-pos="bottom-start"
-                data-tab={resolvedTab}
                 style={pop.popoverStyle}
                 className="tpe-popover-surface tpe-flex-col tpe-ribbon-menu-tray"
                 onToggle={pop.onToggle}
             >
                 {isOpen && (
                     <>
-                        {history && (
-                            <div role="tablist" aria-label="Studio menu sections" className="tpe-mode-cluster tpe-ribbon-tabs">
+                        {STUDIO_MODES.map((opt) => {
+                            const active = mode === opt.id;
+                            const stroke = active ? "#000" : "currentColor";
+                            return (
                                 <button
-                                    ref={(el) => { tabRefs.current[0] = el; }}
+                                    key={opt.id}
                                     type="button"
-                                    role="tab"
-                                    aria-selected={resolvedTab === "menu"}
-                                    tabIndex={resolvedTab === "menu" ? 0 : -1}
-                                    data-active={resolvedTab === "menu"}
-                                    className="tpe-mode-btn tpe-ribbon-tab-btn"
-                                    onClick={() => setActiveTab("menu")}
-                                    onKeyDown={(e) => onTabKeyDown(e, 0)}
-                                >
-                                    MENU
-                                </button>
-                                <button
-                                    ref={(el) => { tabRefs.current[1] = el; }}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={resolvedTab === "history"}
-                                    tabIndex={resolvedTab === "history" ? 0 : -1}
-                                    data-active={resolvedTab === "history"}
-                                    className="tpe-mode-btn tpe-ribbon-tab-btn tpe-tabular-nums"
+                                    aria-pressed={active}
+                                    data-active={active}
+                                    className="tpe-mode-btn tpe-ribbon-menu-option"
+                                    title={opt.title}
                                     onClick={() => {
-                                        history.onOpenHistory?.();
-                                        setActiveTab("history");
+                                        pop.hide();
+                                        if (opt.id !== mode) onModeChange(opt.id);
                                     }}
-                                    onKeyDown={(e) => onTabKeyDown(e, 1)}
                                 >
-                                    HISTORY ({editCount})
+                                    {opt.id === "carousel" ? <CarouselIcon width={12} height={12} stroke={stroke} /> : <VideoIcon width={12} height={12} stroke={stroke} />}
+                                    <span>{opt.label}</span>
                                 </button>
-                            </div>
-                        )}
+                            );
+                        })}
 
-                        {resolvedTab === "history" && history ? (
-                            <div role="tabpanel" aria-label="Edit history" className="tpe-flex-col tpe-history-panel">
-                                <div className="tpe-row-between tpe-history-toolbar">
-                                    <span className="tpe-kicker" data-tone="accent">EDIT HISTORY</span>
-                                    <HistoryStepButtons
-                                        canUndo={history.canUndo}
-                                        canRedo={history.canRedo}
-                                        onUndo={history.onUndo}
-                                        onRedo={history.onRedo}
-                                        ariaLabel="Step undo or redo"
-                                    />
-                                </div>
-
-                                {history.items.length <= 1 ? (
-                                    <div className="tpe-hint tpe-history-empty" data-italic="true">No edits recorded yet in this session.</div>
-                                ) : (
-                                    <div className="tpe-flex-col tpe-history-list">
-                                        {[...history.items].reverse().map((item) => (
-                                            <div
-                                                key={item.id}
-                                                className="tpe-flex-row tpe-history-row"
-                                                data-current={item.isCurrent}
-                                                data-future={item.isFuture}
-                                            >
-                                                <button
-                                                    type="button"
-                                                    disabled={item.isCurrent}
-                                                    onClick={() => history.onJumpTo(item.index)}
-                                                    className="tpe-history-jump"
-                                                    title={item.isCurrent ? "Current state" : `Restore full timeline state to "${item.label}"`}
-                                                >
-                                                    <span className="tpe-history-label">{item.label}</span>
-                                                    <span className="tpe-history-meta tpe-tabular-nums">
-                                                        {item.isCurrent ? <span className="tpe-history-now">NOW</span> : formatHistoryTime(item.timestamp)}
-                                                    </span>
-                                                </button>
-                                                {item.canRevertIndividual && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => history.onRevertItem(item.index)}
-                                                        className="tpe-mode-btn tpe-history-undo-btn"
-                                                        title={`Undo only "${item.label}" while keeping later edits`}
-                                                    >
-                                                        UNDO
-                                                    </button>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        ) : (
+                        <div role="separator" className="tpe-ribbon-sep" />
+                        {project && (
                             <>
-                                {STUDIO_MODES.map((opt) => {
-                                    const active = mode === opt.id;
-                                    const stroke = active ? "#000" : "currentColor";
-                                    return (
-                                        <button
-                                            key={opt.id}
-                                            type="button"
-                                            aria-pressed={active}
-                                            data-active={active}
-                                            className="tpe-mode-btn tpe-ribbon-menu-option"
-                                            title={opt.title}
-                                            onClick={() => {
-                                                pop.hide();
-                                                if (opt.id !== mode) onModeChange(opt.id);
-                                            }}
-                                        >
-                                            {opt.id === "carousel" ? <CarouselIcon width={12} height={12} stroke={stroke} /> : <VideoIcon width={12} height={12} stroke={stroke} />}
-                                            <span>{opt.label}</span>
-                                        </button>
-                                    );
-                                })}
-
+                                <div className="tpe-kicker tpe-glossary-header" data-tone="accent">PROJECT FILE</div>
+                                <button
+                                    type="button"
+                                    className="tpe-mode-btn tpe-ribbon-menu-option"
+                                    title="Save lightweight .tpe.json Video project (scenes, keyframes, subtitles, Outro) — Ctrl+S"
+                                    onClick={() => {
+                                        pop.hide();
+                                        project.onSave();
+                                    }}
+                                >
+                                    <span>💾 SAVE PROJECT (.TPE.JSON)</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isLoadingProject}
+                                    className="tpe-mode-btn tpe-ribbon-menu-option"
+                                    title="Load a saved lightweight .tpe.json Video project"
+                                    onClick={() => {
+                                        pop.hide();
+                                        projectFileInputRef.current?.click();
+                                    }}
+                                >
+                                    <span>{isLoadingProject ? "LOADING PROJECT..." : "📂 LOAD PROJECT (.TPE.JSON)"}</span>
+                                </button>
                                 <div role="separator" className="tpe-ribbon-sep" />
-                                {project && (
-                                    <>
-                                        <div className="tpe-kicker tpe-glossary-header" data-tone="accent">PROJECT FILE</div>
-                                        <button
-                                            type="button"
-                                            className="tpe-mode-btn tpe-ribbon-menu-option"
-                                            title="Save lightweight .tpe.json Video project (scenes, keyframes, subtitles, Outro) — Ctrl+S"
-                                            onClick={() => {
-                                                pop.hide();
-                                                project.onSave();
-                                            }}
-                                        >
-                                            <span>💾 SAVE PROJECT (.TPE.JSON)</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={isLoadingProject}
-                                            className="tpe-mode-btn tpe-ribbon-menu-option"
-                                            title="Load a saved lightweight .tpe.json Video project"
-                                            onClick={() => {
-                                                pop.hide();
-                                                projectFileInputRef.current?.click();
-                                            }}
-                                        >
-                                            <span>{isLoadingProject ? "LOADING PROJECT..." : "📂 LOAD PROJECT (.TPE.JSON)"}</span>
-                                        </button>
-                                        <div role="separator" className="tpe-ribbon-sep" />
-                                    </>
-                                )}
-                                <div className="tpe-kicker tpe-glossary-header" data-tone="accent">TEXT FORMATTING</div>
-                                {FX_GLOSSARY_ITEMS.map(([token, label, fx]) => (
-                                    <div key={token} className="tpe-flex-row tpe-glossary-row">
-                                        <code className="tpe-glossary-code">{token}</code>
-                                        <span className="tpe-glossary-val" data-fx={fx}>{label}</span>
-                                    </div>
-                                ))}
+                            </>
+                        )}
+                        <div className="tpe-kicker tpe-glossary-header" data-tone="accent">TEXT FORMATTING</div>
+                        {FX_GLOSSARY_ITEMS.map(([token, label, fx]) => (
+                            <div key={token} className="tpe-flex-row tpe-glossary-row">
+                                <code className="tpe-glossary-code">{token}</code>
+                                <span className="tpe-glossary-val" data-fx={fx}>{label}</span>
+                            </div>
+                        ))}
 
-                                {onReset && (
-                                    <>
-                                        <div role="separator" className="tpe-ribbon-sep" />
-                                        <button
-                                            type="button"
-                                            className="tpe-mode-btn tpe-ribbon-menu-reset"
-                                            data-confirm={confirmReset}
-                                            onClick={handleReset}
-                                            title={confirmReset ? `Click again to confirm resetting ${mode} draft` : `Reset ${mode} draft`}
-                                        >
-                                            {confirmReset ? `CONFIRM RESET ${modeLabel}?` : `RESET ${modeLabel} DRAFT`}
-                                        </button>
-                                    </>
-                                )}
+                        {onReset && (
+                            <>
+                                <div role="separator" className="tpe-ribbon-sep" />
+                                <button
+                                    type="button"
+                                    className="tpe-mode-btn tpe-ribbon-menu-reset"
+                                    data-confirm={confirmReset}
+                                    onClick={handleReset}
+                                    title={confirmReset ? `Click again to confirm resetting ${mode} draft` : `Reset ${mode} draft`}
+                                >
+                                    {confirmReset ? `CONFIRM RESET ${modeLabel}?` : `RESET ${modeLabel} DRAFT`}
+                                </button>
                             </>
                         )}
                     </>

@@ -93,7 +93,6 @@ const eslintConfig = defineConfig([
       "**/__tests__/**",
       "src/lib/server/**",
       "src/app/admin/utils/domCaptureSession.tsx",
-      "src/app/admin/utils/videoExportEngine.tsx",
       ...CAROUSEL_AND_LANDING_FILES,
       "src/app/admin/components/VideoStudio.tsx",
     ],
@@ -101,9 +100,9 @@ const eslintConfig = defineConfig([
       "no-restricted-imports": ["error", { paths: LAZY_EXPORT_PATHS, patterns: NO_SERVER_PATTERNS }],
     },
   },
-  // Lazy export engines (allowed to import jszip / html-to-image): forbid server modules
+  // Lazy export engines (allowed to import html-to-image): forbid server modules
   {
-    files: ["src/app/admin/utils/domCaptureSession.tsx", "src/app/admin/utils/videoExportEngine.tsx"],
+    files: ["src/app/admin/utils/domCaptureSession.tsx"],
     rules: {
       "no-restricted-imports": ["error", { patterns: NO_SERVER_PATTERNS }],
     },

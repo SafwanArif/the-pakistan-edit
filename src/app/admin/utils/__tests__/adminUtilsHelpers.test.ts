@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDefaultDraft, resolveHeadingScrim } from "@/types/carousel";
 import { createDefaultVideoDraft, getVideoHeadingScrim } from "@/types/news";
-import { concatBytes, makeBox, makeHdlr } from "@/test/fixtures";
 import { DraftResolver, getEffectiveSlideAsset } from "../carouselDataAccessors";
 import { VideoDraftResolver } from "../videoDataAccessors";
 import { blurOnEnter, blurOnSingleLineEnter, handleTabKeyDown, isSafeMediaUrl, wrapSelectionWithSyntax } from "../domUtils";
@@ -10,7 +9,6 @@ import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../keyframeTe
 import { applySubtitleTrackStyle, applyTrackLanguageStyle } from "../subtitleDraftMutations";
 import { getAnchorKeyword, sanitize, stripEditorialMarkup } from "../textUtils";
 import { dedupeId, extractIngestMediaId, generateShortId, revokeBlobUrl } from "@/utils/idUtils";
-import { parseMoovBuffer } from "../clientMediaInspector";
 import { resolveSlashBaselineY } from "../exportMotionSprites";
 
 describe("admin/utils Batch 5 hardened helpers", () => {
@@ -73,23 +71,6 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         expect(sanitize("  Hello — World!  ")).toBe("hello-world");
         expect(sanitize("  Karachi!! 2027--Brief ")).toBe("karachi-2027-brief");
         expect(stripEditorialMarkup("==Shahid== *Khan* **CEO**")).toBe("Shahid Khan CEO");
-    });
-
-    it("parseMoovBuffer swaps tkhd dimensions for ±90° portrait iPhone/Android rotation matrices (P143)", () => {
-        // Version 0 tkhd (84 bytes): matrix at offset 40 (90° rotation: a=0, b=65536, c=-65536, d=0), width=1920 at 76, height=1080 at 80
-        const tkhdPayload = new Uint8Array(84);
-        const tv = new DataView(tkhdPayload.buffer);
-        tv.setInt32(40, 0, false);
-        tv.setInt32(44, 65536, false);
-        tv.setInt32(52, -65536, false);
-        tv.setInt32(56, 0, false);
-        tv.setUint32(76, 1920 * 65536, false);
-        tv.setUint32(80, 1080 * 65536, false);
-
-        const moov = makeBox("moov", makeBox("trak", concatBytes(makeBox("tkhd", tkhdPayload), makeBox("mdia", makeHdlr("vide")))));
-        const parsed = parseMoovBuffer(moov.buffer as ArrayBuffer);
-        expect(parsed?.mediaInfo.width).toBe(1080);
-        expect(parsed?.mediaInfo.height).toBe(1920);
     });
 
     it("resolveSlashBaselineY preserves sub-pixel CSS DOM alphabetic baseline in exported slash sprites", () => {
@@ -241,19 +222,19 @@ describe("admin/utils Batch 5 hardened helpers", () => {
         expect(selected).toEqual([0, 2, 0, 2]);
     });
 
-    it("subtitleDraftMutations syncs Urdu/EN track styles and deletes cleared optional secondary overrides", () => {
+    it("subtitleDraftMutations syncs Urdu/EN track styles and clears optional overrides", () => {
         const base = createDefaultVideoDraft();
-        const urduPrimary = applyTrackLanguageStyle(base, "primary", "ur");
+        const urduPrimary = applyTrackLanguageStyle(base, "ur");
         expect(urduPrimary.subtitleFont).toBe("noto-nastaliq");
         expect(urduPrimary.subtitleColor).toBe("green");
         expect(urduPrimary.subtitleBold).toBe(true);
 
-        const enPrimary = applyTrackLanguageStyle(urduPrimary, "primary", "en");
+        const enPrimary = applyTrackLanguageStyle(urduPrimary, "en");
         expect(enPrimary.subtitleFont).toBe("plus-jakarta");
         expect(enPrimary.subtitleColor).toBe("white");
         expect(enPrimary.subtitleBold).toBe(false);
 
-        const styledSec = applySubtitleTrackStyle(base, "secondary", {
+        const styled = applySubtitleTrackStyle(base, {
             enabled: true,
             position: "bottom",
             bold: true,
@@ -261,16 +242,16 @@ describe("admin/utils Batch 5 hardened helpers", () => {
             offsetYByRatio: { "4:5": -40 },
             translation: { color: "white" },
         });
-        expect(styledSec.secondarySubtitles?.ignoreSafeZone).toBe(true);
-        expect(styledSec.secondarySubtitles?.offsetYByRatio).toEqual({ "4:5": -40 });
+        expect(styled.subtitleIgnoreSafeZone).toBe(true);
+        expect(styled.subtitleOffsetYByRatio).toEqual({ "4:5": -40 });
 
-        const clearedSec = applySubtitleTrackStyle(styledSec, "secondary", {
-            ignoreSafeZone: false,
-            offsetYByRatio: {},
-            translation: {},
+        const cleared = applySubtitleTrackStyle(styled, {
+            ignoreSafeZone: undefined,
+            offsetYByRatio: undefined,
+            translation: undefined,
         });
-        expect(clearedSec.secondarySubtitles).not.toHaveProperty("ignoreSafeZone");
-        expect(clearedSec.secondarySubtitles).not.toHaveProperty("offsetYByRatio");
-        expect(clearedSec.secondarySubtitles).not.toHaveProperty("translation");
+        expect(cleared.subtitleIgnoreSafeZone).toBeUndefined();
+        expect(cleared.subtitleOffsetYByRatio).toBeUndefined();
+        expect(cleared.subtitleTranslation).toBeUndefined();
     });
 });

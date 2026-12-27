@@ -35,13 +35,9 @@ export const stripSceneMediaUrl = <T extends { mediaUrl?: string }>(scene: T): T
 /** Clears clip-specific state (subtitles, keyframes, star cues, master clipStartOffsets, probe metadata) when loading a new video. */
 export const resetClipBoundFields = (draft: VideoDraft): VideoDraft => {
     const scenes = draft.scenes || [];
-    const hasCustomSecondary = scenes.some((s) => Boolean(s.mediaUrl && s.secondarySubtitles?.length));
     return {
         ...draft,
         subtitles: [],
-        secondarySubtitles: draft.secondarySubtitles && hasCustomSecondary
-            ? { ...draft.secondarySubtitles, subtitles: [] }
-            : undefined,
         keyframes: [],
         starCues: undefined,
         sheenCues: undefined,
@@ -223,7 +219,7 @@ export const normalizeHydratedVideoDraft = (
                 ? { ...s, mediaUrl: undefined, mediaName: undefined, mediaType: "video" as const }
                 : { ...s, ...(rawMediaUrl === undefined ? { mediaUrl: undefined } : {}) };
             if (Array.isArray(copy.subtitles)) copy.subtitles = sanitizeSubtitleList(copy.subtitles);
-            if (Array.isArray(copy.secondarySubtitles)) copy.secondarySubtitles = sanitizeSubtitleList(copy.secondarySubtitles);
+            if ("secondarySubtitles" in copy) delete (copy as Record<string, unknown>).secondarySubtitles;
             return copy;
         });
         const sceneIds = new Set(unique.map((s) => s.id));
@@ -252,11 +248,6 @@ export const normalizeHydratedVideoDraft = (
     if (Array.isArray(draft.subtitles)) {
         draft.subtitles = sanitizeSubtitleList(draft.subtitles);
     }
-    if (draft.secondarySubtitles && Array.isArray(draft.secondarySubtitles.subtitles)) {
-        draft.secondarySubtitles = {
-            ...draft.secondarySubtitles,
-            subtitles: sanitizeSubtitleList(draft.secondarySubtitles.subtitles),
-        };
-    }
+    if ("secondarySubtitles" in draft) delete (draft as Record<string, unknown>).secondarySubtitles;
     return draft;
 };

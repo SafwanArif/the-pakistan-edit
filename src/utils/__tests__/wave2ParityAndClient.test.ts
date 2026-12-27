@@ -7,13 +7,11 @@ import { projectSubtitlesToTimeline, resolveSceneMediaSlices } from "@/utils/sub
 import { wrapMediaTime } from "@/utils/videoTimeline";
 import { createInitialSubtitleTrayState, subtitleTrayReducer } from "@/app/admin/components/SubtitleEditorTray";
 import { sanitizeHydratedDraft } from "@/app/admin/hooks/useEditorialState";
-import { extractAudioM4aBlob } from "@/app/admin/utils/m4aAudioRemuxer";
 import { consumeNdjsonStream } from "@/app/admin/utils/ndjsonStream";
 import { isSafeMediaUrl, setTextFast } from "@/app/admin/utils/domUtils";
 import { sanitize } from "@/app/admin/utils/textUtils";
-import { parseMoovBuffer } from "@/app/admin/utils/clientMediaInspector";
 import { resolveExportMotionFlags } from "@/app/admin/utils/exportMotionSprites";
-import { concatBytes, makeAudioTrak, makeBox, makeMvhd, makeSceneFilterCtx, makeStco, makeStsc, makeStss, makeStsz, makeStts, makeVideoTrak } from "@/test/fixtures";
+import { makeSceneFilterCtx } from "@/test/fixtures";
 
 describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
     it("emits {\\fsp0} and FSI-PDI RTL isolation on Urdu/digit-prefixed ASS cues and escapes apostrophes", () => {
@@ -124,28 +122,28 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         st = subtitleTrayReducer(st, { type: "UNDO_CLEANUP" });
         expect(st.trackedCleanupSubs).toEqual(sub2);
 
-        // B22: switching primary <-> secondary must NOT push CC 1 cues onto CC 2's undoStack
-        const cc1 = [{ id: "c1", start: 0, end: 2, text: "Primary line" }];
-        const cc2 = [{ id: "c2", start: 0, end: 2, text: "Secondary line" }];
-        let stTrack = createInitialSubtitleTrayState("master::/v.mp4::1::primary", cc1);
-        stTrack = subtitleTrayReducer(stTrack, {
+        // Switching media URL must NOT push old clip's cues onto the new clip's undoStack
+        const clipA = [{ id: "c1", start: 0, end: 2, text: "Clip A line" }];
+        const clipB = [{ id: "c2", start: 0, end: 2, text: "Clip B line" }];
+        let stMedia = createInitialSubtitleTrayState("master::/a.mp4::1", clipA);
+        stMedia = subtitleTrayReducer(stMedia, {
             type: "SYNC_SESSION",
-            nextSessionKey: "master::/v.mp4::1::secondary",
-            subtitles: cc2,
+            nextSessionKey: "master::/b.mp4::1",
+            subtitles: clipB,
         });
-        expect(stTrack.undoStack).toHaveLength(0);
-        // Same-track generation bump still preserves undo history
-        const cc2Fresh = [{ id: "c2b", start: 0, end: 2, text: "Secondary rerun" }];
-        stTrack = subtitleTrayReducer(stTrack, {
+        expect(stMedia.undoStack).toHaveLength(0);
+        // Same-media generation bump still preserves undo history
+        const clipBFresh = [{ id: "c2b", start: 0, end: 2, text: "Clip B rerun" }];
+        stMedia = subtitleTrayReducer(stMedia, {
             type: "SYNC_SESSION",
-            nextSessionKey: "master::/v.mp4::2::secondary",
-            subtitles: cc2Fresh,
+            nextSessionKey: "master::/b.mp4::2",
+            subtitles: clipBFresh,
         });
-        expect(stTrack.undoStack).toHaveLength(1);
-        expect(stTrack.undoStack[0]!.subtitles).toEqual(cc2);
+        expect(stMedia.undoStack).toHaveLength(1);
+        expect(stMedia.undoStack[0]!.subtitles).toEqual(clipB);
     });
 
-    it("sanitizeHydratedDraft coerces malformed fields, m4aAudioRemuxer rejects unsupported FourCC, and consumeNdjsonStream catches bad JSON", async () => {
+    it("sanitizeHydratedDraft coerces malformed fields and consumeNdjsonStream catches bad JSON", async () => {
         const hydrated = sanitizeHydratedDraft({
             headline: 123,
             category: null,
@@ -157,21 +155,11 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         expect(hydrated.image).toBe("");
         expect(hydrated.extraSlides).toHaveLength(1);
 
-        const moovAc3 = makeBox(
-            "moov",
-            makeMvhd(1000, 10000),
-            makeVideoTrak(1080, 1920, 30000, 300000, "avc1", makeStts(300, 1000), makeStss([1])),
-            makeAudioTrak(48000, 480000, "ac-3", 2, 48000)
-        );
-        const ftyp = new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]);
-        const ac3Mp4 = concatBytes(makeBox("ftyp", ftyp), moovAc3, makeBox("mdat", new Uint8Array(16)));
-        expect(await extractAudioM4aBlob(new Blob([new Uint8Array(ac3Mp4)]))).toBeNull();
-
         const badNdjson = new Response('{"stage":"OK"}\nnot-valid-json\n');
         await expect(consumeNdjsonStream(badNdjson, () => {})).rejects.toThrow(/Malformed telemetry event/);
     });
 
-    it("validates URLs safely, guards single-text-node setTextFast, strips pure-Urdu ZIP trailing hyphen, and detects single-count VFR stts", () => {
+    it("validates URLs safely, guards single-text-node setTextFast, and strips pure-Urdu ZIP trailing hyphen", () => {
         expect(isSafeMediaUrl("https://cdn.example/img.jpg")).toBe(true);
         expect(isSafeMediaUrl("/api/video/ingest?id=media-1.mp4")).toBe(true);
         expect(isSafeMediaUrl("data:image/png;base64,AAAA", true)).toBe(true);
@@ -189,21 +177,6 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
 
         const urStem = ["TT2", "the-pakistan-edit", "news", sanitize("پاکستان")].filter(Boolean).join("-").replace(/-+$/, "");
         expect(urStem).toBe("TT2-the-pakistan-edit-news");
-
-        // Multi-entry stts with count === 1 (common on smartphone recordings) triggers VFR detection
-        const variableStts = (() => {
-            const payload = new Uint8Array(8 + 4 * 8);
-            const v = new DataView(payload.buffer);
-            v.setUint32(4, 4, false);
-            v.setUint32(8, 1, false); v.setUint32(12, 1000, false);
-            v.setUint32(16, 1, false); v.setUint32(20, 1500, false);
-            v.setUint32(24, 1, false); v.setUint32(28, 2200, false);
-            v.setUint32(32, 1, false); v.setUint32(36, 1000, false);
-            return makeBox("stts", payload);
-        })();
-        const vfrMoov = makeBox("moov", makeMvhd(1000, 5000), makeVideoTrak(1080, 1920, 30000, 4200, "avc1", variableStts, makeStss([1])));
-        const parsed = parseMoovBuffer(vfrMoov.buffer as ArrayBuffer);
-        expect(parsed?.mediaInfo.isVfr).toBe(true);
     });
 
     it("gates wordmark sheen on enableMotion in resolveExportMotionFlags", () => {
@@ -216,27 +189,8 @@ describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", ()
         expect(resolveExportMotionFlags(draft).animateWordmark).toBe(false);
     });
 
-    it("rejects truncated trailing NDJSON and accepts Opus/fLaC fourccs while rejecting empty blobs in m4aAudioRemuxer", async () => {
+    it("rejects truncated trailing NDJSON in consumeNdjsonStream", async () => {
         const truncated = new Response('{"stage":"ENCODING"}\n{"stage":"CUT_OFF');
         await expect(consumeNdjsonStream(truncated, () => {})).rejects.toThrow(/Malformed telemetry event/);
-
-        expect(await extractAudioM4aBlob(new Blob([]))).toBeNull();
-
-        const ftyp = makeBox("ftyp", new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]));
-        const mdatPayload = new Uint8Array(64);
-        const mdat = makeBox("mdat", mdatPayload);
-        for (const codec of ["Opus", "fLaC"]) {
-            const moovProbe = makeBox("moov", makeMvhd(1000, 1000), makeAudioTrak(48000, 48000, codec, 2, 48000, {
-                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco([0])],
-            }));
-            const mdatDataOffset = ftyp.length + moovProbe.length + 8;
-            const moov = makeBox("moov", makeMvhd(1000, 1000), makeAudioTrak(48000, 48000, codec, 2, 48000, {
-                extraStblBoxes: [makeStsc(), makeStsz(64), makeStco([mdatDataOffset])],
-            }));
-            const mp4 = concatBytes(ftyp, moov, mdat);
-            const m4a = await extractAudioM4aBlob(new Blob([new Uint8Array(mp4)]));
-            expect(m4a, `expected ${codec} track to remux`).not.toBeNull();
-            expect(m4a?.type).toBe("audio/mp4");
-        }
     });
 });

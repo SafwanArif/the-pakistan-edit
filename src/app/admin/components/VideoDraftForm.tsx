@@ -1,22 +1,18 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { del } from "idb-keyval";
 import { type PostMode } from "@/types/carousel";
 import { type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
-import { downloadKeyframesJsonFile } from "@/utils/videoKeyframes";
 import { blurOnEnter, isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHelpers";
-import { STORAGE_KEYS } from "../utils/storageKeys";
 import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, useNativePopover } from "./EditorialTools";
-import { CommandRibbonMenu, type CommandHistoryController, type CommandProjectController } from "./CommandRibbonMenu";
+import { CommandRibbonMenu, type CommandProjectController } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
     draft: VideoDraft;
     onChange: (d: VideoDraft) => void;
-    onExportOverlay: () => void;
     onExportMP4: () => void;
     onClearVideo: () => void | Promise<void>;
     onReset?: () => void;
@@ -26,13 +22,12 @@ interface VideoDraftFormProps {
     onModeChange: (mode: PostMode) => void;
     activeSceneIndex?: number;
     isOutro?: boolean;
-    history?: CommandHistoryController;
     project?: CommandProjectController;
 }
 
 /** Command ribbon interface for Video Post metadata, active scene copy, media upload, and exports. */
 export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
-    draft, onChange, onExportOverlay, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, history, project,
+    draft, onChange, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, project,
 }) => {
     const { focusedField, setFocusedField, handleHeaderKeyDown, handleToolsBlurCapture } = useElasticFieldFocus();
     const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
@@ -82,7 +77,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const handleSubmitLink = (raw: string, close: () => void): boolean => {
         const clean = raw.trim();
         if (!isSafeMediaUrl(clean, true)) return false;
-        void del(STORAGE_KEYS.VIDEO_BLOB).catch(() => { /* best-effort cleanup */ });
         const videoName = clean.split('/').pop() || "Remote Video";
         onChange({ ...resetClipBoundFields(draft), videoUrl: clean, videoName, videoDuration: undefined });
         detectAspectRatioFromMedia(clean, videoName);
@@ -147,7 +141,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     return (
         <div className="tpe-flex-col tpe-draft-form-container">
             <div className="tpe-header-row" data-focused-field={focusedField || undefined} onKeyDown={handleHeaderKeyDown}>
-                <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} history={history} project={project} />
+                <CommandRibbonMenu mode={mode} onModeChange={onModeChange} onReset={onReset} disabled={isExporting} project={project} />
 
                 <div className="tpe-header-main tpe-video-ribbon-main">
                     <div className="tpe-header-tools" onBlurCapture={handleToolsBlurCapture}>
@@ -251,9 +245,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         <button type="button" role="menuitem" onClick={() => { exportPop.hide(); onExportMP4(); }} className="tpe-nav-btn tpe-btn-primary tpe-export-menu-btn" title="Composite video, logo, category, headline, and source directly in-app">
                             🎬 FINAL VIDEO (.MP4)
                         </button>
-                        <button type="button" role="menuitem" onClick={() => { exportPop.hide(); onExportOverlay(); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title="Export transparent TikTok 9:16, 4:5, and 16:9 PNG overlay ZIP">
-                            🖼️ PNG OVERLAYS (.ZIP)
-                        </button>
                         <button
                             type="button"
                             role="menuitem"
@@ -285,9 +276,6 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             }
                         >
                             📄 SOURCE SUBTITLES ({sourceFileCount > 1 ? `${sourceFileCount}× .SRT` : ".SRT"})
-                        </button>
-                        <button type="button" role="menuitem" disabled={!draft.keyframes?.length} onClick={() => { exportPop.hide(); downloadKeyframesJsonFile(draft); }} className="tpe-nav-btn tpe-btn-gold tpe-export-menu-btn" title={draft.keyframes?.length ? "Export keyframe curve & SNAP PRE/POST states as reusable .JSON" : "Add camera keyframes first in the Keyframes drawer"}>
-                            🎯 KEYFRAMES (.JSON)
                         </button>
                     </div>
                 </div>

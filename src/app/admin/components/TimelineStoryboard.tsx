@@ -97,10 +97,10 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const { hasReHook, storyIdx } = getTimelineStructure(scenes);
     const visibleSceneCount = getVisibleSceneCount(scenes);
     const sceneSubtitlesList = useMemo(() => {
-        const subDraft = { scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles, videoDuration: draft.videoDuration } as VideoDraft;
+        const subDraft = { scenes, subtitles: draft.subtitles, videoDuration: draft.videoDuration } as VideoDraft;
         if (getTotalSubtitleCount(subDraft) === 0) return sceneBoundaries.map(() => []);
         return sceneBoundaries.map((b) => getSceneSubtitles(subDraft, b.start, b.end));
-    }, [sceneBoundaries, scenes, draft.subtitles, draft.secondarySubtitles, draft.videoDuration]);
+    }, [sceneBoundaries, scenes, draft.subtitles, draft.videoDuration]);
     const sceneFadesList = scenes.map((_, idx) => resolveSceneFade(scenes, idx));
     const outroStart = sceneBoundaries.length > 0 ? sceneBoundaries[sceneBoundaries.length - 1]!.end : 0;
     const isOutroActive = Boolean(draft.enableOutro && currentTime >= outroStart);
@@ -176,7 +176,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
             if (!('mediaWidth' in patch)) delete nextScene.mediaWidth;
             if (!('mediaHeight' in patch)) delete nextScene.mediaHeight;
             if (!('subtitles' in patch)) delete nextScene.subtitles;
-            if (!('secondarySubtitles' in patch)) delete nextScene.secondarySubtitles;
             if (!('showSubtitles' in patch)) delete nextScene.showSubtitles;
             if (patch.mediaUrl && !('hookSourceSceneId' in patch)) delete nextScene.hookSourceSceneId;
         }

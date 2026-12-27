@@ -3,9 +3,7 @@ import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields }
 import {
     VIDEO_HISTORY_LIMIT,
     createInitialVideoHistory,
-    describeVideoDraftDiff,
     pushVideoHistoryEntry,
-    revertSingleHistoryEdit,
     toVideoHistorySnapshot,
     type VideoHistoryState,
 } from "../../utils/videoHistory";
@@ -125,7 +123,7 @@ describe("video aspect ratio presets", () => {
         }
     });
 
-    it("strips transient frame indices in Video history snapshots, dedups, truncates redo branch, and caps at 20 entries", () => {
+    it("strips transient frame indices in linear Video history snapshots, dedups, truncates redo branch, and caps at VIDEO_HISTORY_LIMIT", () => {
         const base = createDefaultVideoDraft();
         const withHeavyIndex = {
             ...base,
@@ -148,145 +146,27 @@ describe("video aspect ratio presets", () => {
         expect(snap.sourceKeyframeTimes).toBeUndefined();
         expect(snap.headline).toBe("Step 1");
 
-        let state: VideoHistoryState = createInitialVideoHistory(base, 0);
+        let state: VideoHistoryState = createInitialVideoHistory(base);
         state = pushVideoHistoryEntry(state, withHeavyIndex);
         expect(state.index).toBe(1);
-        expect(state.entries[1]?.label).toBe("Headline edited");
+        expect(state.snapshots[1]?.headline).toBe("Step 1");
         // Equivalent transient update deduplicates cleanly
         expect(pushVideoHistoryEntry(state, { ...withHeavyIndex, sourceKeyframeTimes: [0] })).toBe(state);
 
         // Truncates redo tail when branching from earlier index
-        const branched = pushVideoHistoryEntry({ entries: state.entries, index: 0 }, { ...base, headline: "Branched" });
-        expect(branched.entries.map((d) => d.snapshot.headline)).toEqual([base.headline, "Branched"]);
+        const branched = pushVideoHistoryEntry({ snapshots: state.snapshots, index: 0 }, { ...base, headline: "Branched" });
+        expect(branched.snapshots.map((d) => d.headline)).toEqual([base.headline, "Branched"]);
 
-        // Caps strictly at VIDEO_HISTORY_LIMIT (20)
+        // Caps strictly at VIDEO_HISTORY_LIMIT (25)
         for (let i = 0; i < VIDEO_HISTORY_LIMIT + 5; i++) {
             state = pushVideoHistoryEntry(state, { ...base, headline: `Edit ${i}` });
         }
-        expect(state.entries).toHaveLength(VIDEO_HISTORY_LIMIT);
+        expect(state.snapshots).toHaveLength(VIDEO_HISTORY_LIMIT);
         expect(state.index).toBe(VIDEO_HISTORY_LIMIT - 1);
     });
 
-    it("labels edits clearly and selectively reverts one individual edit without undoing later work", () => {
-        const d0 = createDefaultVideoDraft();
-        const d1 = { ...d0, headline: "Breaking update" };
-        const d2 = {
-            ...d1,
-            keyframes: [{ id: "kf-1", time: 5, zoom: 130, posX: 60, easing: "snap" as const }],
-        };
-        const d3 = { ...d2, outroDuration: 8 };
-        const d4 = {
-            ...d3,
-            scenes: d3.scenes.map((s, i) => (i === 0 ? { ...s, duration: 6 } : s)),
-        };
-        const d5 = {
-            ...d4,
-            aspectRatio: "4:5" as const,
-            defaultFramingByRatio: {
-                ...d4.defaultFramingByRatio,
-                "4:5": { zoom: 40, posX: 55, posY: 80 },
-            },
-            scenes: d4.scenes.map((s, i) => (i === 0 ? { ...s, title: "Edited Hook Title" } : s)),
-        };
-        const d6 = {
-            ...d5,
-            defaultFramingByRatio: {
-                ...d5.defaultFramingByRatio,
-                "9:16": { zoom: 125, posX: 45, posY: 100 },
-            },
-        };
-
-        expect(describeVideoDraftDiff(d0, d1)).toBe("Headline edited");
-        expect(describeVideoDraftDiff(d1, d2)).toBe("Keyframe added @ 00:05.0");
-        expect(describeVideoDraftDiff(d2, d3)).toBe("Outro duration → 8s");
-        expect(describeVideoDraftDiff(d3, d4)).toBe("01. HOOK duration → 6s");
-        expect(describeVideoDraftDiff(d4, d5)).toBe("Aspect ratio → 4:5");
-
-        // Revert ONLY the keyframe addition (d1 -> d2) against latest d6: later edits must survive!
-        const withoutKf1 = revertSingleHistoryEdit(d6, d1, d2);
-        expect(withoutKf1.keyframes).toEqual([]);
-        expect(withoutKf1.headline).toBe("Breaking update");
-        expect(withoutKf1.outroDuration).toBe(8);
-        expect(withoutKf1.scenes[0]?.duration).toBe(6);
-
-        // Revert ONLY Hook duration (d3 -> d4): Hook title edited in d5 stays intact!
-        const restoredDurOnly = revertSingleHistoryEdit(d6, d3, d4);
-        expect(restoredDurOnly.scenes[0]?.duration).toBe(d3.scenes[0]?.duration);
-        expect(restoredDurOnly.scenes[0]?.title).toBe("Edited Hook Title");
-
-        // Revert ONLY 4:5 framing change (d4 -> d5 defaultFraming): 9:16 edit from d6 survives!
-        const reverted45 = revertSingleHistoryEdit(d6, { ...d4 }, { ...d4, defaultFramingByRatio: d5.defaultFramingByRatio });
-        expect(reverted45.defaultFramingByRatio?.["4:5"]).toEqual(d4.defaultFramingByRatio?.["4:5"]);
-        expect(reverted45.defaultFramingByRatio?.["9:16"]).toEqual({ zoom: 125, posX: 45, posY: 100 });
-
-        // Master color grade diff labels & isolated revert
-        const gradedPop = { ...d6, gradeGamma: 106, gradeContrast: 105, gradeSaturation: 106 };
-        const gradedCustom = { ...gradedPop, gradeSaturation: 112 };
-        expect(describeVideoDraftDiff(d6, gradedPop)).toBe("Grade preset → Mobile Pop");
-        expect(describeVideoDraftDiff(gradedPop, gradedCustom)).toBe("Colour grade updated");
-        expect(describeVideoDraftDiff(gradedPop, { ...d6, gradeGamma: 100, gradeContrast: 100, gradeSaturation: 100 })).toBe("Colour grade reset");
-        const revertedSatOnly = revertSingleHistoryEdit(gradedCustom, gradedPop, gradedCustom);
-        expect(revertedSatOnly.gradeGamma).toBe(106);
-        expect(revertedSatOnly.gradeContrast).toBe(105);
-        expect(revertedSatOnly.gradeSaturation).toBe(106);
-
-        // Dual subtitle track diff labels & isolated selective revert
-        const subPrev = { ...d6, subtitleOffsetYByRatio: { "4:5": 10 }, subtitleColor: "white" as const };
-        const subBoth = {
-            ...d6,
-            subtitleOffsetYByRatio: { "4:5": 40, "9:16": -20 },
-            subtitleColor: "green" as const,
-            secondarySubtitles: {
-                enabled: true,
-                subtitles: [{ id: "c2-1", start: 1, end: 3, text: "Translation" }],
-                color: "gold" as const,
-                offsetYByRatio: { "4:5": -30 },
-            },
-        };
-        expect(describeVideoDraftDiff(subPrev, { ...subPrev, secondarySubtitles: subBoth.secondarySubtitles })).toBe("CC 2 added");
-        const revertedCc1Only = revertSingleHistoryEdit(subBoth, subPrev, { ...subPrev, subtitleOffsetYByRatio: { "4:5": 40 } });
-        expect(revertedCc1Only.subtitleOffsetYByRatio?.["4:5"]).toBe(10);
-        expect(revertedCc1Only.subtitleOffsetYByRatio?.["9:16"]).toBe(-20);
-        expect(revertedCc1Only.secondarySubtitles?.color).toBe("gold");
-    });
-
-    it("diffs and selectively reverts hidden, heading timing, and hideOnMaster, and merges transient clip data only for matching URLs", () => {
+    it("merges transient clip data only for matching video URLs", () => {
         const base = createDefaultVideoDraft();
-        const prev = {
-            ...base,
-            scenes: [
-                { id: "scene-1", title: "Hook", duration: 6 },
-                { id: "scene-2", title: "Story", duration: 10 },
-            ],
-            secondarySubtitles: { enabled: true, subtitles: [{ id: "c2", start: 0, end: 2, text: "EN" }], hideOnMaster: false },
-        };
-        const hiddenNext = { ...prev, scenes: [prev.scenes[0]!, { ...prev.scenes[1]!, hidden: true }] };
-        expect(describeVideoDraftDiff(prev, hiddenNext)).toBeTruthy();
-
-        const timingNext = {
-            ...prev,
-            scenes: [{ ...prev.scenes[0]!, headingStart: 0.5, headingEnd: 4, headingTransition: "dissolve" as const }, prev.scenes[1]!],
-        };
-        expect(describeVideoDraftDiff(prev, timingNext)).toBeTruthy();
-
-        const hideMasterNext = { ...prev, secondarySubtitles: { ...prev.secondarySubtitles, hideOnMaster: true } };
-        expect(describeVideoDraftDiff(prev, hideMasterNext)).toBeTruthy();
-
-        const both = {
-            ...timingNext,
-            scenes: [timingNext.scenes[0]!, { ...timingNext.scenes[1]!, hidden: true }],
-            secondarySubtitles: { ...prev.secondarySubtitles, hideOnMaster: true },
-        };
-        const revertedTiming = revertSingleHistoryEdit(both, prev, timingNext);
-        expect(revertedTiming.scenes[0]?.headingStart).toBeUndefined();
-        expect(revertedTiming.scenes[0]?.headingEnd).toBeUndefined();
-        expect(revertedTiming.scenes[1]?.hidden).toBe(true);
-        expect(revertedTiming.secondarySubtitles?.hideOnMaster).toBe(true);
-
-        const revertedHideMaster = revertSingleHistoryEdit(both, prev, hideMasterNext);
-        expect(revertedHideMaster.secondarySubtitles?.hideOnMaster).toBe(false);
-        expect(revertedHideMaster.scenes[0]?.headingEnd).toBe(4);
-
         const current = {
             ...base,
             videoUrl: "/api/video/ingest?id=match.mp4",
@@ -312,13 +192,5 @@ describe("video aspect ratio presets", () => {
 
         const restoredDifferent = { ...restoredSame, videoUrl: "/api/video/ingest?id=other.mp4" };
         expect(mergeTransientClipData(restoredDifferent, current)).toBe(restoredDifferent);
-    });
-
-    it("R2-0: diffs and selectively reverts headingScrim edits", () => {
-        const prev = { ...createDefaultVideoDraft(), headingScrim: "soft" as const };
-        const next = { ...prev, headingScrim: "deep" as const };
-        expect(describeVideoDraftDiff(toVideoHistorySnapshot(prev), toVideoHistorySnapshot(next))).toBe("Heading scrim updated");
-        const reverted = revertSingleHistoryEdit(next, toVideoHistorySnapshot(prev), toVideoHistorySnapshot(next));
-        expect(reverted.headingScrim).toBe("soft");
     });
 });

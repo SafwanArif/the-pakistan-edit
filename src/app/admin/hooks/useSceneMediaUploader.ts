@@ -21,10 +21,10 @@ interface RunSceneUploadArgs {
 }
 
 const runSceneVideoUpload = async (args: RunSceneUploadArgs): Promise<void> => {
-    let shouldFallbackToLocal = false;
     try {
         if (!(await canUseServerIngest())) {
-            shouldFallbackToLocal = true;
+            args.setWarning("Local studio server offline — restart npm run dev to upload scene video.");
+            args.onCleanup();
             return;
         }
         const formData = new FormData();
@@ -48,13 +48,9 @@ const runSceneVideoUpload = async (args: RunSceneUploadArgs): Promise<void> => {
         }
     } catch (err) {
         if (args.controller.signal.aborted || args.isStaleSession() || isAbortError(err)) return;
-        args.setWarning(`Server ingest unavailable for ${args.file.name} — previewing local copy.`);
-        shouldFallbackToLocal = true;
+        args.setWarning(`Local studio server offline — restart npm run dev to upload ${args.file.name}.`);
     } finally {
         args.onCleanup();
-    }
-    if (shouldFallbackToLocal && !args.controller.signal.aborted && !args.isStaleSession()) {
-        args.assignLocalBlob("video");
     }
 };
 

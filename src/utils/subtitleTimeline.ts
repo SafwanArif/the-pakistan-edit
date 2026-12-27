@@ -70,6 +70,9 @@ export const resolveSceneMediaSlices = (
     return buildWrappedMediaSlices(timelineStart, duration, wrapMediaTime(draft, timelineStart, masterDuration), masterDuration, loopStart);
 };
 
+const safeNonNeg = (v: number | undefined): number =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+
 /** Builds local source-media slices for a custom uploaded video card (wrapped against `mediaDuration` if known). */
 export const resolveCustomSceneMediaSlices = (
     timelineStart: number,
@@ -78,7 +81,7 @@ export const resolveCustomSceneMediaSlices = (
     mediaDuration?: number
 ): SceneMediaSlice[] => {
     if (!Number.isFinite(duration) || duration <= 0) return [];
-    const safeOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset) && clipStartOffset >= 0 ? clipStartOffset : 0;
+    const safeOffset = safeNonNeg(clipStartOffset);
     if (!mediaDuration || !Number.isFinite(mediaDuration) || mediaDuration <= 0) {
         return [{ timelineStart, mediaStart: safeOffset, mediaEnd: safeOffset + duration }];
     }
@@ -94,7 +97,7 @@ export const getSceneLocalMediaTime = (
     sceneStart: number
 ): number => {
     const elapsed = Math.max(0, finiteOr(timelineTime, 0) - finiteOr(sceneStart, 0));
-    const startOff = typeof scene.clipStartOffset === "number" && Number.isFinite(scene.clipStartOffset) && scene.clipStartOffset >= 0 ? scene.clipStartOffset : 0;
+    const startOff = safeNonNeg(scene.clipStartOffset);
     const dur = scene.mediaDuration;
     if (dur && Number.isFinite(dur) && dur > 0) {
         return wrapMediaToLoopAnchor(startOff + elapsed, dur, startOff);
@@ -121,24 +124,20 @@ export const getMediaSubtitleTimelineTime = (
         const sc = idx >= 0 ? scenes[idx] : undefined;
         const b = idx >= 0 ? bounds[idx] : undefined;
         if (sc && b && isCustomVideoScene(sc)) {
-            if (!sc.hidden) {
-                const slices = resolveCustomSceneMediaSlices(b.start, b.end - b.start, sc.clipStartOffset, sc.mediaDuration);
+            const mapCustomSliceTime = (targetScene: TimelineScene, targetBounds: { start: number; end: number }): number => {
+                const slices = resolveCustomSceneMediaSlices(targetBounds.start, targetBounds.end - targetBounds.start, targetScene.clipStartOffset, sc.mediaDuration);
                 for (const sl of slices) {
                     if (safeStart >= sl.mediaStart && safeStart < sl.mediaEnd) return sl.timelineStart + (safeStart - sl.mediaStart);
                 }
-                const startOff = typeof sc.clipStartOffset === "number" && Number.isFinite(sc.clipStartOffset) && sc.clipStartOffset >= 0 ? sc.clipStartOffset : 0;
-                return Math.min(Math.max(b.start, b.end - 0.05), b.start + Math.max(0, safeStart - startOff));
-            }
+                const startOff = safeNonNeg(targetScene.clipStartOffset);
+                return Math.min(Math.max(targetBounds.start, targetBounds.end - 0.05), targetBounds.start + Math.max(0, safeStart - startOff));
+            };
+            if (!sc.hidden) return mapCustomSliceTime(sc, b);
             for (let i = 0; i < scenes.length; i++) {
                 const s = scenes[i];
                 const sb = bounds[i];
                 if (!s || !sb || s.hidden || resolveHookLinkedScene(scenes, s)?.id !== scopeSceneId) continue;
-                const slices = resolveCustomSceneMediaSlices(sb.start, sb.end - sb.start, s.clipStartOffset, sc.mediaDuration);
-                for (const sl of slices) {
-                    if (safeStart >= sl.mediaStart && safeStart < sl.mediaEnd) return sl.timelineStart + (safeStart - sl.mediaStart);
-                }
-                const startOff = typeof s.clipStartOffset === "number" && Number.isFinite(s.clipStartOffset) && s.clipStartOffset >= 0 ? s.clipStartOffset : 0;
-                return Math.min(Math.max(sb.start, sb.end - 0.05), sb.start + Math.max(0, safeStart - startOff));
+                return mapCustomSliceTime(s, sb);
             }
         }
     }

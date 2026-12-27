@@ -1,8 +1,12 @@
 import {
     applyUrduDefaultsIfTransitioned,
+    clamp,
+    createAdjacentSubtitle,
     createSecondarySubtitleTrackFromPrimary,
     hasUrduScriptInSubtitles,
     isUrduFontId,
+    round2,
+    splitCueToDualSpeaker,
     type SecondarySubtitleTrack,
     type SubtitleSegment,
     type TimelineScene,
@@ -150,5 +154,99 @@ export const applySubtitleTrackStyle = (
         ...(patch.speakerColor !== undefined ? { subtitleSpeakerColor: patch.speakerColor } : {}),
         ...("ignoreSafeZone" in patch ? { subtitleIgnoreSafeZone: patch.ignoreSafeZone } : {}),
         ...("translation" in patch ? { subtitleTranslation: patch.translation } : {}),
+    };
+};
+
+/** Replaces the text of a single cue segment. */
+export const updateCueText = (segments: SubtitleSegment[], id: string, text: string): SubtitleSegment[] =>
+    segments.map((s) => (s.id === id ? { ...s, text } : s));
+
+/** Updates or clears the attached translation string on a single cue segment. */
+export const updateCueTranslation = (segments: SubtitleSegment[], id: string, translation: string): SubtitleSegment[] =>
+    segments.map((s) => {
+        if (s.id !== id) return s;
+        if (!translation) {
+            const { translation: _omit, ...rest } = s;
+            void _omit;
+            return rest;
+        }
+        return { ...s, translation };
+    });
+
+/** Toggles speaker label `1 ↔ 2` on a single cue segment. */
+export const toggleCueSpeaker = (segments: SubtitleSegment[], id: string): SubtitleSegment[] =>
+    segments.map((s) => (s.id === id ? { ...s, speaker: s.speaker === 2 ? 1 : 2 } : s));
+
+/** Clamps and updates a cue's `start` or `end` time and returns a start-sorted array (or `null` when unchanged). */
+export const updateCueTiming = (
+    segments: SubtitleSegment[],
+    id: string,
+    field: "start" | "end",
+    nextSec: number,
+    maxClipDuration?: number
+): SubtitleSegment[] | null => {
+    const maxDur = maxClipDuration && maxClipDuration > 0 ? maxClipDuration : undefined;
+    let changed = false;
+    const updated = segments.map((s) => {
+        if (s.id !== id) return s;
+        if (field === "start") {
+            const startCap = maxDur ? Math.max(0, maxDur - 0.1) : undefined;
+            const start = round2(startCap !== undefined ? clamp(nextSec, 0, startCap) : Math.max(0, nextSec));
+            const rawEnd = Math.max(start + 0.1, s.end);
+            const end = round2(maxDur ? Math.min(maxDur, rawEnd) : rawEnd);
+            if (start === s.start && end === s.end) return s;
+            changed = true;
+            return { ...s, start, end };
+        }
+        const rawEnd = Math.max(s.start + 0.1, Math.max(0, nextSec));
+        const end = round2(maxDur ? Math.min(maxDur, rawEnd) : rawEnd);
+        if (end === s.end) return s;
+        changed = true;
+        return { ...s, end };
+    });
+    return changed ? updated.toSorted((a, b) => a.start - b.start) : null;
+};
+
+/** Inserts a new blank cue immediately above or below `id`, returning the inserted segment and sorted list. */
+export const insertAdjacentCue = (
+    segments: SubtitleSegment[],
+    id: string,
+    position: "above" | "below",
+    maxClipDuration?: number
+): { inserted: SubtitleSegment; nextSegments: SubtitleSegment[] } | null => {
+    const idx = segments.findIndex((s) => s.id === id);
+    if (idx < 0) return null;
+    const inserted = createAdjacentSubtitle(segments, idx, position, maxClipDuration);
+    const insertAt = position === "above" ? idx : idx + 1;
+    const nextSegments = [...segments.slice(0, insertAt), inserted, ...segments.slice(insertAt)]
+        .toSorted((a, b) => a.start - b.start);
+    return { inserted, nextSegments };
+};
+
+/** Splits a single cue into a dual-speaker cue, returning the original for row undo history. */
+export const splitCueDualAt = (
+    segments: SubtitleSegment[],
+    id: string
+): { original: SubtitleSegment; nextSegments: SubtitleSegment[] } | null => {
+    const idx = segments.findIndex((s) => s.id === id);
+    if (idx < 0) return null;
+    const original = segments[idx]!;
+    const split = splitCueToDualSpeaker(original);
+    return { original, nextSegments: [...segments.slice(0, idx), split, ...segments.slice(idx + 1)] };
+};
+
+/** Combines a cue with its immediate successor, returning both originals for row undo history. */
+export const combineCueWithNext = (
+    segments: SubtitleSegment[],
+    id: string,
+    combine: (a: SubtitleSegment, b: SubtitleSegment) => SubtitleSegment
+): { originals: [SubtitleSegment, SubtitleSegment]; nextSegments: SubtitleSegment[] } | null => {
+    const idx = segments.findIndex((s) => s.id === id);
+    if (idx < 0 || idx + 1 >= segments.length) return null;
+    const first = segments[idx]!;
+    const second = segments[idx + 1]!;
+    return {
+        originals: [first, second],
+        nextSegments: [...segments.slice(0, idx), combine(first, second), ...segments.slice(idx + 2)],
     };
 };

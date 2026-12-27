@@ -8,7 +8,7 @@ import { handleTabKeyDown } from "../utils/domUtils";
 import { useNativePopover } from "./EditorialTools";
 import { HistoryStepButtons } from "./StudioPrimitives";
 
-export interface CommandHistoryItem {
+interface CommandHistoryItem {
     id: string;
     label: string;
     timestamp: number;

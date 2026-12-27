@@ -6,6 +6,7 @@ import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { ScrubPillSlider } from "./ScrubPillSlider";
+import { SegmentedControl } from "./StudioPrimitives";
 
 /** Tracks whether the live playhead frame is currently zoomed out (<100% 4:5 letterbox), syncing via `liveClock` during playback. */
 export const useLiveLetterbox = (
@@ -67,31 +68,17 @@ export const SnapCap: React.FC<{
     disabledTitle?: string;
     onSelect: (val: number) => void;
 }> = ({ ariaLabel, value, options, disabled = false, disabledTitle, onSelect }) => (
-    <div
+    <SegmentedControl
+        ariaLabel={ariaLabel}
+        value={Math.round(value)}
+        options={options.map((opt) => ({ value: opt.val, label: opt.label, title: opt.title }))}
+        disabled={disabled}
+        disabledTitle={disabledTitle}
+        onChange={onSelect}
         className="tpe-mode-cluster tpe-snap-cap"
-        role="group"
-        aria-label={ariaLabel}
-        data-disabled={disabled || undefined}
+        buttonClassName="tpe-mode-btn tpe-snap-cap-btn"
         style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}
-    >
-        {options.map((opt) => {
-            const active = Math.round(value) === opt.val;
-            return (
-                <button
-                    key={opt.label}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={active}
-                    onClick={() => { if (!disabled && !active) onSelect(opt.val); }}
-                    className="tpe-mode-btn tpe-snap-cap-btn"
-                    data-active={active}
-                    title={disabled && disabledTitle ? disabledTitle : opt.title}
-                >
-                    {opt.label}
-                </button>
-            );
-        })}
-    </div>
+    />
 );
 
 interface FramingControlTrioProps {

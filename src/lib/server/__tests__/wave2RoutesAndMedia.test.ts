@@ -87,9 +87,10 @@ describe("Wave 2 — videoMedia runtime primitives", () => {
             expect(fs.existsSync(fullPath)).toBe(true);
 
             unpin2();
-            await new Promise<void>((r) => setTimeout(r, 20));
-            expect(deleted).toEqual([id]);
-            expect(fs.existsSync(fullPath)).toBe(false);
+            await vi.waitFor(() => {
+                expect(deleted).toEqual([id]);
+                expect(fs.existsSync(fullPath)).toBe(false);
+            });
         } finally {
             await fs.promises.unlink(fullPath).catch(() => {});
         }
@@ -263,8 +264,9 @@ describe("Wave 2 — API routes hardening (proxy/asset, ingest HTTP 206, export,
         await fs.promises.writeFile(tmpFile, Buffer.alloc(64 * 1024, 0x41));
         const cancelStream = createFileWebStream(tmpFile, { unlinkOnClose: true });
         await cancelStream.cancel();
-        await new Promise((r) => setTimeout(r, 80));
-        expect(fs.existsSync(tmpFile)).toBe(false);
+        await vi.waitFor(() => {
+            expect(fs.existsSync(tmpFile)).toBe(false);
+        });
 
         // B29: resolveAndPinCachedVideo pins before returning and releases cleanly on missing files
         const pinId = `media-pin-${crypto.randomUUID().slice(0, 8)}.mp4`;

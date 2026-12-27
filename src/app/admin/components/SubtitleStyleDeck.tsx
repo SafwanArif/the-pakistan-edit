@@ -30,6 +30,7 @@ import { EyeIcon, EyeOffIcon } from "@/components/icons/TPEIcons";
 import { stopEventPropagation } from "../utils/domUtils";
 import { hidePopover } from "./EditorialTools";
 import { ScrubPillSlider } from "./ScrubPillSlider";
+import { SegmentedControl } from "./StudioPrimitives";
 
 const POSITION_OPTIONS: readonly [SubtitlePosition, string][] = [["high", "HIGH"], ["middle", "MID"], ["bottom", "LOW"]];
 const SUBTITLE_FONT_ENTRIES = Object.entries(SUBTITLE_FONT_OPTIONS) as [SubtitleFontId, (typeof SUBTITLE_FONT_OPTIONS)[SubtitleFontId]][];
@@ -212,29 +213,19 @@ export const SubtitleStyleDeck: React.FC<SubtitleStyleDeckProps> = ({
     return (
         <div className="tpe-deck-surface tpe-flex-col tpe-sub-style-deck" role="region" aria-label="Subtitle style options">
             <div className="tpe-flex-row tpe-sub-band">
-                <div role="group" aria-label="Subtitle vertical position" className="tpe-mode-cluster tpe-sub-cluster tpe-sub-pos-cluster" title="Vertical anchor placement">
-                    {POSITION_OPTIONS.map(([pos, lbl]) => {
-                        const active = trackData.position === pos;
-                        return (
-                            <button
-                                key={pos}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => {
-                                    if (!active) {
-                                        const nextMap = { ...trackData.offsetYByRatio };
-                                        delete nextMap[ratio];
-                                        onPatchStyle({ position: pos, offsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined });
-                                    }
-                                }}
-                                className="tpe-mode-btn tpe-sub-pos-btn"
-                                data-active={active}
-                            >
-                                {lbl}
-                            </button>
-                        );
-                    })}
-                </div>
+                <SegmentedControl
+                    ariaLabel="Subtitle vertical position"
+                    title="Vertical anchor placement"
+                    value={trackData.position}
+                    options={POSITION_OPTIONS.map(([pos, lbl]) => ({ value: pos, label: lbl }))}
+                    onChange={(pos) => {
+                        const nextMap = { ...trackData.offsetYByRatio };
+                        delete nextMap[ratio];
+                        onPatchStyle({ position: pos, offsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined });
+                    }}
+                    className="tpe-mode-cluster tpe-sub-cluster tpe-sub-pos-cluster"
+                    buttonClassName="tpe-mode-btn tpe-sub-pos-btn"
+                />
                 <span aria-hidden="true" className="tpe-sub-vdiv" />
                 <div className="tpe-flex-row tpe-sub-shift-group" role="group" aria-label={`Vertical caption offset for ${ratio}`}>
                     <button type="button" className="tpe-crop-trim-step tpe-sub-step-btn" disabled={subOffsetY <= subOffsetBounds.min} aria-label="Move captions down" title="Move captions down 1px (Shift+Click: 10px)" onClick={(e) => setSubOffsetY(subOffsetY - (e.shiftKey ? 10 : 1))}>↓</button>

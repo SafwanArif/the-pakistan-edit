@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { createDefaultVideoDraft, type VideoDraft } from "@/types/news";
 import {
     createInitialVideoHistory,
@@ -33,12 +33,12 @@ export function useVideoHistoryController({
     const hasPendingHistoryRef = useRef(false);
     const historyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    const clearHistoryTimer = () => {
+    const clearHistoryTimer = useCallback(() => {
         if (historyTimerRef.current !== null) {
             clearTimeout(historyTimerRef.current);
             historyTimerRef.current = null;
         }
-    };
+    }, []);
 
     const setHistoryImmediate = (next: VideoHistoryState) => {
         hasPendingHistoryRef.current = false;

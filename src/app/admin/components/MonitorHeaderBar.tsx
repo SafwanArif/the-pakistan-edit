@@ -54,7 +54,7 @@ const AvDiagPill: React.FC<{
     );
 };
 
-export interface MonitorHeaderBarProps {
+interface MonitorHeaderBarProps {
     aspectRatio: VideoAspectRatio;
     dimensions: { width: number; height: number };
     sourceMediaInfo?: VideoDraft["sourceMediaInfo"];
@@ -121,21 +121,24 @@ export const MonitorHeaderBar: React.FC<MonitorHeaderBarProps> = ({
                     activeCrop={activeCrop}
                     onToggle={onToggleAvDiag}
                 />
-                {detectedCrop && !isLoadingStream && (
-                    <button
-                        type="button"
-                        aria-pressed={isCropBarsActive}
-                        onClick={onToggleCropBars}
-                        className="tpe-monitor-status-pill tpe-tabular-nums"
-                        data-tone="crop"
-                        data-active={isCropBarsActive}
-                        title={isCropBarsActive
-                            ? `Active ${detectedCrop.width}×${detectedCrop.height} framing ON (click to restore full ${sourceMediaInfo?.width}×${sourceMediaInfo?.height})`
-                            : `Ignore baked-in black bars and frame to active ${detectedCrop.width}×${detectedCrop.height} picture (instant)`}
-                    >
-                        ✂ {isCropBarsActive ? `${detectedCrop.width}×${detectedCrop.height}` : "CROP BARS"}
-                    </button>
-                )}
+                {detectedCrop && !isLoadingStream && (() => {
+                    const cropLabelRect = activeCrop ?? detectedCrop;
+                    return (
+                        <button
+                            type="button"
+                            aria-pressed={isCropBarsActive}
+                            onClick={onToggleCropBars}
+                            className="tpe-monitor-status-pill tpe-tabular-nums"
+                            data-tone="crop"
+                            data-active={isCropBarsActive}
+                            title={isCropBarsActive
+                                ? `Active ${cropLabelRect.width}×${cropLabelRect.height} framing ON (click to restore full ${sourceMediaInfo?.width}×${sourceMediaInfo?.height})`
+                                : `Ignore baked-in black bars and frame to active ${detectedCrop.width}×${detectedCrop.height} picture (instant)`}
+                        >
+                            ✂ {isCropBarsActive ? `${cropLabelRect.width}×${cropLabelRect.height}` : "CROP BARS"}
+                        </button>
+                    );
+                })()}
                 <button
                     type="button"
                     aria-pressed={showSafeZones}

@@ -20,6 +20,7 @@ import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import { SnapCap, useLiveLetterbox } from "./FramingToolbarPrimitives";
+import { SegmentedControl } from "./StudioPrimitives";
 
 interface MotionControlDeckProps {
     draft: VideoDraft;
@@ -345,30 +346,20 @@ export const MotionControlDeck: React.FC<MotionControlDeckProps> = ({
                                     <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
                                         <div className="tpe-flex-row tpe-motion-channel-head">
                                             <span className="tpe-motion-channel-title">4:5 PLACEMENT</span>
-                                            <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="4:5 progress bar placement" data-locked={isPlacementLockedToCanvas || undefined}>
-                                                <button
-                                                    type="button"
-                                                    disabled={isPlacementLockedToCanvas}
-                                                    aria-pressed={!isCanvasPinned}
-                                                    onClick={() => onUpdateDraft({ ...draft, progressBarAnchor: 'footage' })}
-                                                    className="tpe-mode-btn tpe-motion-toggle"
-                                                    data-active={!isCanvasPinned}
-                                                    title={isPlacementLockedToCanvas ? 'Zoom out below 100% to attach progress bar below the video' : 'Attach 4px gold bar directly below the 4:5 video box (auto-docks to canvas bottom at ≥100% zoom & Outro)'}
-                                                >
-                                                    BELOW VIDEO
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    disabled={isPlacementLockedToCanvas}
-                                                    aria-pressed={isCanvasPinned}
-                                                    onClick={() => onUpdateDraft({ ...draft, progressBarAnchor: 'canvas' })}
-                                                    className="tpe-mode-btn tpe-motion-toggle"
-                                                    data-active={isCanvasPinned}
-                                                    title={isPlacementLockedToCanvas ? 'Hard-defaulted to canvas bottom at ≥100% zoom' : 'Pin 4px gold bar permanently to the bottom edge of the 4:5 canvas'}
-                                                >
-                                                    CANVAS BOTTOM
-                                                </button>
-                                            </div>
+                                            <SegmentedControl
+                                                ariaLabel="4:5 progress bar placement"
+                                                value={isCanvasPinned ? 'canvas' : 'footage'}
+                                                options={[
+                                                    { value: 'footage', label: 'BELOW VIDEO', title: 'Attach 4px gold bar directly below the 4:5 video box (auto-docks to canvas bottom at ≥100% zoom & Outro)' },
+                                                    { value: 'canvas', label: 'CANVAS BOTTOM', title: 'Pin 4px gold bar permanently to the bottom edge of the 4:5 canvas' },
+                                                ]}
+                                                disabled={isPlacementLockedToCanvas}
+                                                disabledTitle="Locked to canvas bottom at ≥100% zoom — zoom out (<100%) to enable"
+                                                dataLocked={isPlacementLockedToCanvas}
+                                                onChange={(progressBarAnchor) => onUpdateDraft({ ...draft, progressBarAnchor })}
+                                                className="tpe-nested-action-row tpe-nested-capsule"
+                                                buttonClassName="tpe-mode-btn tpe-motion-toggle"
+                                            />
                                         </div>
                                         <span className="tpe-motion-channel-sub">
                                             {isPlacementLockedToCanvas

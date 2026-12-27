@@ -27,18 +27,19 @@ export const buildSrtContent = (segments: SubtitleSegment[], options?: { transla
         .map((seg, i) => `${i + 1}\n${toSrtTime(seg.start)} --> ${toSrtTime(seg.end)}\n${seg.body}\n`)
         .join("\n");
 
+const projectTrackForSrt = (draft: VideoDraft, track: SubtitleTrackId, exportDraftOverride?: VideoDraft): SubtitleSegment[] => {
+    const subs = track === "secondary" ? (draft.secondarySubtitles?.subtitles || []) : (draft.subtitles || []);
+    if (!draft.scenes?.length) return subs;
+    const exportDraft = exportDraftOverride ?? resolveQuantizedExportTimeline(draft).exportDraft;
+    return projectSubtitleListToTimeline(exportDraft, subs, true, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: track });
+};
+
 /** Builds timeline-aligned `.SRT` subtitles on the exact quantized export frame grid matching FFmpeg burn-in. */
 export const buildTimelineSrtContent = (
     draft: VideoDraft,
     track: SubtitleTrackId = "primary",
     options?: { translationOnly?: boolean }
-): string => {
-    const subs = track === "secondary" ? (draft.secondarySubtitles?.subtitles || []) : (draft.subtitles || []);
-    if (!draft.scenes?.length) return buildSrtContent(subs, options);
-    const { exportDraft } = resolveQuantizedExportTimeline(draft);
-    const projected = projectSubtitleListToTimeline(exportDraft, subs, true, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: track });
-    return buildSrtContent(projected, options);
-};
+): string => buildSrtContent(projectTrackForSrt(draft, track), options);
 
 /** Returns a Windows-safe base filename for exported video, subtitle, and keyframe files. */
 export const getVideoExportBaseName = (draft: Pick<VideoDraft, "videoName">): string => {
@@ -127,17 +128,21 @@ const pushTrackExportWithTranslation = (
     }
 };
 
-/** Collects non-empty timeline-aligned `.SRT` exports across CC 1, CC 2, and any attached translations. */
+/** Collects non-empty timeline-aligned `.SRT` exports across CC 1, CC 2, and any attached translations (single projection pass per track). */
 export const collectTimelineSrtExports = (draft: VideoDraft): SrtExportFile[] => {
     const { hasPrimary, hasSecondary } = getSubtitleTrackPresence(draft);
-    const cc1 = hasPrimary ? buildTimelineSrtContent(draft, "primary") : "";
-    const cc2 = hasSecondary ? buildTimelineSrtContent(draft, "secondary") : "";
+    if (!hasPrimary && !hasSecondary) return [];
+    const exportDraft = draft.scenes?.length ? resolveQuantizedExportTimeline(draft).exportDraft : undefined;
+    const cc1Segs = hasPrimary ? projectTrackForSrt(draft, "primary", exportDraft) : [];
+    const cc2Segs = hasSecondary ? projectTrackForSrt(draft, "secondary", exportDraft) : [];
+    const cc1 = cc1Segs.length ? buildSrtContent(cc1Segs) : "";
+    const cc2 = cc2Segs.length ? buildSrtContent(cc2Segs) : "";
     const hasCc1 = cc1.trim().length > 0;
     const hasCc2 = cc2.trim().length > 0;
     const base = getVideoExportBaseName(draft);
     const files: SrtExportFile[] = [];
-    if (hasCc1) pushTrackExportWithTranslation(files, base, "primary", null, cc1, buildTimelineSrtContent(draft, "primary", { translationOnly: true }), hasCc2 ? "-cc1" : "", "");
-    if (hasCc2) pushTrackExportWithTranslation(files, base, "secondary", null, cc2, buildTimelineSrtContent(draft, "secondary", { translationOnly: true }), "-cc2", "");
+    if (hasCc1) pushTrackExportWithTranslation(files, base, "primary", null, cc1, buildSrtContent(cc1Segs, { translationOnly: true }), hasCc2 ? "-cc1" : "", "");
+    if (hasCc2) pushTrackExportWithTranslation(files, base, "secondary", null, cc2, buildSrtContent(cc2Segs, { translationOnly: true }), "-cc2", "");
     return files;
 };
 

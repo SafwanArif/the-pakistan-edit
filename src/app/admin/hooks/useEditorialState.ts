@@ -78,6 +78,24 @@ const pushHistoryEntry = (prev: { stack: Draft[]; index: number }, draft: Draft)
     return { stack, index: stack.length - 1 };
 };
 
+const loadInitialEditorialState = async (): Promise<{ draft: Draft; step: number }> => {
+    let draft = createDefaultDraft();
+    let step = 1;
+    try {
+        const [savedDraft, savedStep] = await Promise.all([
+            get<Draft>(STORAGE_KEYS.ACTIVE_DRAFT),
+            get<number>(STORAGE_KEYS.CURRENT_STEP),
+        ]);
+        draft = sanitizeHydratedDraft(savedDraft, draft);
+        if (typeof savedStep === "number" && Number.isFinite(savedStep) && savedStep >= 1) {
+            step = Math.trunc(savedStep);
+        }
+    } catch (err) {
+        console.warn("EDITORIAL_HYDRATION_FAILED:", err);
+    }
+    return { draft, step };
+};
+
 /** Local-first state hook with undo/redo history and IndexedDB persistence for Carousel drafts. */
 export const useEditorialState = () => {
     const [isMounted, setIsMounted] = useState(false);
@@ -133,25 +151,9 @@ export const useEditorialState = () => {
 
     useEffect(() => {
         let cancelled = false;
-        const init = async () => {
-            let draft = createDefaultDraft();
-            let step = 1;
-            try {
-                const [savedDraft, savedStep] = await Promise.all([
-                    get<Draft>(STORAGE_KEYS.ACTIVE_DRAFT),
-                    get<number>(STORAGE_KEYS.CURRENT_STEP),
-                ]);
-                draft = sanitizeHydratedDraft(savedDraft, draft);
-                if (typeof savedStep === "number" && Number.isFinite(savedStep) && savedStep >= 1) {
-                    step = Math.trunc(savedStep);
-                }
-            } catch (err) {
-                console.warn("EDITORIAL_HYDRATION_FAILED:", err);
-            } finally {
-                if (!cancelled) applyHydratedState(draft, step);
-            }
-        };
-        void init();
+        void loadInitialEditorialState().then(({ draft, step }) => {
+            if (!cancelled) applyHydratedState(draft, step);
+        });
         return () => { cancelled = true; };
     }, []);
 

@@ -287,10 +287,16 @@ const runLosslessVideoIngest = async (
     onStage?: (stage: string) => void, signal?: AbortSignal
 ) => {
     onStage?.("PROBING STREAMS & CODECS (FFPROBE)...");
-    const [{ copyAudio, durationSec, startTime, videoStartTime, audioStartTime, mediaInfo: rawMediaInfo }, preroll] = await Promise.all([
+    const [{ probeOk, probeError, hasVideo, copyAudio, durationSec, startTime, videoStartTime, audioStartTime, mediaInfo: rawMediaInfo }, preroll] = await Promise.all([
         probeMediaFile(inputPath, { fileSize, signal }),
         stripEditList ? probeMp4EditListPreroll(inputPath, signal) : Promise.resolve({ hasVideoPreroll: false, hasAudioPreroll: false }),
     ]);
+    if (!probeOk || !hasVideo) {
+        throw new HttpRouteError(
+            !probeOk ? (probeError || "Uploaded file could not be probed as a valid video") : "Uploaded file has no readable video stream",
+            422
+        );
+    }
     const rawVideoCodec = (rawMediaInfo.videoCodec || "").toLowerCase();
     const videoEmptyEditDelay = stripEditList && rawMediaInfo.hasAudio && (videoStartTime ?? 0) > (audioStartTime ?? 0) + 0.03
         ? (videoStartTime ?? 0)

@@ -425,5 +425,5 @@ export const sanitizeHydratedKeyframes = (
         }
     }
     clean.sort((a, b) => a.time - b.time);
-    return clean;
+    return clampSortedKeyframePreTimes(clean);
 };

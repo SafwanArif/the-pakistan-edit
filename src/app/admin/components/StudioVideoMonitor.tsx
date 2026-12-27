@@ -14,7 +14,7 @@ import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { VideoCard } from "@/components/templates/VideoCard/index";
 import { getInitialMediaAspect, hasHorizontalPanSlack, hasVerticalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { PlayIcon, PauseIcon, MobileScenesIcon, VolumeIcon, VolumeMuteIcon } from "@/components/icons/TPEIcons";
+import { MobileScenesIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useFitScale } from "../hooks/useContainerScale";
@@ -23,7 +23,7 @@ import { useStudioShortcuts } from "../hooks/useStudioShortcuts";
 import { useWhisperTranscribe } from "../hooks/useWhisperTranscribe";
 import { StudioFramingControls } from "./StudioFramingControls";
 import { MainTimelineScrubber } from "./MainTimelineScrubber";
-import { HistoryStepButtons } from "./StudioPrimitives";
+import { MonitorTransportBar } from "./MonitorTransportBar";
 import { getKeyframeTelemetryTint, resolveKeyframeJumpStop } from "../utils/keyframeTelemetry";
 
 const findAdjacentTime = (sortedTimes: number[], curT: number, direction: 'prev' | 'next'): number | undefined => {
@@ -583,93 +583,34 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                 </div>
 
                 {/* Row 2: Play + Editable Timecode */}
-                <div role="toolbar" aria-label="Playback transport" className="tpe-flex-row tpe-transport-row">
-                    <div className="tpe-flex-row tpe-transport-left">
-                        <button
-                            type="button"
-                            data-keep-tool-tab="true"
-                            aria-keyshortcuts="Space"
-                            aria-label={isPlaying ? "Pause Video" : "Play Video"}
-                            onClick={handleTogglePlay}
-                            className="tpe-asset-btn tpe-transport-play"
-                            data-playing={isPlaying}
-                            title={isPlaying ? "Pause Video (Spacebar)" : "Play Video (Spacebar)"}
-                        >
-                            {isPlaying ? <PauseIcon width={11} height={11} fill="currentColor" /> : <PlayIcon width={11} height={11} fill="currentColor" />}
-                        </button>
-                        <div aria-live="off" translate="no" className="tpe-flex-row tpe-tabular-nums tpe-transport-readout">
-                            <input
-                                ref={timeInputRef}
-                                {...timeBuffered.baseInputProps}
-                                aria-label="Jump to timecode"
-                                value={timeBuffered.draftText ?? formatTimecode(activeDisplayTime)}
-                                onFocus={(e) => timeBuffered.handleFocus(e, formatTimecode(isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime))}
-                                title="Type MM:SS.d or seconds + Enter to jump"
-                                className="tpe-transport-time-input"
-                            />
-                            <span className="tpe-transport-slash" aria-hidden="true">/</span>
-                            <span className="tpe-transport-dur" data-met={duration >= 60} title={duration >= 60 ? "60s+ Monetisation & SEO runtime met" : "Under 60s target runtime"}>
-                                {formatTimecode(duration)}
-                            </span>
-                            <span aria-hidden="true" className="tpe-transport-divider" />
-                            <button
-                                ref={telemetryBtnRef}
-                                type="button"
-                                aria-expanded={activeToolTab === 'keyframes'}
-                                data-keep-tool-tab="true"
-                                onClick={handleKeyframesToggle}
-                                title="Live camera framing (click to open Keyframes)"
-                                className="tpe-transport-telemetry"
-                                data-playing={isPlaying}
-                                style={{ color: telemetryColor }}
-                            >
-                                {formatTelemetryLabel(
-                                    activeFraming.zoom,
-                                    activeFraming.posX,
-                                    isLetterboxActive ? activeFraming.posY : activeFraming.panY ?? 50,
-                                    isLetterboxActive || canPanYActive
-                                )}
-                            </button>
-                        </div>
-                        {(onUndo || onRedo) && (
-                            <HistoryStepButtons
-                                canUndo={canUndo}
-                                canRedo={canRedo}
-                                onUndo={onUndo}
-                                onRedo={onRedo}
-                                ariaLabel="Video undo and redo"
-                            />
-                        )}
-                    </div>
-                    <div className="tpe-flex-row tpe-transport-volume" data-keep-tool-tab="true" role="group" aria-label="Master volume">
-                        <button
-                            type="button"
-                            aria-pressed={volumePercent === 0}
-                            aria-label={volumePercent === 0 ? "Unmute Audio" : "Mute Audio"}
-                            onClick={handleToggleMute}
-                            className="tpe-transport-vol-btn"
-                            data-muted={volumePercent === 0 || undefined}
-                            title={volumePercent === 0 ? "Unmute Audio" : "Mute Audio"}
-                        >
-                            {volumePercent === 0 ? <VolumeMuteIcon width={12} height={12} /> : <VolumeIcon width={12} height={12} />}
-                        </button>
-                        <input
-                            type="range"
-                            aria-label="Master volume"
-                            aria-valuetext={`${volumePercent}%`}
-                            min={0}
-                            max={1}
-                            step={0.05}
-                            value={effectiveVolume}
-                            onChange={(e) => handleVolumeChange(e.target.value)}
-                            className="tpe-transport-vol-range"
-                            title={`Master volume (${volumePercent}%) — 0% mutes preview & export`}
-                        />
-                        <span aria-hidden="true" className="tpe-tabular-nums tpe-transport-vol-pct" data-muted={volumePercent === 0 || undefined}>
-                            {volumePercent}%
-                        </span>
-                    </div>
-                </div>
+                <MonitorTransportBar
+                    isPlaying={isPlaying}
+                    duration={duration}
+                    activeDisplayTime={activeDisplayTime}
+                    timeInputRef={timeInputRef}
+                    telemetryBtnRef={telemetryBtnRef}
+                    timeDraftText={timeBuffered.draftText}
+                    timeInputProps={timeBuffered.baseInputProps}
+                    onTimeFocus={(e) => timeBuffered.handleFocus(e, formatTimecode(isPlaying && liveClock ? liveClock.getTime() : activeDisplayTime))}
+                    telemetryLabel={formatTelemetryLabel(
+                        activeFraming.zoom,
+                        activeFraming.posX,
+                        isLetterboxActive ? activeFraming.posY : activeFraming.panY ?? 50,
+                        isLetterboxActive || canPanYActive
+                    )}
+                    telemetryColor={telemetryColor}
+                    keyframesOpen={activeToolTab === 'keyframes'}
+                    onTogglePlay={handleTogglePlay}
+                    onToggleKeyframes={handleKeyframesToggle}
+                    onUndo={onUndo}
+                    onRedo={onRedo}
+                    canUndo={canUndo}
+                    canRedo={canRedo}
+                    effectiveVolume={effectiveVolume}
+                    volumePercent={volumePercent}
+                    onToggleMute={handleToggleMute}
+                    onVolumeChange={handleVolumeChange}
+                />
 
                 {/* Unified Camera, Keyframes & Framing Row */}
                 <StudioFramingControls

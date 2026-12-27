@@ -193,7 +193,7 @@ const runTranscriptionPipeline = async (
                 let chunkPct = 0;
                 const handleChunkLine = (line: string) => {
                     if (!onProgress) return;
-                    const pct = parseWhisperProgressLine(line, chunkDur);
+                    const pct = parseWhisperProgressLine(line, chunkDur, chunk.start);
                     if (pct === null || pct < chunkPct) return;
                     chunkPct = pct;
                     const overallFrac = (completedChunkSec + (pct / 100) * chunkDur) / totalChunkSec;

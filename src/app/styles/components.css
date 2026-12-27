@@ -95,7 +95,7 @@
     display 0.18s allow-discrete;
   @starting-style { opacity: 0; scale: 0.96; }
 }
-.tpe-popover-surface[popover]:not(:popover-open) { display: none; }
+.tpe-popover-surface[popover]:not(:popover-open) { display: none; opacity: 0; scale: 0.96; }
 
 .tpe-anchored-tray {
   min-inline-size: 220px;
@@ -372,12 +372,21 @@
   @starting-style { opacity: 0; scale: 0.96; }
 }
 .tpe-format-btn {
+  padding: 6px 10px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  border-radius: var(--radius-sm);
+  background: var(--ui-surface-elevated);
+  transition: var(--transition-fast);
+  &:hover { background: oklch(from var(--ui-text) l c h / 0.1); scale: 1.05; }
   &[data-fx="gold"] { color: var(--ui-accent); font-weight: 800; }
   &[data-fx="bold"] { color: var(--ui-text); font-weight: 800; }
   &[data-fx="italic"] { color: var(--ui-text-dim); font-style: italic; }
   &[data-fx="green"] { color: var(--ui-indicator); font-weight: 800; }
-  &[data-fx="black"] { color: #fff; background: #000; padding: 2px 6px; border-radius: 3px; font-weight: 700; border: 1px solid var(--ui-border); }
-  &[data-fx="white"] { color: #050505; background: #fff; padding: 2px 6px; border-radius: 3px; font-weight: 700; }
+  &[data-fx="black"] { color: #fff; background: #000; padding: 2px 6px; border-radius: 3px; font-weight: 700; border: 1px solid var(--ui-border); &:hover { background: #141414; } }
+  &[data-fx="white"] { color: #050505; background: #fff; padding: 2px 6px; border-radius: 3px; font-weight: 700; &:hover { background: #e8e8e8; } }
 }
 
 /* Kinetic Motion & Slash Pulse */
@@ -395,7 +404,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .tpe-kinetic-in,
-  .tpe-kinetic-in-delayed { animation: kineticIn 320ms var(--ease-out-expo) both; will-change: transform, opacity; }
+  .tpe-kinetic-in-delayed { animation: kineticIn 320ms var(--ease-out-expo) both; will-change: translate, opacity; }
   .tpe-kinetic-in-delayed { animation-delay: 70ms; }
   .tpe-slash-1,
   .tpe-slash-2 { animation: tpeSlashPulse 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; will-change: opacity; }
@@ -403,17 +412,6 @@
 }
 
 /* Formatting, Prefix & Social Tools */
-.tpe-format-btn {
-  padding: 6px 10px;
-  font-size: 10px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  border-radius: var(--radius-sm);
-  background: var(--ui-surface-elevated);
-  transition: var(--transition-fast);
-  &:hover { background: oklch(from var(--ui-text) l c h / 0.1); scale: 1.05; }
-}
 
 .tpe-prefix-toggle {
   font-size: 9px;
@@ -457,7 +455,6 @@
   align-items: center;
   justify-content: center;
   transition: var(--transition-color);
-  svg { inline-size: 14px; block-size: 14px; }
   &:is(:hover, :focus-visible) { background: var(--soc-bg); }
 }
 
@@ -1092,7 +1089,7 @@
   background: var(--ui-surface-elevated);
   color: var(--ui-text-secondary);
   border: 1px solid var(--ui-border);
-  transition: var(--transition-color);
+  transition: var(--transition-color), opacity 0.16s var(--ease-standard);
   &:hover:not(:disabled) { border-color: var(--ui-accent-border); color: var(--ui-accent); }
 }
 .tpe-sub-select {
@@ -1364,6 +1361,7 @@
     background: var(--ui-bg-popover);
     translate: 0 0;
     transition: opacity 0.28s var(--ease-out-expo), translate 0.36s var(--ease-spring), overlay 0.28s allow-discrete, display 0.28s allow-discrete;
+    &:not(:popover-open) { opacity: 0; translate: 0 20px; scale: 1; }
     @starting-style { opacity: 0; translate: 0 20px; scale: 1; }
   }
 }

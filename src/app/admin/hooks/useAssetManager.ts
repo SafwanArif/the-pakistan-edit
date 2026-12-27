@@ -18,6 +18,14 @@ const DEFAULT_IMAGE_FRAMING = {
     imagePosY_Square: 50,
 };
 
+const readBitmapDims = (bitmap: ImageBitmap): { w: number; h: number } => {
+    try {
+        return { w: bitmap.width, h: bitmap.height };
+    } finally {
+        bitmap.close();
+    }
+};
+
 const ASSET_DIM_TIMEOUT_MS = 15_000;
 
 const cacheAsset = (url: string, entry: { image: string; w: number; h: number }) => {
@@ -135,10 +143,7 @@ export const useAssetManager = (draft: Draft, onChange: (d: Draft) => void) => {
 
         if (typeof createImageBitmap === "function") {
             void createImageBitmap(file)
-                .then((bitmap) => {
-                    try { applyOrRevoke({ w: bitmap.width, h: bitmap.height }); }
-                    finally { bitmap.close(); }
-                })
+                .then((bitmap) => applyOrRevoke(readBitmapDims(bitmap)))
                 .catch(() => {
                     if (mountSignal.aborted) { revokeBlobUrl(objectUrl); return; }
                     return loadImageDimensions(objectUrl, mountSignal).then(applyOrRevoke);

@@ -15,7 +15,7 @@ export const VIDEO_PROJECT_FORMAT = "the-pakistan-edit-video-project" as const;
 export const VIDEO_PROJECT_VERSION = 2 as const;
 export const MAX_VIDEO_PROJECT_BYTES = 10 * 1024 * 1024;
 
-export interface VideoProjectMediaRef {
+interface VideoProjectMediaRef {
     scope: "master" | "scene";
     sceneId?: string;
     sceneIndex?: number;
@@ -26,7 +26,7 @@ export interface VideoProjectMediaRef {
     url?: string;
 }
 
-export interface VideoProjectEnvelope {
+interface VideoProjectEnvelope {
     format: typeof VIDEO_PROJECT_FORMAT;
     version: typeof VIDEO_PROJECT_VERSION;
     savedAt: string;
@@ -58,7 +58,7 @@ const stripTransientBlobUrls = (draft: VideoDraft): VideoDraft => {
 };
 
 /** Builds a lightweight media manifest summarizing Master + custom scene clips for project reload & relinking. */
-export const buildVideoProjectMediaManifest = (draft: VideoDraft): VideoProjectMediaRef[] => {
+const buildVideoProjectMediaManifest = (draft: VideoDraft): VideoProjectMediaRef[] => {
     const manifest: VideoProjectMediaRef[] = [];
     if (draft.videoName || draft.videoUrl) {
         manifest.push({

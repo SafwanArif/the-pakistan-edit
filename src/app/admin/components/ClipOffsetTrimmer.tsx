@@ -11,6 +11,7 @@ import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { setTextFast } from "../utils/domUtils";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
+import { SegmentedControl } from "./StudioPrimitives";
 
 type NudgeSpec = readonly [label: string, kind: 'frame' | 'subframe', delta: number, title: string];
 
@@ -57,10 +58,12 @@ interface ClipOffsetTrimmerProps {
     onSetSceneDuration?: (sceneIdx: number, nextDuration: number, snapToEnd?: boolean) => void;
 }
 
+const DEFAULT_FRAME_STEP_SEC = 1 / 30;
+
 /** Unified precision clip START / END point trimmer (mirrors Fade IN / OUT control). */
 export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     sceneIdx, mode, clipStartOffset, mediaStart, sceneDuration, clipDuration = 0, maxDuration = 600,
-    frameStepSec = 1 / 30, sourceFrameIndex, currentMediaTime, getLiveMediaTime, liveClock, isPlaying = false, isCardActive = false, onSetOffset, onSetSceneDuration,
+    frameStepSec = DEFAULT_FRAME_STEP_SEC, sourceFrameIndex, currentMediaTime, getLiveMediaTime, liveClock, isPlaying = false, isCardActive = false, onSetOffset, onSetSceneDuration,
 }) => {
     const startSetSpanRef = useRef<HTMLSpanElement>(null);
     const endSetSpanRef = useRef<HTMLSpanElement>(null);
@@ -68,14 +71,14 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
     const [side, setSide] = useState<'start' | 'end'>('start');
     const isStart = side === 'start';
     const hasOffset = typeof clipStartOffset === "number" && Number.isFinite(clipStartOffset);
-    useLiveClockEffect(isPlaying && (!isStart || !hasOffset), liveClock, () => {
+    useLiveClockEffect(isPlaying && (!isStart || !hasOffset), liveClock, (_frame, force) => {
         const liveMedia = getLiveMediaTime ? getLiveMediaTime() : currentMediaTime;
         const formatted = formatTimecode(liveMedia);
-        if (formatted === lastTcRef.current) return;
+        if (!force && formatted === lastTcRef.current) return;
         lastTcRef.current = formatted;
         setTextFast(startSetSpanRef.current, `🎯 ${CLIP_META[mode].startCta} (${formatted})`);
         setTextFast(endSetSpanRef.current, `🎯 SET END (${formatted})`);
-    });
+    }, () => { lastTcRef.current = ""; });
     const safeOffset = hasOffset ? Math.max(0, clipStartOffset) : 0;
     const safeMediaStart = typeof mediaStart === "number" && Number.isFinite(mediaStart) && mediaStart >= 0 ? mediaStart : safeOffset;
     const safeDuration = Number.isFinite(sceneDuration) && sceneDuration > 0 ? sceneDuration : 2;
@@ -157,22 +160,23 @@ export const ClipOffsetTrimmer: React.FC<ClipOffsetTrimmerProps> = ({
             <div className="tpe-row-between tpe-fade-header">
                 <div className="tpe-flex-row tpe-fade-head-left">
                     <span className="tpe-flex-row tpe-kicker tpe-offset-label" data-tone="accent">{CLIP_META[mode].title}</span>
-                    <div className="tpe-mode-cluster tpe-fade-side-cluster" role="group" aria-label="Clip point side">
-                        {sideOptions.map((opt) => (
-                            <button
-                                key={opt.id}
-                                type="button"
-                                aria-pressed={opt.selected}
-                                onClick={() => setSide(opt.id)}
-                                className="tpe-mode-btn tpe-fade-side-btn"
-                                data-active={opt.selected}
-                                title={opt.title}
-                            >
-                                {opt.label}
-                                <span aria-hidden="true" className="tpe-fade-dot" data-on={opt.on} data-selected={opt.selected} />
-                            </button>
-                        ))}
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Clip point side"
+                        value={side}
+                        options={sideOptions.map((opt) => ({
+                            value: opt.id,
+                            label: (
+                                <>
+                                    {opt.label}
+                                    <span aria-hidden="true" className="tpe-fade-dot" data-on={opt.on} data-selected={opt.selected} />
+                                </>
+                            ),
+                            title: opt.title,
+                        }))}
+                        onChange={setSide}
+                        className="tpe-mode-cluster tpe-fade-side-cluster"
+                        buttonClassName="tpe-mode-btn tpe-fade-side-btn"
+                    />
                 </div>
                 {isStart ? (
                     hasOffset && (

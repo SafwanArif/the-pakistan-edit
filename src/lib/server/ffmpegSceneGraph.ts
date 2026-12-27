@@ -322,14 +322,15 @@ export const build45ProgressBarYExpr = (
     canvasW: number,
     canvasH: number,
     mainDuration: number,
-    hasOutro: boolean
+    hasOutro: boolean,
+    frameDurSec?: number
 ): string => {
     const barMaxY = Math.max(0, canvasH - PROGRESS_BAR_HEIGHT_PX);
     if (!sceneGeoms.length || mainDuration <= 0) return String(barMaxY);
 
     const formatSpanY = (start: number, dur: number, srcW: number, srcH: number, shiftToGlobal: boolean): string => {
         const { hContain, scaleFill } = resolve45ContainGeometry(srcW, srcH, canvasW, canvasH);
-        const plan = buildSceneFramingPlan(draft, start, dur, { is45: true, canvasH, hContain, scaleFill });
+        const plan = buildSceneFramingPlan(draft, start, dur, { is45: true, canvasH, hContain, scaleFill, frameDurationSec: frameDurSec });
         const boxH = plan.boxHInfo!;
         const topY = plan.topYInfo!;
         if (boxH.isConstant && topY.isConstant) {

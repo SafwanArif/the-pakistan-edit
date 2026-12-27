@@ -419,21 +419,33 @@ export async function POST(request: Request) {
                     const firstPassDur = Math.max(LOOP_EPSILON_SEC, srcInfo.duration - rawStart);
                     const loopSpanDur = Math.max(LOOP_EPSILON_SEC, srcInfo.duration - loopStart);
 
+                    const appendLoopPasses = (
+                        totalDur: number,
+                        firstDur: number,
+                        firstInputIdx: number,
+                        extraInputArgs: readonly string[],
+                        errorLabel: string,
+                    ): { dur: number; input: number }[] => {
+                        const loopPasses: { dur: number; input: number }[] = [{ dur: firstDur, input: firstInputIdx }];
+                        let rem = totalDur - firstDur;
+                        while (rem > 0.005 && loopPasses.length < 64) {
+                            const take = Math.min(rem, loopSpanDur);
+                            const nextIdx = inputIdx++;
+                            args.push("-fflags", "+genpts+discardcorrupt", ...extraInputArgs, "-ss", loopStart.toFixed(6), "-t", withDemuxHeadroom(loopStart, take, srcInfo.duration), "-i", srcPath);
+                            loopPasses.push({ dur: take, input: nextIdx });
+                            rem -= take;
+                        }
+                        if (rem > LOOP_EPSILON_SEC) {
+                            throw new HttpRouteError(`${errorLabel} loop span is too short for its ${totalDur.toFixed(1)}s duration.`, 400);
+                        }
+                        return loopPasses;
+                    };
+
                     if (needsLoop) {
                         if ((rawStart > loopStart + LOOP_EPSILON_SEC && firstPassDur < dur - LOOP_EPSILON_SEC) || (loopStart > LOOP_EPSILON_SEC && dur > firstPassDur + LOOP_EPSILON_SEC)) {
-                            const passes: { start: number; dur: number; input: number }[] = [{ start: rawStart, dur: Math.min(dur, firstPassDur), input: mediaIdx }];
-                            args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, passes[0]!.dur, srcInfo.duration), "-i", srcPath);
-                            let rem = dur - passes[0]!.dur;
-                            while (rem > 0.005 && passes.length < 64) {
-                                const take = Math.min(rem, loopSpanDur);
-                                const idx = inputIdx++;
-                                args.push("-fflags", "+genpts+discardcorrupt", "-ss", loopStart.toFixed(6), "-t", withDemuxHeadroom(loopStart, take, srcInfo.duration), "-i", srcPath);
-                                passes.push({ start: loopStart, dur: take, input: idx });
-                                rem -= take;
-                            }
-                            if (rem > LOOP_EPSILON_SEC) {
-                                throw new Error(`Scene ${i + 1} loop span is too short for its ${dur.toFixed(1)}s duration.`);
-                            }
+                            const firstDur = Math.min(dur, firstPassDur);
+                            args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, firstDur, srcInfo.duration), "-i", srcPath);
+                            const passes = appendLoopPasses(dur, firstDur, mediaIdx, [], `Scene ${i + 1}`);
                             customLoopVideoSource = `v_loop_src_${i}`;
                             let remainingFrames = sceneFrames;
                             const vPads = passes.map((p, k) => {
@@ -482,18 +494,7 @@ export async function POST(request: Request) {
                             const firstAudioDur = Math.min(audioTotalDur, firstPassDur);
                             const c0Idx = inputIdx++;
                             args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, firstAudioDur, srcInfo.duration), "-i", srcPath);
-                            const aPasses: { dur: number; input: number }[] = [{ dur: firstAudioDur, input: c0Idx }];
-                            let rem = audioTotalDur - firstAudioDur;
-                            while (rem > 0.005 && aPasses.length < 64) {
-                                const take = Math.min(rem, loopSpanDur);
-                                const cIdx = inputIdx++;
-                                args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", loopStart.toFixed(6), "-t", withDemuxHeadroom(loopStart, take, srcInfo.duration), "-i", srcPath);
-                                aPasses.push({ dur: take, input: cIdx });
-                                rem -= take;
-                            }
-                            if (rem > LOOP_EPSILON_SEC) {
-                                throw new Error(`Outro audio carry loop span is too short for ${audioTotalDur.toFixed(1)}s duration.`);
-                            }
+                            const aPasses = appendLoopPasses(audioTotalDur, firstAudioDur, c0Idx, ["-vn"], "Outro audio carry");
                             const aPads = aPasses.map((p, k) => {
                                 filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)},asetpts=PTS-STARTPTS[ac_${i}_${k}]`);
                                 return `[ac_${i}_${k}]`;
@@ -598,7 +599,7 @@ export async function POST(request: Request) {
 
             if (draft.showProgressBar !== false) {
                 const yExpr = is45 && draft.progressBarAnchor !== "canvas"
-                    ? build45ProgressBarYExpr(exportDraft, sceneGeoms, W, H, mainDuration, hasOutro)
+                    ? build45ProgressBarYExpr(exportDraft, sceneGeoms, W, H, mainDuration, hasOutro, frameDurationSec(exportFps))
                     : undefined;
                 const pbar = buildProgressBarFilters(finalVideoLabel, {
                     width: W,

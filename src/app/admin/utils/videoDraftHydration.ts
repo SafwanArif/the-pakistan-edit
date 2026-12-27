@@ -10,7 +10,7 @@ import { inspectVideoBlob, type LocatedIsoBmffMoov } from "./clientMediaInspecto
 import { canUseServerIngest } from "./serverCapabilities";
 import { clearMasterMediaFields, stripSceneMediaUrl } from "./videoIngestHelpers";
 
-export interface SidecarHydrationDeps {
+interface SidecarHydrationDeps {
     draft: VideoDraft;
     hydratedUrl: string;
     savedBlob: Blob | undefined;

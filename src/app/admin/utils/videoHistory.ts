@@ -15,7 +15,7 @@ import { toPersistableDraft } from "./videoIngestHelpers";
 
 export const VIDEO_HISTORY_LIMIT = 20;
 
-export interface VideoHistoryEntry {
+interface VideoHistoryEntry {
     id: string;
     label: string;
     timestamp: number;

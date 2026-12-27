@@ -192,11 +192,13 @@ export const splitCueToDualSpeaker = (seg: SubtitleSegment): SubtitleSegment => 
         }
     }
     if (!part2) return seg;
+    const cleanTr = seg.translation?.trim();
     return {
         id: seg.id,
         start: seg.start,
         end: seg.end,
         text: `- ${part1}\n- ${part2}`,
+        ...(cleanTr ? { translation: cleanTr } : {}),
         speaker: 1,
     };
 };
@@ -244,11 +246,13 @@ export const mergeDualSpeakerCues = (a: SubtitleSegment, b: SubtitleSegment): Su
         if (dual) return dual.map((l) => `- ${l.replace(/^-\s*/, "")}`);
         return [`- ${s.trim().replace(/^-\s*/, "").replace(/\s*\r?\n+\s*/g, " ")}`];
     };
+    const mergedTr = [a.translation?.trim(), b.translation?.trim()].filter(Boolean).join(" ");
     return {
         id: a.id,
         start: Math.min(a.start, b.start),
         end: Math.max(a.end, b.end),
         text: [...normalizeLines(a.text), ...normalizeLines(b.text)].join("\n"),
+        ...(mergedTr ? { translation: mergedTr } : {}),
         speaker: 1,
     };
 };

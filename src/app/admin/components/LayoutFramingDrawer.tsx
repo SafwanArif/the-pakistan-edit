@@ -17,6 +17,7 @@ import {
 } from "@/types/news";
 import { FramingControlTrio } from "./FramingToolbarPrimitives";
 import { ScrubPillSlider } from "./ScrubPillSlider";
+import { SegmentedControl } from "./StudioPrimitives";
 
 const HEADLINE_PRESETS = [
     { id: 'top' as const, label: 'UPPER THIRD', title: 'Upper Third: Safely positioned below the branding masthead; leaves center footage clear' },
@@ -72,31 +73,22 @@ export const LayoutFramingDrawer: React.FC<LayoutFramingDrawerProps> = ({
         <div className="tpe-deck-surface tpe-flex-col tpe-framing-layout-deck">
             <span className="tpe-kicker">HEADING PLACEMENT · {aspectRatio}</span>
             <div className="tpe-flex-col tpe-heading-placement-capsule">
-                <div className="tpe-nested-action-row" role="group" aria-label={`Headings placement for ${aspectRatio}`}>
-                    {HEADLINE_PRESETS.map((p) => (
-                        <button
-                            key={p.id}
-                            type="button"
-                            aria-pressed={headingPreset === p.id}
-                            className="tpe-mode-btn tpe-nested-action"
-                            data-active={headingPreset === p.id}
-                            onClick={() => {
-                                if (headingPreset !== p.id) {
-                                    const nextOffsets = { ...draft.headingOffsetYByRatio };
-                                    delete nextOffsets[aspectRatio];
-                                    onUpdateDraft({
-                                        ...draft,
-                                        headingPresets: { ...draft.headingPresets, [aspectRatio]: p.id },
-                                        headingOffsetYByRatio: Object.keys(nextOffsets).length ? nextOffsets : undefined,
-                                    });
-                                }
-                            }}
-                            title={p.title}
-                        >
-                            {p.label}
-                        </button>
-                    ))}
-                </div>
+                <SegmentedControl
+                    ariaLabel={`Headings placement for ${aspectRatio}`}
+                    value={headingPreset}
+                    options={HEADLINE_PRESETS.map((p) => ({ value: p.id, label: p.label, title: p.title }))}
+                    onChange={(id) => {
+                        const nextOffsets = { ...draft.headingOffsetYByRatio };
+                        delete nextOffsets[aspectRatio];
+                        onUpdateDraft({
+                            ...draft,
+                            headingPresets: { ...draft.headingPresets, [aspectRatio]: id },
+                            headingOffsetYByRatio: Object.keys(nextOffsets).length ? nextOffsets : undefined,
+                        });
+                    }}
+                    className="tpe-nested-action-row"
+                    buttonClassName="tpe-mode-btn tpe-nested-action"
+                />
                 <div className="tpe-heading-shift-row" role="group" aria-label={`Vertical heading offset for ${aspectRatio}`}>
                     <div className="tpe-flex-row tpe-heading-shift-center">
                         <button
@@ -147,21 +139,14 @@ export const LayoutFramingDrawer: React.FC<LayoutFramingDrawerProps> = ({
                 </div>
                 <div className="tpe-heading-scrim-row" role="group" aria-label="Heading backdrop scrim">
                     <span className="tpe-kicker">SCRIM</span>
-                    <div className="tpe-nested-action-row">
-                        {HEADING_SCRIM_OPTIONS.map((opt) => (
-                            <button
-                                key={opt.mode}
-                                type="button"
-                                aria-pressed={headingScrim === opt.mode}
-                                className="tpe-mode-btn tpe-nested-action"
-                                data-active={headingScrim === opt.mode}
-                                title={opt.title}
-                                onClick={() => onUpdateDraft({ ...draft, headingScrim: opt.mode === 'soft' ? undefined : opt.mode })}
-                            >
-                                {opt.label}
-                            </button>
-                        ))}
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Heading backdrop scrim"
+                        value={headingScrim}
+                        options={HEADING_SCRIM_OPTIONS.map((opt) => ({ value: opt.mode, label: opt.label, title: opt.title }))}
+                        onChange={(mode) => onUpdateDraft({ ...draft, headingScrim: mode === 'soft' ? undefined : mode })}
+                        className="tpe-nested-action-row"
+                        buttonClassName="tpe-mode-btn tpe-nested-action"
+                    />
                 </div>
             </div>
             {hasUploadedVideo && (

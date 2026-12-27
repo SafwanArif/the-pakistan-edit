@@ -1,20 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type VideoDraft, type TimelineScene, applyScenesWithRipple, getActiveSceneAtTime, getTotalVideoDuration, getVisibleSceneCount, moveBodyScene, resolveHookLinkedScene, timelineTimeToMediaTime, frameDurationSec, getMasterClipDuration, getMediaSubtitleTimelineTime, getSceneBoundaries, getSceneMediaSpans, getSceneRoleColor, getSceneRoleLabel, getSceneSubtitles, getTotalSubtitleCount, isCustomVideoScene, quantizeToFrame, resolveRationalFps, resolveSceneFade, resolveSceneMediaSlices, setSceneClipStartOffset, getTimelineStructure, clamp } from "@/types/news";
 import { resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
 import { resolveOutroCarryMaxDur, hasOutroAudioSource } from "@/utils/sceneTransitions";
 import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
-import { generateShortId, revokeBlobUrl } from "@/utils/idUtils";
-import { useLatestRef, useSafeRaf } from "../hooks/useTimelinePrimitives";
+import { generateShortId } from "@/utils/idUtils";
+import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { useMediaQuery } from "../hooks/useMediaQuery";
-import { hidePopover } from "./EditorialTools";
-import { canUseServerIngest, deleteServerCachedVideo } from "../utils/serverCapabilities";
-import { uploadWithTelemetry } from "../utils/videoIngestHelpers";
+import { useMobileSceneDrawer } from "../hooks/useMobileSceneDrawer";
+import { useSceneMediaUploader } from "../hooks/useSceneMediaUploader";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { MasterChecklistControl } from "./MasterChecklistPopover";
 import { TimelineFooterCards, TimelineOutroCard } from "./TimelineFooterCards";
 import { SceneStoryboardCard } from "./SceneStoryboardCard";
+import { SegmentedControl } from "./StudioPrimitives";
 import { ChevronLeftIcon, ChevronRightIcon, LoopAngleIcon, PlayAllIcon } from "@/components/icons/TPEIcons";
 
 const EMPTY_SCENES: TimelineScene[] = [];
@@ -43,30 +43,17 @@ interface PlaybackModeControlProps {
 }
 
 const PlaybackModeControl: React.FC<PlaybackModeControlProps> = ({ playbackMode, onTogglePlaybackMode }) => (
-    <div className="tpe-mode-cluster tpe-playback-mode" role="group" aria-label="Playback mode">
-        <button
-            type="button"
-            aria-pressed={playbackMode === 'play-all'}
-            aria-label="Play All: play straight through all angle cards"
-            onClick={() => { if (playbackMode !== 'play-all') onTogglePlaybackMode(); }}
-            className="tpe-mode-btn tpe-playback-mode-btn"
-            data-active={playbackMode === 'play-all'}
-            title="Play All: play straight through all angle cards"
-        >
-            <PlayAllIcon />
-        </button>
-        <button
-            type="button"
-            aria-pressed={playbackMode === 'loop-angle'}
-            aria-label="Loop Angle: repeat only the active angle card"
-            onClick={() => { if (playbackMode !== 'loop-angle') onTogglePlaybackMode(); }}
-            className="tpe-mode-btn tpe-playback-mode-btn"
-            data-active={playbackMode === 'loop-angle'}
-            title="Loop Angle: repeat only the active angle card"
-        >
-            <LoopAngleIcon />
-        </button>
-    </div>
+    <SegmentedControl
+        ariaLabel="Playback mode"
+        value={playbackMode}
+        options={[
+            { value: 'play-all', label: <PlayAllIcon />, ariaLabel: "Play All: play straight through all angle cards", title: "Play All: play straight through all angle cards" },
+            { value: 'loop-angle', label: <LoopAngleIcon />, ariaLabel: "Loop Angle: repeat only the active angle card", title: "Loop Angle: repeat only the active angle card" },
+        ]}
+        onChange={() => onTogglePlaybackMode()}
+        className="tpe-mode-cluster tpe-playback-mode"
+        buttonClassName="tpe-mode-btn tpe-playback-mode-btn"
+    />
 );
 
 /** Maps a subtitle segment's media start time inside a scene card to a clamped timeline seek target. */
@@ -99,40 +86,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const isMobileViewport = useMediaQuery("(max-width: 900px)");
     const [openSubSceneId, setOpenSubSceneId] = useState<string | null>(null);
     const [openChecklistSceneId, setOpenChecklistSceneId] = useState<string | null>(null);
-    const [drawerSceneIndex, setDrawerSceneIndex] = useState<number | null>(null);
-    const [sceneUploadWarning, setSceneUploadWarning] = useState<string | null>(null);
-    const carouselSeekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const suppressScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const mobileDrawerRef = useRef<HTMLElement>(null);
-    const scheduleFocus = useSafeRaf();
-    const handleCloseDrawer = (reason?: "escape" | "outside") => {
-        if (carouselSeekTimeoutRef.current !== null) {
-            clearTimeout(carouselSeekTimeoutRef.current);
-            carouselSeekTimeoutRef.current = null;
-        }
-        hidePopover(mobileDrawerRef.current);
-        setDrawerSceneIndex(null);
-        onCloseMobileDrawer();
-        if (reason === "escape") {
-            scheduleFocus(() => {
-                (document.querySelector('[data-mobile-scenes-trigger="true"]') as HTMLElement | null)?.focus();
-            });
-        }
-    };
-    useEffect(() => {
-        const el = mobileDrawerRef.current as (HTMLElement & { showPopover?: () => void }) | null;
-        if (!isMobileViewport) {
-            if (isMobileDrawerOpen) onCloseMobileDrawer();
-            return;
-        }
-        if (!el) return;
-        try {
-            if (isMobileDrawerOpen && !el.matches(":popover-open")) el.showPopover?.();
-            else if (!isMobileDrawerOpen && el.matches(":popover-open")) hidePopover(el);
-        } catch { /* popover API unsupported in test env */ }
-    }, [isMobileDrawerOpen, isMobileViewport, onCloseMobileDrawer]);
-    const mobileSceneRackRef = useRef<HTMLDivElement>(null);
-    const suppressScrollSeekRef = useRef(false);
     const scenes = draft.scenes || EMPTY_SCENES;
     const carouselItemCount = scenes.length + (draft.enableOutro ? 1 : 0);
 
@@ -141,7 +94,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const clipDuration = getMasterClipDuration(draft);
     const rationalFps = resolveRationalFps(draft);
     const frameStepSec = frameDurationSec(rationalFps);
-    const { hasReHook, storyIdx, storyOffset } = getTimelineStructure(scenes);
+    const { hasReHook, storyIdx } = getTimelineStructure(scenes);
     const visibleSceneCount = getVisibleSceneCount(scenes);
     const sceneSubtitlesList = useMemo(() => {
         const subDraft = { scenes, subtitles: draft.subtitles, secondarySubtitles: draft.secondarySubtitles, videoDuration: draft.videoDuration } as VideoDraft;
@@ -159,33 +112,41 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         return activeIndex >= 0 ? activeIndex : 0;
     })();
 
-    const maxCarouselIndex = Math.max(0, carouselItemCount - 1);
-    const mobileSceneIndex = clamp(
-        isMobileDrawerOpen && drawerSceneIndex !== null ? drawerSceneIndex : derivedSceneIndex,
-        0,
-        maxCarouselIndex
-    );
-    const mobileSceneIndexRef = useRef(mobileSceneIndex);
     const currentTimeRef = useRef(currentTime);
     const draftRef = useRef(draft);
     const sceneBoundariesRef = useRef(sceneBoundaries);
-    const structRef = useRef({ storyOffset });
     const onChangeRef = useRef(onChange);
     const seekToRef = useRef(seekTo);
     const liveClockRef = useRef(liveClock);
     const frameStepSecRef = useRef(frameStepSec);
-    const onSceneIngestStatusChangeRef = useRef(onSceneIngestStatusChange);
     useLayoutEffect(() => {
-        mobileSceneIndexRef.current = mobileSceneIndex;
         currentTimeRef.current = currentTime;
         draftRef.current = draft;
         sceneBoundariesRef.current = sceneBoundaries;
-        structRef.current = { storyOffset };
         onChangeRef.current = onChange;
         seekToRef.current = seekTo;
         liveClockRef.current = liveClock;
         frameStepSecRef.current = frameStepSec;
-        onSceneIngestStatusChangeRef.current = onSceneIngestStatusChange;
+    });
+
+    const {
+        mobileDrawerRef,
+        mobileSceneRackRef,
+        mobileSceneIndex,
+        handleCloseDrawer,
+        handleDrawerToggle,
+        handleMobileSceneScroll,
+        handleMobileSceneNavigate,
+        focusOutroInDrawer,
+    } = useMobileSceneDrawer({
+        isMobileViewport,
+        isMobileDrawerOpen,
+        carouselItemCount,
+        derivedSceneIndex,
+        draftRef,
+        sceneBoundariesRef,
+        seekTo,
+        onCloseMobileDrawer,
     });
 
     const getLiveMediaTime = useCallback(() => {
@@ -201,94 +162,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const handleChecklistOpenChange = useCallback((sceneId: string, open: boolean) => {
         setOpenChecklistSceneId((prev) => (open ? sceneId : (prev === sceneId ? null : prev)));
     }, []);
-
-    const seekToCarouselIndex = (nextIndex: number) => {
-        const curScenes = draftRef.current.scenes || [];
-        if (nextIndex < curScenes.length) {
-            if (curScenes[nextIndex]?.hidden) return;
-            const bounds = sceneBoundariesRef.current[nextIndex];
-            if (bounds) seekTo(bounds.start);
-        } else if (draftRef.current.enableOutro) {
-            const endTime = sceneBoundariesRef.current[sceneBoundariesRef.current.length - 1]?.end ?? 0;
-            seekTo(endTime);
-        }
-    };
-
-    useEffect(() => {
-        const rack = mobileSceneRackRef.current;
-        if (!isMobileDrawerOpen || !rack?.clientWidth) return;
-        suppressScrollSeekRef.current = true;
-        rack.scrollTo({ left: mobileSceneIndexRef.current * rack.clientWidth, behavior: 'auto' });
-        const rafId = requestAnimationFrame(() => { suppressScrollSeekRef.current = false; });
-        return () => {
-            cancelAnimationFrame(rafId);
-            suppressScrollSeekRef.current = false;
-        };
-    }, [carouselItemCount, isMobileDrawerOpen]);
-
-    useLayoutEffect(() => {
-        const rack = mobileSceneRackRef.current;
-        if (!rack) return;
-
-        // Offscreen slides should not force the drawer to stay as tall as the longest card.
-        const syncActiveSlideHeight = () => {
-            if (!isMobileDrawerOpen || window.innerWidth > 900) {
-                rack.style.removeProperty("block-size");
-                return;
-            }
-            const activeSlide = rack.children.item(mobileSceneIndexRef.current) as HTMLElement | null;
-            if (activeSlide) rack.style.blockSize = `${activeSlide.getBoundingClientRect().height}px`;
-            else rack.style.removeProperty("block-size");
-        };
-
-        const observer = new ResizeObserver(syncActiveSlideHeight);
-        const activeSlide = rack.children.item(mobileSceneIndexRef.current);
-        if (activeSlide) observer.observe(activeSlide);
-        syncActiveSlideHeight();
-        window.addEventListener("resize", syncActiveSlideHeight);
-        return () => {
-            observer.disconnect();
-            window.removeEventListener("resize", syncActiveSlideHeight);
-        };
-    }, [carouselItemCount, isMobileDrawerOpen, mobileSceneIndex]);
-
-    useEffect(() => () => {
-        if (carouselSeekTimeoutRef.current !== null) clearTimeout(carouselSeekTimeoutRef.current);
-        if (suppressScrollTimerRef.current !== null) clearTimeout(suppressScrollTimerRef.current);
-    }, []);
-
-    const scrollMobileRackToIndex = (nextIndex: number) => {
-        const rack = mobileSceneRackRef.current;
-        if (carouselSeekTimeoutRef.current !== null) {
-            clearTimeout(carouselSeekTimeoutRef.current);
-            carouselSeekTimeoutRef.current = null;
-        }
-        suppressScrollSeekRef.current = true;
-        if (suppressScrollTimerRef.current !== null) clearTimeout(suppressScrollTimerRef.current);
-        suppressScrollTimerRef.current = setTimeout(() => {
-            suppressScrollTimerRef.current = null;
-            suppressScrollSeekRef.current = false;
-        }, 350);
-        mobileSceneIndexRef.current = nextIndex;
-        setDrawerSceneIndex(nextIndex);
-        if (rack?.clientWidth) rack.scrollTo({ left: nextIndex * rack.clientWidth, behavior: 'smooth' });
-    };
-
-    const handleMobileSceneScroll = (event: React.UIEvent<HTMLDivElement>) => {
-        if (suppressScrollSeekRef.current) return;
-        const rack = event.currentTarget;
-        if (!rack.clientWidth || carouselItemCount === 0) return;
-        const nextIndex = clamp(Math.round(rack.scrollLeft / rack.clientWidth), 0, carouselItemCount - 1);
-        const prevIndex = mobileSceneIndexRef.current;
-        if (nextIndex === prevIndex) return;
-        mobileSceneIndexRef.current = nextIndex;
-        setDrawerSceneIndex((current) => (current === nextIndex ? current : nextIndex));
-        if (carouselSeekTimeoutRef.current !== null) clearTimeout(carouselSeekTimeoutRef.current);
-        carouselSeekTimeoutRef.current = setTimeout(() => {
-            carouselSeekTimeoutRef.current = null;
-            seekToCarouselIndex(nextIndex);
-        }, 140);
-    };
 
     const updateScene = useCallback((index: number, patch: Partial<TimelineScene>) => {
         const curDraft = draftRef.current;
@@ -319,37 +192,20 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         return true;
     }, [updateScene]);
 
-    const ingestAbortsRef = useRef<Map<string, AbortController>>(new Map());
-    const sceneIngestStagesRef = useRef<Map<string, string>>(new Map());
-    const syncSceneIngestStatus = useCallback(() => {
-        let latest: string | null = null;
-        sceneIngestStagesRef.current.forEach((stage) => {
-            latest = stage;
-        });
-        onSceneIngestStatusChangeRef.current?.(latest);
-    }, []);
-
-    useEffect(() => {
-        const aborts = ingestAbortsRef.current;
-        const stages = sceneIngestStagesRef.current;
-        const notifyStatus = onSceneIngestStatusChangeRef;
-        return () => {
-            aborts.forEach((ctrl) => ctrl.abort());
-            aborts.clear();
-            stages.clear();
-            notifyStatus.current?.(null);
-        };
-    }, []);
+    const { sceneUploadWarning, dismissSceneUploadWarning, cancelSceneUpload, handleSceneMediaUpload } = useSceneMediaUploader({
+        draftRef,
+        projectSessionId,
+        projectSessionIdRef,
+        updateSceneById,
+        onSceneIngestStatusChange,
+    });
 
     const handleDeleteScene = useCallback((index: number) => {
         const curDraft = draftRef.current;
         const curScenes = curDraft.scenes || [];
         const removed = curScenes[index];
         if (curScenes.length <= 1 || !removed) return;
-        ingestAbortsRef.current.get(removed.id)?.abort();
-        ingestAbortsRef.current.delete(removed.id);
-        sceneIngestStagesRef.current.delete(removed.id);
-        syncSceneIngestStatus();
+        cancelSceneUpload(removed.id);
         setOpenSubSceneId((prev) => (prev === removed.id ? null : prev));
         setOpenChecklistSceneId((prev) => (prev === removed.id ? null : prev));
         const surviving = curScenes
@@ -365,7 +221,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
             surviving[0] = rest;
         }
         onChangeRef.current(applyScenesWithRipple(curDraft, surviving));
-    }, [syncSceneIngestStatus]);
+    }, [cancelSceneUpload]);
 
     const handleToggleHide = useCallback((index: number) => {
         const curDraft = draftRef.current;
@@ -459,11 +315,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         const curDraft = draftRef.current;
         const outroIndex = curDraft.scenes?.length ?? 0;
         if (!curDraft.enableOutro) onChange({ ...curDraft, enableOutro: true });
-        if (isMobileDrawerOpen) scrollMobileRackToIndex(outroIndex);
-        else {
-            mobileSceneIndexRef.current = outroIndex;
-            setDrawerSceneIndex(outroIndex);
-        }
+        focusOutroInDrawer(outroIndex);
         seekTo(sceneBoundariesRef.current[sceneBoundariesRef.current.length - 1]?.end ?? 0);
     };
 
@@ -534,86 +386,11 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
             seekToRef.current(getMediaSubtitleTimelineTime(curDraft, mediaStart, owner.id));
             return;
         }
-        const { storyOffset: sOff } = structRef.current;
+        const { storyOffset: sOff } = getTimelineStructure(curDraft.scenes);
         seekToRef.current(bounds
             ? resolveSceneSubtitleSeekTime(curDraft, bounds, scene.duration, mediaStart, sOff)
             : Math.max(0, mediaStart - (scene.clipStartOffset ?? 0)));
     }, []);
-
-    useEffect(() => {
-        for (const ac of ingestAbortsRef.current.values()) ac.abort();
-        ingestAbortsRef.current.clear();
-        sceneIngestStagesRef.current.clear();
-        syncSceneIngestStatus();
-    }, [projectSessionId, syncSceneIngestStatus]);
-
-    const handleSceneMediaUpload = useCallback(async (idx: number, file: File) => {
-        const curScenes = draftRef.current.scenes || [];
-        const targetSceneId = curScenes[idx]?.id;
-        if (!targetSceneId) return;
-        const startSession = projectSessionIdRef.current;
-        const isStaleSession = () => projectSessionIdRef.current !== startSession;
-        const sceneLabel = getSceneRoleLabel(curScenes, idx);
-        ingestAbortsRef.current.get(targetSceneId)?.abort();
-        ingestAbortsRef.current.delete(targetSceneId);
-        sceneIngestStagesRef.current.delete(targetSceneId);
-        syncSceneIngestStatus();
-        setSceneUploadWarning(null);
-        const assignLocalBlob = (mediaType: 'image' | 'video') => {
-            if (isStaleSession()) return;
-            const url = URL.createObjectURL(file);
-            if (!updateSceneById(targetSceneId, { mediaUrl: url, mediaType, mediaName: file.name })) revokeBlobUrl(url);
-        };
-        if (file.type.startsWith('image/')) {
-            assignLocalBlob('image');
-            return;
-        }
-        const controller = new AbortController();
-        ingestAbortsRef.current.set(targetSceneId, controller);
-        sceneIngestStagesRef.current.set(targetSceneId, `${sceneLabel} · PREPARING UPLOAD STREAM...`);
-        syncSceneIngestStatus();
-        try {
-            if (!(await canUseServerIngest())) {
-                if (!controller.signal.aborted && !isStaleSession()) assignLocalBlob('video');
-                return;
-            }
-            const formData = new FormData();
-            formData.append('file', file, file.name);
-            const { url, duration, mediaInfo } = await uploadWithTelemetry(
-                formData,
-                (stage) => {
-                    if (controller.signal.aborted || isStaleSession()) return;
-                    sceneIngestStagesRef.current.set(targetSceneId, `${sceneLabel} · ${stage}`);
-                    syncSceneIngestStatus();
-                },
-                controller.signal
-            );
-            const dimsPatch = mediaInfo?.width && mediaInfo?.height ? { mediaWidth: mediaInfo.width, mediaHeight: mediaInfo.height } : {};
-            if (controller.signal.aborted || isStaleSession() || !updateSceneById(targetSceneId, { mediaUrl: url, mediaType: 'video', mediaName: file.name, mediaDuration: duration, ...dimsPatch })) {
-                deleteServerCachedVideo(url);
-            }
-            return;
-        } catch (err) {
-            if (controller.signal.aborted || isStaleSession() || (err instanceof DOMException && err.name === 'AbortError')) return;
-            setSceneUploadWarning(`Server ingest unavailable for ${file.name} — previewing local copy.`);
-        } finally {
-            if (ingestAbortsRef.current.get(targetSceneId) === controller) {
-                ingestAbortsRef.current.delete(targetSceneId);
-                sceneIngestStagesRef.current.delete(targetSceneId);
-                syncSceneIngestStatus();
-            }
-        }
-        if (!controller.signal.aborted && !isStaleSession()) assignLocalBlob('video');
-    }, [projectSessionIdRef, syncSceneIngestStatus, updateSceneById]);
-
-    const handleMobileSceneNavigate = (direction: -1 | 1) => {
-        const rack = mobileSceneRackRef.current;
-        if (!rack || carouselItemCount === 0) return;
-        const nextIndex = clamp(mobileSceneIndexRef.current + direction, 0, carouselItemCount - 1);
-        if (nextIndex === mobileSceneIndexRef.current) return;
-        scrollMobileRackToIndex(nextIndex);
-        seekToCarouselIndex(nextIndex);
-    };
 
     const hasVideo = Boolean(draft.videoUrl);
     const hasSubtitles = Boolean(draft.subtitles?.length);
@@ -628,19 +405,8 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                 popover={isMobileViewport ? "auto" : undefined}
                 role={isMobileDrawerOpen ? "region" : undefined}
                 aria-label={isMobileDrawerOpen ? "Scenes drawer" : "Timeline Storyboard"}
-                data-mobile-open={isMobileDrawerOpen}
                 className="tpe-flex-col tpe-storyboard-pane"
-                onToggle={(e) => {
-                    if (e.target !== e.currentTarget || !isMobileViewport) return;
-                    if (e.newState === "closed" && isMobileDrawerOpen) {
-                        if (carouselSeekTimeoutRef.current !== null) {
-                            clearTimeout(carouselSeekTimeoutRef.current);
-                            carouselSeekTimeoutRef.current = null;
-                        }
-                        setDrawerSceneIndex(null);
-                        onCloseMobileDrawer();
-                    }
-                }}
+                onToggle={handleDrawerToggle}
             >
                 <div className="tpe-mobile-scenes-header">
                     <div className="tpe-flex-row tpe-storyboard-head-left">
@@ -686,7 +452,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                 {sceneUploadWarning && (
                     <div role="status" aria-live="polite" className="tpe-row-between tpe-storyboard-warn">
                         <span>{sceneUploadWarning}</span>
-                        <button type="button" aria-label="Dismiss warning" onClick={() => setSceneUploadWarning(null)} className="tpe-ghost-btn tpe-storyboard-warn-close">×</button>
+                        <button type="button" aria-label="Dismiss warning" onClick={dismissSceneUploadWarning} className="tpe-ghost-btn tpe-storyboard-warn-close">×</button>
                     </div>
                 )}
                 <div

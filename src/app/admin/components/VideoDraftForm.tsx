@@ -5,7 +5,7 @@ import { del } from "idb-keyval";
 import { type PostMode } from "@/types/carousel";
 import { type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
 import { downloadKeyframesJsonFile } from "@/utils/videoKeyframes";
-import { isSafeMediaUrl } from "../utils/domUtils";
+import { blurOnEnter, isSafeMediaUrl } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
 import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHelpers";
@@ -153,7 +153,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                     <div className="tpe-header-tools" onBlurCapture={handleToolsBlurCapture}>
                         <div {...getElasticProps('category', 1.4, 0.45)}>
                             <div className="tpe-flex-row tpe-field-wrap">
-                                <input id="input-video-category" aria-label="Category" dir="auto" enterKeyHint="done" autoCapitalize="characters" spellCheck={false} autoComplete="off" className="tpe-input-field tpe-uppercase tpe-video-ribbon-cat" placeholder="CATEGORY" value={draft.category} onChange={(e) => onChange({ ...draft, category: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} onFocus={() => setFocusedField('category')} />
+                                <input id="input-video-category" aria-label="Category" dir="auto" enterKeyHint="done" autoCapitalize="characters" spellCheck={false} autoComplete="off" className="tpe-input-field tpe-uppercase tpe-video-ribbon-cat" placeholder="CATEGORY" value={draft.category} onChange={(e) => onChange({ ...draft, category: e.target.value })} onKeyDown={blurOnEnter} onFocus={() => setFocusedField('category')} />
                             </div>
                         </div>
 
@@ -214,11 +214,11 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             <div className="tpe-flex-col tpe-asset-tray-meta">
                                 <div className="tpe-source-row-wrapper">
                                     <VideoCreditToolbar prefix={draft.creditPrefix || "CREDIT:"} onPrefixChange={(p) => onChange({ ...draft, creditPrefix: p })} />
-                                    <input id="input-video-creditName" aria-label="Credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />
+                                    <input id="input-video-creditName" aria-label="Credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={blurOnEnter} />
                                 </div>
                                 <div className="tpe-source-row-wrapper">
                                     <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p) => onChange({ ...draft, sourcePrefix: p })} />
-                                    <input id="input-video-sourceName" aria-label="Source name" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="SOURCE" value={draft.sourceName || ""} onFocus={() => setActiveMetaField("source")} onChange={(e) => onChange({ ...draft, sourceName: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />
+                                    <input id="input-video-sourceName" aria-label="Source name" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="SOURCE" value={draft.sourceName || ""} onFocus={() => setActiveMetaField("source")} onChange={(e) => onChange({ ...draft, sourceName: e.target.value })} onKeyDown={blurOnEnter} />
                                 </div>
                                 <SocialIconBar
                                     fieldId={activeMetaField === "source" ? "video-sourceName" : "video-creditName"}

@@ -6,6 +6,7 @@ import { clamp } from "@/utils/primitives";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
 import { FocalSlider } from "./FocalSlider";
 import { useNativePopover } from "./EditorialTools";
+import { SegmentedControl } from "./StudioPrimitives";
 import { UndoIcon, RedoIcon, FitWidthIcon, CoverGridIcon, FitHeightIcon } from "@/components/icons/TPEIcons";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
@@ -184,21 +185,14 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
 
                         <div className="tpe-focal-scrim-wrap" role="group" aria-label="Slide scrim intensity">
                             <span className="tpe-focal-slider-label">SCRIM</span>
-                            <div className="tpe-nested-action-row">
-                                {HEADING_SCRIM_OPTIONS.map((opt) => (
-                                    <button
-                                        key={opt.mode}
-                                        type="button"
-                                        aria-pressed={currentScrim === opt.mode}
-                                        className="tpe-mode-btn tpe-nested-action"
-                                        data-active={currentScrim === opt.mode}
-                                        title={opt.title}
-                                        onClick={() => updateDraft(DraftResolver.patchSlide(currentStep, { scrim: opt.mode }, activeDraft))}
-                                    >
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
+                            <SegmentedControl
+                                ariaLabel="Slide scrim intensity"
+                                value={currentScrim}
+                                options={HEADING_SCRIM_OPTIONS.map((opt) => ({ value: opt.mode, label: opt.label, title: opt.title }))}
+                                onChange={(mode) => updateDraft(DraftResolver.patchSlide(currentStep, { scrim: mode }, activeDraft))}
+                                className="tpe-nested-action-row"
+                                buttonClassName="tpe-mode-btn tpe-nested-action"
+                            />
                         </div>
                     </div>
                 )}

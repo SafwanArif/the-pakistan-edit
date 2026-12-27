@@ -13,6 +13,7 @@ import {
     getSceneMediaSpans,
     getTotalVideoDuration,
     getDefaultVideoFraming,
+    getSceneBoundaries,
     getVideoHeadingOffsetY,
     getVideoHeadingPreset,
     getVideoHeadingScrim,
@@ -20,6 +21,7 @@ import {
     isSharedReHookScene,
     mediaTimeToTimelineTime,
     resolveEffectiveHeadingScene,
+    resolveOutroCarryPlayableDur,
     resolveSceneHeadingTiming,
     type VideoFraming,
 } from "@/types/news";
@@ -32,7 +34,7 @@ import {
     computeFullBleedLayout,
     computeKenBurnsMul,
     computeProgressBarY,
-    shouldHide45HeadingScrim,
+    resolve45ScrimState,
     type AmbientCropRect,
     type AmbientVisibilityState,
     type Frame45Layout,
@@ -334,13 +336,20 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
 
             if (o.isOutro) {
                 const audioEl = o.audioOutputRef?.current ?? video;
-                if (audioEl && !o.isImage && !audioEl.muted && canCarryOutroAudio(o.draft)) {
+                if (audioEl && !o.isImage && canCarryOutroAudio(o.draft)) {
                     const liveDur = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
-                    const nextVol = clamp((o.draft.volume ?? 1) * evaluateOutroAudioGain(o.draft, liveT, liveDur), 0, 1);
-                    if (audioEl !== lastAudioEl || Number.isNaN(lastWrittenVol) || Math.abs(lastWrittenVol - nextVol) > 0.015 || (nextVol === 1 && lastWrittenVol < 0.999) || (nextVol === 0 && lastWrittenVol > 0.001)) {
-                        lastAudioEl = audioEl;
-                        lastWrittenVol = nextVol;
-                        audioEl.volume = nextVol;
+                    const scenesEnd = getSceneBoundaries(o.draft.scenes).at(-1)?.end ?? 0;
+                    const playableDur = resolveOutroCarryPlayableDur(o.draft, undefined, liveDur);
+                    if (liveT >= scenesEnd + playableDur - 0.02) {
+                        if (!audioEl.paused) audioEl.pause();
+                        if (video && video !== audioEl && !video.paused) video.pause();
+                    } else if (!audioEl.muted) {
+                        const nextVol = clamp((o.draft.volume ?? 1) * evaluateOutroAudioGain(o.draft, liveT, liveDur), 0, 1);
+                        if (audioEl !== lastAudioEl || Number.isNaN(lastWrittenVol) || Math.abs(lastWrittenVol - nextVol) > 0.015 || (nextVol === 1 && lastWrittenVol < 0.999) || (nextVol === 0 && lastWrittenVol > 0.001)) {
+                            lastAudioEl = audioEl;
+                            lastWrittenVol = nextVol;
+                            audioEl.volume = nextVol;
+                        }
                     }
                 }
                 lastFade = NaN;
@@ -486,17 +495,18 @@ export const useSmoothFramingLoop = (opts: SmoothFramingLoopOptions) => {
                         o.onAmbientGlideFrame?.();
                     }
                 }
-                syncTopScrimVis(o.topScrimRef?.current, !topVisible);
                 const scrimMode = getVideoHeadingScrim(o.draft);
-                const headingScrimVis = !shouldHide45HeadingScrim(
+                const scrimState = resolve45ScrimState(
                     true,
+                    blurEnabled,
                     scrimMode,
                     getVideoHeadingPreset(o.draft, o.draft.aspectRatio),
                     getVideoHeadingOffsetY(o.draft, o.draft.aspectRatio),
                     topY,
                     botInset
                 );
-                syncHeadingScrimVis(o.headingScrimRef?.current, o.headingLayerRef?.current, scrimMode !== "off" && headingScrimVis);
+                syncTopScrimVis(o.topScrimRef?.current, scrimState.topScrimHidden);
+                syncHeadingScrimVis(o.headingScrimRef?.current, o.headingLayerRef?.current, scrimMode !== "off" && !scrimState.headingScrimHidden);
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(false, true, false, o.dimensions.height, topY, containerH, o.draft.progressBarAnchor === "canvas"));
             } else {
                 syncProgressWrapY(o.progressWrapRef?.current, computeProgressBarY(o.is916, false, false, o.dimensions.height));

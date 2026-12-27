@@ -3,6 +3,22 @@
 import { useEffect, useRef, useState } from "react";
 import { isAbortError, setExportStatus, type ExportProgressState, type ExportStatusCallback } from "../utils/exportStatus";
 
+const executeExportTask = async (
+    task: (onStatus: ExportStatusCallback, signal: AbortSignal) => Promise<void>,
+    onStatus: ExportStatusCallback,
+    signal: AbortSignal,
+    errorTag: string
+): Promise<void> => {
+    try {
+        await task(onStatus, signal);
+    } catch (err) {
+        if (!signal.aborted && !isAbortError(err)) {
+            console.error(errorTag, err);
+            setExportStatus(onStatus, { status: `Export Error: ${err instanceof Error ? err.message : "Export failed"}`, percent: null });
+        }
+    }
+};
+
 interface RunExportOptions {
     replaceActive?: boolean;
 }
@@ -68,18 +84,10 @@ export const useExportController = () => {
         const onStatus: ExportStatusCallback = (msg, autoClearMs) => {
             if (!controller.signal.aborted) applyStatus(msg, autoClearMs);
         };
-        try {
-            await task(onStatus, controller.signal);
-        } catch (err) {
-            if (!controller.signal.aborted && !isAbortError(err)) {
-                console.error(errorTag, err);
-                setExportStatus(onStatus, { status: `Export Error: ${err instanceof Error ? err.message : "Export failed"}`, percent: null });
-            }
-        } finally {
-            if (exportAbortRef.current === controller) {
-                exportAbortRef.current = null;
-                setIsExporting(false);
-            }
+        await executeExportTask(task, onStatus, controller.signal, errorTag);
+        if (exportAbortRef.current === controller) {
+            exportAbortRef.current = null;
+            setIsExporting(false);
         }
     };
 

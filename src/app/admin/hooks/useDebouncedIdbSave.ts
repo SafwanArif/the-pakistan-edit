@@ -4,6 +4,24 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import { set } from "idb-keyval";
 import { generateShortId } from "@/utils/idUtils";
 
+const writeIdbEntry = async <T,>(
+    key: string,
+    value: T,
+    transform: ((val: T) => T) | undefined,
+    channel: BroadcastChannel | null,
+    senderId: string,
+    onSaveError?: (err: unknown) => void
+): Promise<void> => {
+    try {
+        const payload = transform ? transform(value) : value;
+        await set(key, payload);
+        channel?.postMessage({ type: "saved", key, senderId });
+    } catch (err) {
+        console.warn("IDB_SAVE_FAILED:", key, err);
+        onSaveError?.(err);
+    }
+};
+
 interface DebouncedIdbSaveOptions {
     delayMs?: number;
     onSaveError?: (err: unknown) => void;
@@ -46,14 +64,7 @@ export const useDebouncedIdbSave = <T,>(
         const gen = writeGenRef.current;
         const run = async () => {
             if (gen !== writeGenRef.current || isSupersededByRemoteRef.current) return;
-            try {
-                const payload = transformRef.current ? transformRef.current(value) : value;
-                await set(key, payload);
-                channelRef.current?.postMessage({ type: "saved", key, senderId });
-            } catch (err) {
-                console.warn("IDB_SAVE_FAILED:", key, err);
-                onSaveErrorRef.current?.(err);
-            }
+            await writeIdbEntry(key, value, transformRef.current, channelRef.current, senderId, onSaveErrorRef.current);
         };
         const next = writeQueueRef.current.then(run, run);
         writeQueueRef.current = next;

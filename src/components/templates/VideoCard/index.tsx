@@ -33,6 +33,8 @@ import {
     getSecondarySubtitleTrack,
     hasTranslationsInSubtitles,
     isUrduFontId,
+    MIN_PROJECTED_CUE_SEC,
+    projectSubtitleListToTimeline,
     shouldShowSceneSubtitles,
     findSubtitleAtMediaTime,
     getDualSpeakerLines,
@@ -68,9 +70,9 @@ import {
     computeKenBurnsMul,
     computeProgressBarY,
     getSceneInitialMediaAspect,
+    resolve45ScrimState,
     resolvePresetLayout,
     sanitizeAspect,
-    shouldHide45HeadingScrim,
 } from "./videoCardGeometry";
 import { isImageMediaUrl, URDU_SCRIPT_RE } from "@/utils/primitives";
 import { useMediaQuery } from "@/app/admin/hooks/useMediaQuery";
@@ -269,8 +271,15 @@ const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     const show1 = track1ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track1.enabled, draft.scenes);
     const show2 = Boolean(track2ForScene && track2ForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track2ForScene.enabled, draft.scenes));
     if (!show1 && !show2) return null;
-    const hasTr1 = show1 && hasTranslationsInSubtitles(track1.subtitles, draft.scenes, "primary");
-    const hasTr2 = Boolean(show2 && track2 && hasTranslationsInSubtitles(track2.subtitles, draft.scenes, "secondary"));
+    const hasTr1 = show1
+        && hasTranslationsInSubtitles(track1.subtitles, draft.scenes, "primary")
+        && projectSubtitleListToTimeline(draft, track1.subtitles, track1.enabled, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "primary" }).some((c) => Boolean(c.translation?.trim()));
+    const hasTr2 = Boolean(
+        show2
+        && track2
+        && hasTranslationsInSubtitles(track2.subtitles, draft.scenes, "secondary")
+        && projectSubtitleListToTimeline(draft, track2.subtitles, track2.enabled, { minCueDuration: MIN_PROJECTED_CUE_SEC, trackId: "secondary" }).some((c) => Boolean(c.translation?.trim()))
+    );
 
     let mediaTime: number;
     if (customSubSource && activeScene) {
@@ -438,8 +447,9 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
     const resolvedSceneMedia = resolveEffectiveSceneMedia(draft.scenes, activeScene);
     const layout45 = is45 ? compute45FrameLayout(dimensions, getSceneInitialMediaAspect(draft, resolvedSceneMedia, activeScene), cardFraming) : null;
     const topOffsetY = layout45?.topY ?? 0;
-    const headingScrimHidden = shouldHide45HeadingScrim(
+    const scrimState = resolve45ScrimState(
         is45,
+        draft.enableAmbientBlur !== false,
         getVideoHeadingScrim(draft),
         getVideoHeadingPreset(draft, draft.aspectRatio),
         getVideoHeadingOffsetY(draft, draft.aspectRatio),
@@ -460,8 +470,8 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
-                    topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
-                    headingScrimHidden={headingScrimHidden}
+                    topScrimHidden={scrimState.topScrimHidden}
+                    headingScrimHidden={scrimState.headingScrimHidden}
                     animateWordmark={false} wordmarkStartTime={0} logoMotionConfig={logoMotionConfig} exportMotionMask={exportMotionMask} hideSubtitles={true}
                 />
             </div>
@@ -589,7 +599,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     } = useVideoElementSync({
         draft, videoSrc: previewVideoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro, outroAudioCarry: outroAudioCarryActive, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
-        activeCrop, ambientCrop, ambientVisibility, onTimeUpdate, onAspectDetected: handleAspectDetected,
+        activeCrop, ambientCrop, ambientVisibility, liveClock, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });
 
     useEffect(() => {
@@ -839,16 +849,16 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
-                    topScrimHidden={is45 && draft.enableAmbientBlur !== false && topOffsetY > 2}
-                    topScrimRef={topScrimRef}
-                    headingScrimHidden={shouldHide45HeadingScrim(
+                    {...resolve45ScrimState(
                         is45,
+                        draft.enableAmbientBlur !== false,
                         getVideoHeadingScrim(draft),
                         getVideoHeadingPreset(draft, draft.aspectRatio),
                         getVideoHeadingOffsetY(draft, draft.aspectRatio),
                         topOffsetY,
                         layout45?.botInset ?? 0
                     )}
+                    topScrimRef={topScrimRef}
                     headingScrimRef={headingScrimRef}
                     headingLayerRef={headingLayerRef}
                     headingLayerStyle={headingLayerStyle}

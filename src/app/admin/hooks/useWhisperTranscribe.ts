@@ -9,7 +9,7 @@ import { isAbortError } from "../utils/exportStatus";
 import { consumeNdjsonStream } from "../utils/ndjsonStream";
 import { useLatestRef } from "./useTimelinePrimitives";
 
-export interface StartTranscribeOptions {
+interface StartTranscribeOptions {
     language?: TranscribeLanguageMode;
     excludeRanges?: { start: number; end: number }[];
 }
@@ -24,6 +24,44 @@ export interface WhisperTranscribeController {
     startTranscribe: (targetTrack?: SubtitleTrackId, targetSceneId?: string | null, options?: StartTranscribeOptions) => void;
     cancelTranscribe: () => void;
 }
+
+const executeTranscribeRequest = async (opts: {
+    requestBody: Record<string, unknown>;
+    controller: AbortController;
+    scopePrefix: string;
+    onProgress: (stage: string, percent?: number) => void;
+}): Promise<{ ok: true; segments: SubtitleSegment[] } | { ok: false; aborted: boolean; error: string }> => {
+    const { requestBody, controller, scopePrefix, onProgress } = opts;
+    try {
+        const res = await fetch("/api/video/transcribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" },
+            body: JSON.stringify(requestBody),
+            signal: controller.signal,
+        });
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({})) as { error?: string };
+            return { ok: false, aborted: controller.signal.aborted, error: errData.error || `Transcription failed (${res.status})` };
+        }
+        let finalSegments: SubtitleSegment[] | null = null;
+        await consumeNdjsonStream<{ stage?: string; percent?: number; segments?: SubtitleSegment[]; error?: string }>(
+            res,
+            (evt) => {
+                if (controller.signal.aborted) return;
+                if (evt.error) throw new Error(evt.error);
+                if (evt.stage) onProgress(`${scopePrefix}${evt.stage}`, typeof evt.percent === "number" ? evt.percent : undefined);
+                if (evt.segments) finalSegments = evt.segments;
+            },
+            controller.signal
+        );
+        if (controller.signal.aborted) return { ok: false, aborted: true, error: "" };
+        if (finalSegments === null) return { ok: false, aborted: false, error: "Transcription ended without subtitle output." };
+        return { ok: true, segments: finalSegments };
+    } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) return { ok: false, aborted: true, error: "" };
+        return { ok: false, aborted: false, error: err instanceof Error ? err.message : "Transcription failed" };
+    }
+};
 
 /**
  * Monitor-scoped local Whisper transcription controller.
@@ -110,76 +148,51 @@ export function useWhisperTranscribe(
         setErrorMsg(null);
         setNoticeMsg(null);
 
-        void (async () => {
-            try {
-                const res = await fetch("/api/video/transcribe", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json", "Accept": "application/x-ndjson" },
-                    body: JSON.stringify(requestBody),
-                    signal: controller.signal,
-                });
-                if (!res.ok) {
-                    const errData = await res.json().catch(() => ({})) as { error?: string };
-                    throw new Error(errData.error || `Transcription failed (${res.status})`);
-                }
-                let finalSegments: SubtitleSegment[] | null = null;
-                await consumeNdjsonStream<{ stage?: string; percent?: number; segments?: SubtitleSegment[]; error?: string }>(
-                    res,
-                    (evt) => {
-                        if (controller.signal.aborted) return;
-                        if (evt.error) throw new Error(evt.error);
-                        if (evt.stage) {
-                            setProgress((prev) => ({
-                                stage: `${scopePrefix}${evt.stage!}`,
-                                percent: typeof evt.percent === "number" ? evt.percent : (prev?.percent ?? 0),
-                            }));
-                        }
-                        if (evt.segments) finalSegments = evt.segments;
-                    },
-                    controller.signal
-                );
-                if (controller.signal.aborted) return;
-                if (finalSegments === null) throw new Error("Transcription ended without subtitle output.");
-                const resolvedSegments: SubtitleSegment[] = finalSegments;
-
+        void executeTranscribeRequest({
+            requestBody,
+            controller,
+            scopePrefix,
+            onProgress: (stage, percent) => setProgress((prev) => ({ stage, percent: percent ?? (prev?.percent ?? 0) })),
+        }).then((outcome) => {
+            if (!outcome.ok) {
+                if (!outcome.aborted) setErrorMsg(outcome.error);
+            } else if (!controller.signal.aborted) {
+                const resolvedSegments = outcome.segments;
                 const { draft: latestDraft, onChange: commit } = latestRef.current;
-                if (controller.signal.aborted) return;
                 if (resolvedSegments.length === 0 && excludeRanges) {
                     setNoticeMsg("No speech detected outside CC 1 timestamps.");
-                    return;
-                }
-
-                if (targetSceneId) {
+                } else if (targetSceneId) {
                     const liveScenes = latestDraft.scenes || [];
                     const liveIdx = liveScenes.findIndex((s) => s.id === targetSceneId);
                     const liveScene = liveIdx >= 0 ? liveScenes[liveIdx] : undefined;
-                    if (!liveScene || liveScene.mediaUrl !== requestedVideoUrl) return;
-                    const prevSubs = targetTrack === "secondary" ? liveScene.secondarySubtitles : liveScene.subtitles;
-                    const updatedScene = { ...liveScene };
-                    if (targetTrack === "secondary") {
-                        if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
-                        updatedScene.secondarySubtitles = resolvedSegments;
-                    } else {
-                        if (latestDraft.showSubtitles === false) updatedScene.showSubtitles = true;
-                        else if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
-                        updatedScene.subtitles = resolvedSegments;
+                    if (liveScene && liveScene.mediaUrl === requestedVideoUrl) {
+                        const prevSubs = targetTrack === "secondary" ? liveScene.secondarySubtitles : liveScene.subtitles;
+                        const updatedScene = { ...liveScene };
+                        if (targetTrack === "secondary") {
+                            if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
+                            updatedScene.secondarySubtitles = resolvedSegments;
+                        } else {
+                            if (latestDraft.showSubtitles === false) updatedScene.showSubtitles = true;
+                            else if (updatedScene.showSubtitles === false) delete updatedScene.showSubtitles;
+                            updatedScene.subtitles = resolvedSegments;
+                        }
+                        const nextScenes = [...liveScenes];
+                        nextScenes[liveIdx] = updatedScene;
+                        const nextSec = targetTrack === "secondary"
+                            ? (latestDraft.secondarySubtitles
+                                ? { ...latestDraft.secondarySubtitles, enabled: true }
+                                : { ...createSecondarySubtitleTrackFromPrimary(latestDraft, []), hideOnMaster: true })
+                            : latestDraft.secondarySubtitles;
+                        setGeneration((g) => g + 1);
+                        const nextDraft: VideoDraft = {
+                            ...latestDraft,
+                            scenes: nextScenes,
+                            ...(targetTrack === "secondary" && nextSec ? { secondarySubtitles: nextSec } : {}),
+                        };
+                        commit(applyUrduDefaultsIfTransitioned(nextDraft, targetTrack, prevSubs, resolvedSegments));
+                        if (!excludeRanges && resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
                     }
-                    const nextScenes = [...liveScenes];
-                    nextScenes[liveIdx] = updatedScene;
-                    const nextSec = targetTrack === "secondary"
-                        ? (latestDraft.secondarySubtitles
-                            ? { ...latestDraft.secondarySubtitles, enabled: true }
-                            : { ...createSecondarySubtitleTrackFromPrimary(latestDraft, []), hideOnMaster: true })
-                        : latestDraft.secondarySubtitles;
-                    setGeneration((g) => g + 1);
-                    const nextDraft: VideoDraft = {
-                        ...latestDraft,
-                        scenes: nextScenes,
-                        ...(targetTrack === "secondary" && nextSec ? { secondarySubtitles: nextSec } : {}),
-                    };
-                    commit(applyUrduDefaultsIfTransitioned(nextDraft, targetTrack, prevSubs, resolvedSegments));
-                } else {
-                    if (latestDraft.videoUrl !== requestedVideoUrl) return;
+                } else if (latestDraft.videoUrl === requestedVideoUrl) {
                     setGeneration((g) => g + 1);
                     if (targetTrack === "secondary") {
                         const prevSubs = latestDraft.secondarySubtitles?.subtitles;
@@ -191,24 +204,20 @@ export function useWhisperTranscribe(
                         const prevSubs = latestDraft.subtitles;
                         commit(applyUrduDefaultsIfTransitioned({ ...latestDraft, subtitles: resolvedSegments, showSubtitles: true }, targetTrack, prevSubs, resolvedSegments));
                     }
-                }
-                if (!excludeRanges && resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
-            } catch (err) {
-                if (controller.signal.aborted || isAbortError(err)) return;
-                setErrorMsg(err instanceof Error ? err.message : "Transcription failed");
-            } finally {
-                if (!activeRunRef.current || activeRunRef.current.controller === controller) {
-                    activeRunRef.current = null;
-                    setIsTranscribing(false);
-                    setProgress(null);
-                    setElapsedSec(0);
-                    if (controller.signal.aborted) {
-                        setErrorMsg(null);
-                        setNoticeMsg(null);
-                    }
+                    if (!excludeRanges && resolvedSegments.length === 0) setErrorMsg("No speech detected in audio track.");
                 }
             }
-        })();
+            if (!activeRunRef.current || activeRunRef.current.controller === controller) {
+                activeRunRef.current = null;
+                setIsTranscribing(false);
+                setProgress(null);
+                setElapsedSec(0);
+                if (controller.signal.aborted) {
+                    setErrorMsg(null);
+                    setNoticeMsg(null);
+                }
+            }
+        });
     };
 
     return { isTranscribing, progress, elapsedSec, errorMsg, noticeMsg, generation, startTranscribe, cancelTranscribe: resetRunState };

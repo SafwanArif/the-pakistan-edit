@@ -24,6 +24,7 @@ import { SubtitleRowList } from "./SubtitleRowList";
 import { CardTimelineScrubber } from "./CardTimelineScrubber";
 import { SceneMediaOverridePopover } from "./SceneMediaOverridePopover";
 import { useNativePopover } from "./EditorialTools";
+import { SegmentedControl } from "./StudioPrimitives";
 import { ChecklistIcon, CloseIcon, EyeIcon, EyeOffIcon } from "@/components/icons/TPEIcons";
 
 const formatDurationDisplay = (sec: number): string =>
@@ -374,10 +375,17 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
                             onSceneMediaUpload={onSceneMediaUpload}
                         />
                     )}
-                    <div className="tpe-mode-cluster tpe-scene-media-cluster" role="group" aria-label="Scene media mode">
-                        <button type="button" aria-pressed={isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={isVideoMode} onClick={() => { if (!isVideoMode) onUpdateScene(idx, { mediaType: 'video' }); }} title="Loop native video footage">🎬 VIDEO</button>
-                        <button type="button" aria-pressed={!isVideoMode} className="tpe-mode-btn tpe-scene-media-btn" data-active={!isVideoMode} onClick={() => { if (isVideoMode) onUpdateScene(idx, { mediaType: 'image' }); }} title="Kinetic Ken Burns drift (100% to 104% continuous zoom)">🖼️ PHOTO</button>
-                    </div>
+                    <SegmentedControl
+                        ariaLabel="Scene media mode"
+                        value={isVideoMode ? "video" : "image"}
+                        options={[
+                            { value: "video", label: "🎬 VIDEO", title: "Loop native video footage" },
+                            { value: "image", label: "🖼️ PHOTO", title: "Kinetic Ken Burns drift (100% to 104% continuous zoom)" },
+                        ]}
+                        onChange={(mediaType) => onUpdateScene(idx, { mediaType })}
+                        className="tpe-mode-cluster tpe-scene-media-cluster"
+                        buttonClassName="tpe-mode-btn tpe-scene-media-btn"
+                    />
                     {onToggleHide && (
                         <button
                             type="button"
@@ -580,7 +588,7 @@ export const SceneStoryboardCard: React.FC<SceneStoryboardCardProps> = React.mem
     && prev.globalShowSubtitles === next.globalShowSubtitles
     && prev.keyframes === next.keyframes
     && prev.localTime === next.localTime
-    && (prev.currentMediaTime === next.currentMediaTime || (!prev.isSceneActive && !next.isSceneActive && prev.scene.clipStartOffset !== undefined && next.scene.clipStartOffset !== undefined))
+    && (prev.currentMediaTime === next.currentMediaTime || (prev.isPlaying && next.isPlaying) || (!prev.isSceneActive && !next.isSceneActive && prev.scene.clipStartOffset !== undefined && next.scene.clipStartOffset !== undefined))
     && prev.liveClock === next.liveClock
     && prev.isPlaying === next.isPlaying
     && prev.isSubsOpen === next.isSubsOpen

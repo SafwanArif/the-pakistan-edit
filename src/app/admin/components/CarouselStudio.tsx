@@ -12,6 +12,8 @@ import { FocalToolkit } from "./FocalToolkit";
 import { ExportOverlay } from "./ExportOverlay";
 import { SelectionPopover } from "./SelectionPopover";
 
+const loadExportEngine = () => import("../utils/exportEngine");
+
 const CarouselProgressBar: React.FC<{ totalSteps: number; safeStep: number; inert?: boolean; onSelectStep: (step: number) => void }> = ({
     totalSteps, safeStep, inert, onSelectStep,
 }) => (
@@ -59,7 +61,7 @@ export default function CarouselStudio({ mode, onModeChange }: { mode: PostMode;
             return;
         }
         await runExport(async (onStatus, signal) => {
-            const { runExportEngine } = await import("../utils/exportEngine");
+            const { runExportEngine } = await loadExportEngine();
             await runExportEngine(draft, onStatus, signal);
         }, "CAROUSEL_EXPORT_ERROR:");
     };

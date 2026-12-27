@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
+import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 import {
     type DetectedCropRect, evaluateOutroAudioGain, findSceneSpanAtTime, getPausedFrameBias, getSceneMediaSpans, getStandbyReadyTolerance,
     resolveOutroCarryPlayableDur, resolveRationalFps, type VideoDraft, wrapMediaTime, wrapMediaToLoopAnchor, mediaTimeToTimelineTime, type PlaybackSyncProfile,
@@ -44,6 +45,7 @@ interface UseVideoElementSyncOptions {
     activeCrop?: DetectedCropRect;
     ambientCrop?: AmbientCropRect;
     ambientVisibility?: AmbientVisibilityState;
+    liveClock?: LivePlaybackClock;
     onTimeUpdate?: (current: number, duration: number) => void;
     onAspectDetected: (aspect: number) => void;
 }
@@ -79,6 +81,7 @@ export const useVideoElementSync = ({
     activeCrop,
     ambientCrop = DEFAULT_AMBIENT_CROP,
     ambientVisibility = DEFAULT_AMBIENT_VISIBILITY,
+    liveClock,
     onTimeUpdate,
     onAspectDetected,
 }: UseVideoElementSyncOptions) => {
@@ -208,7 +211,7 @@ export const useVideoElementSync = ({
         isOutroTimelineRef.current = isOutro;
         Object.assign(ctxRef.current, {
             draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, outroAudioCarry, playbackMode,
-            playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
+            playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes, liveClock,
         });
         onTimeUpdateRef.current = onTimeUpdate;
 
@@ -308,8 +311,9 @@ export const useVideoElementSync = ({
         const ctx = ctxRef.current;
         const baseVol = computeEffectiveVolume(ctx.draft, currentTimeRef.current);
         const liveDur = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+        const outroT = ctx.liveClock ? ctx.liveClock.getTime() : currentTimeRef.current;
         const targetVol = isOutroTimelineRef.current && ctx.outroAudioCarry
-            ? Math.max(0, Math.min(1, (ctx.draft.volume ?? 1) * evaluateOutroAudioGain(ctx.draft, currentTimeRef.current, liveDur)))
+            ? Math.max(0, Math.min(1, (ctx.draft.volume ?? 1) * evaluateOutroAudioGain(ctx.draft, outroT, liveDur)))
             : baseVol;
         if (video) {
             video.muted = decoupled ? true : effectiveMuted;

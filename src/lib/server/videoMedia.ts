@@ -320,15 +320,16 @@ export const parseFfmpegProgressPercent = (line: string, durationSec: number, ma
     return Number.isFinite(us) && us >= 0 ? clamp(Math.round((us / 1_000_000 / durationSec) * 100), 0, maxPct) : null;
 };
 
-/** Parses live progress (0–100) from whisper.cpp `-pp` stderr lines or `[start --> end]` stdout lines. */
-export const parseWhisperProgressLine = (line: string, durationSec = 0): number | null => {
+/** Parses live progress (0–100) from whisper.cpp `-pp` stderr lines or `[start --> end]` stdout lines (relative to `startOffsetSec` for multi-window chunks). */
+export const parseWhisperProgressLine = (line: string, durationSec = 0, startOffsetSec = 0): number | null => {
     const ppMatch = /progress\s*=\s*(\d{1,3})\s*%/i.exec(line);
     if (ppMatch) return clamp(Number(ppMatch[1]), 0, 100);
     if (durationSec > 0 && Number.isFinite(durationSec)) {
         const tsMatch = /-->\s*(\d{2}):(\d{2}):(\d{2})[.,](\d{3})/.exec(line);
         if (tsMatch) {
             const endSec = Number(tsMatch[1]) * 3600 + Number(tsMatch[2]) * 60 + Number(tsMatch[3]) + Number(tsMatch[4]) / 1000;
-            if (Number.isFinite(endSec) && endSec >= 0) return clamp(Math.round((endSec / durationSec) * 100), 0, 99);
+            const relSec = Math.max(0, endSec - Math.max(0, startOffsetSec));
+            if (Number.isFinite(endSec) && endSec >= 0) return clamp(Math.round((relSec / durationSec) * 100), 0, 99);
         }
     }
     return null;
@@ -565,6 +566,7 @@ export interface ProbedMediaFile {
     startTime: number;
     videoStartTime?: number;
     audioStartTime?: number;
+    hasVideo: boolean;
     hasAudio: boolean;
     copyAudio: boolean;
     mediaInfo: SourceMediaInfo;
@@ -647,7 +649,7 @@ export const probeMediaFile = async (
                 ? false
                 : (audioStream.codec_name === "aac" && initialPadding <= 2048));
 
-        return { probeOk: true, durationSec, startTime, videoStartTime, audioStartTime, hasAudio, copyAudio, mediaInfo };
+        return { probeOk: true, durationSec, startTime, videoStartTime, audioStartTime, hasVideo: Boolean(videoStream), hasAudio, copyAudio, mediaInfo };
     } catch (err) {
         if (options.signal?.aborted) throw err;
         return {
@@ -655,6 +657,7 @@ export const probeMediaFile = async (
             probeError: err instanceof Error ? err.message : "ffprobe failed",
             durationSec: 0,
             startTime: 0,
+            hasVideo: false,
             hasAudio: false,
             copyAudio: false,
             mediaInfo: fallbackMedia,

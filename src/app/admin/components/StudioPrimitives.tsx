@@ -18,6 +18,9 @@ interface SegmentedControlProps<T extends string | number> {
     className?: string;
     buttonClassName?: string;
     disabled?: boolean;
+    disabledTitle?: string;
+    dataLocked?: boolean;
+    title?: string;
     style?: React.CSSProperties;
 }
 
@@ -30,6 +33,9 @@ export function SegmentedControl<T extends string | number>({
     className = "tpe-mode-cluster",
     buttonClassName = "tpe-mode-btn",
     disabled = false,
+    disabledTitle,
+    dataLocked,
+    title,
     style,
 }: SegmentedControlProps<T>) {
     return (
@@ -38,6 +44,8 @@ export function SegmentedControl<T extends string | number>({
             role="group"
             aria-label={ariaLabel}
             data-disabled={disabled || undefined}
+            data-locked={dataLocked || undefined}
+            title={title}
             style={style}
         >
             {options.map((opt) => {
@@ -53,7 +61,7 @@ export function SegmentedControl<T extends string | number>({
                         onClick={() => { if (!btnDisabled && !active) onChange(opt.value); }}
                         className={buttonClassName}
                         data-active={active}
-                        title={opt.title}
+                        title={btnDisabled && disabledTitle ? disabledTitle : opt.title}
                     >
                         {opt.label}
                     </button>

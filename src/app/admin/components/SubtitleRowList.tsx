@@ -2,7 +2,7 @@
 
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { type SubtitleSegment, formatCentisecondTimecode, formatTimecode, parseTimeInput, isDualSpeakerCue, round2 } from "@/types/news";
-import { stopEventPropagation } from "../utils/domUtils";
+import { blurOnSingleLineEnter, stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
 type RowPromptMode = 'time' | 'add' | 'dual';
@@ -162,7 +162,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                             >
                                 <button
                                     type="button"
-                                    aria-expanded={activeMode === 'time'}
+                                    aria-expanded={onUpdateTiming ? activeMode === 'time' : undefined}
                                     onClick={() => {
                                         onSeekMedia(seg.start);
                                         if (onUpdateTiming) togglePrompt(seg.id, 'time');
@@ -194,7 +194,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                     aria-label={`${isMultiline ? "Dual-speaker subtitle" : "Subtitle text"} at ${formatTimecode(seg.start)}`}
                                     value={seg.text}
                                     onChange={(e) => onUpdateText(seg.id, e.target.value)}
-                                    onKeyDown={!isMultiline ? (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur(); } } : undefined}
+                                    onKeyDown={!isMultiline ? blurOnSingleLineEnter : undefined}
                                     className="tpe-sub-text-input"
                                 />
                                 {isAltered && onUndoRow && (
@@ -286,12 +286,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                                         aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
                                         value={seg.translation ?? ""}
                                         onChange={(e) => onUpdateTranslation(seg.id, e.target.value)}
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                                e.preventDefault();
-                                                e.currentTarget.blur();
-                                            }
-                                        }}
+                                        onKeyDown={blurOnSingleLineEnter}
                                         className="tpe-sub-text-input tpe-sub-tr-input"
                                     />
                                     <button

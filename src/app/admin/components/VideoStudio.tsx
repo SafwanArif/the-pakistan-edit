@@ -15,6 +15,8 @@ import { VideoDraftResolver } from "../utils/videoDataAccessors";
 import { ExportOverlay } from "./ExportOverlay";
 import { SelectionPopover } from "./SelectionPopover";
 
+const loadVideoExportEngine = () => import("../utils/videoExportEngine");
+
 interface VideoStudioProps {
     mode: PostMode;
     onModeChange: (mode: PostMode) => void;
@@ -117,7 +119,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const runVideoExport = (kind: 'overlay' | 'mp4') => {
         void runExport(
             async (onStatus, signal) => {
-                const mod = await import("../utils/videoExportEngine");
+                const mod = await loadVideoExportEngine();
                 if (kind === 'overlay') await mod.runVideoOverlayExport(videoDraftRef.current, onStatus, signal);
                 else await mod.runVideoMP4Export(videoDraftRef.current, onStatus, signal);
             },

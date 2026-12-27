@@ -14,6 +14,7 @@ import {
     type VideoDraft,
 } from "@/types/news";
 import { ScrubPillSlider } from "./ScrubPillSlider";
+import { SegmentedControl } from "./StudioPrimitives";
 
 interface MasterGradeDrawerProps {
     draft: VideoDraft;
@@ -86,21 +87,17 @@ export const MasterGradeDrawer: React.FC<MasterGradeDrawerProps> = ({
                         </button>
                     )}
                 </div>
-                <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Colour grade presets">
-                    {VIDEO_GRADE_PRESETS.map((p) => (
-                        <button
-                            key={p.id}
-                            type="button"
-                            aria-pressed={activeGradePreset === p.id}
-                            data-active={activeGradePreset === p.id}
-                            className="tpe-mode-btn"
-                            title={p.title}
-                            onClick={() => onUpdateDraft({ ...draft, gradeGamma: p.gradeGamma, gradeContrast: p.gradeContrast, gradeSaturation: p.gradeSaturation })}
-                        >
-                            {p.label}
-                        </button>
-                    ))}
-                </div>
+                <SegmentedControl
+                    ariaLabel="Colour grade presets"
+                    value={activeGradePreset}
+                    options={VIDEO_GRADE_PRESETS.map((p) => ({ value: p.id, label: p.label, title: p.title }))}
+                    onChange={(id) => {
+                        const preset = VIDEO_GRADE_PRESETS.find((p) => p.id === id);
+                        if (!preset) return;
+                        onUpdateDraft({ ...draft, gradeGamma: preset.gradeGamma, gradeContrast: preset.gradeContrast, gradeSaturation: preset.gradeSaturation });
+                    }}
+                    className="tpe-nested-action-row tpe-nested-capsule"
+                />
                 <div className="tpe-master-sliders-grid">
                     <ScrubPillSlider
                         label="MIDTONES"
@@ -147,28 +144,20 @@ export const MasterGradeDrawer: React.FC<MasterGradeDrawerProps> = ({
                                 {sharpenStatusText}
                             </span>
                         </div>
-                        <div className="tpe-nested-action-row tpe-nested-capsule" role="group" aria-label="Resolution-aware sharpen mode">
-                            <button
-                                type="button"
-                                aria-pressed={sharpenMode === "off"}
-                                data-active={sharpenMode === "off"}
-                                className="tpe-mode-btn"
-                                title="Keep source sharpness untouched"
-                                onClick={() => onUpdateDraft({ ...draft, gradeSharpenMode: "off", gradeSharpen: 0 })}
-                            >
-                                OFF
-                            </button>
-                            <button
-                                type="button"
-                                aria-pressed={sharpenMode === "auto"}
-                                data-active={sharpenMode === "auto"}
-                                className="tpe-mode-btn"
-                                title="Per-clip CAS sharpening: 4K: 0% · 1080p: 22% · 720p: 35% + denoise · ≤480p: 45% + denoise"
-                                onClick={() => onUpdateDraft({ ...draft, gradeSharpenMode: "auto" })}
-                            >
-                                AUTO
-                            </button>
-                        </div>
+                        <SegmentedControl
+                            ariaLabel="Resolution-aware sharpen mode"
+                            value={sharpenMode}
+                            options={[
+                                { value: "off", label: "OFF", title: "Keep source sharpness untouched" },
+                                { value: "auto", label: "AUTO", title: "Per-clip CAS sharpening: 4K: 0% · 1080p: 22% · 720p: 35% + denoise · ≤480p: 45% + denoise" },
+                            ]}
+                            onChange={(mode) => onUpdateDraft(
+                                mode === "off"
+                                    ? { ...draft, gradeSharpenMode: "off", gradeSharpen: 0 }
+                                    : { ...draft, gradeSharpenMode: "auto" }
+                            )}
+                            className="tpe-nested-action-row tpe-nested-capsule"
+                        />
                         <ScrubPillSlider
                             label="DETAIL"
                             value={resolvedSharpen.pct}

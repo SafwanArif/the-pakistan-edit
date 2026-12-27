@@ -14,6 +14,7 @@ import { useLiveClockEffect } from "../hooks/useTimelinePrimitives";
 import { setTextFast, stopEventPropagation } from "../utils/domUtils";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { useNativePopover } from "./EditorialTools";
+import { SegmentedControl } from "./StudioPrimitives";
 
 interface SceneHeadingTimingPopoverProps {
     scene: TimelineScene;
@@ -160,28 +161,15 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
                     <>
                         <div className="tpe-row-between tpe-heading-timing-head">
                             <span className="tpe-kicker">HEADING TIMING</span>
-                            <div className="tpe-mode-cluster" role="group" aria-label="Heading timing mode">
-                                <button
-                                    type="button"
-                                    aria-pressed={!timing.isTimed}
-                                    onClick={setFullCard}
-                                    className="tpe-mode-btn"
-                                    data-active={!timing.isTimed}
-                                    title="Keep headline & subheading visible for the full card"
-                                >
-                                    FULL CARD
-                                </button>
-                                <button
-                                    type="button"
-                                    aria-pressed={timing.isTimed}
-                                    onClick={setTimedDefault}
-                                    className="tpe-mode-btn"
-                                    data-active={timing.isTimed}
-                                    title="Set custom IN / OUT times within this card"
-                                >
-                                    TIMED
-                                </button>
-                            </div>
+                            <SegmentedControl
+                                ariaLabel="Heading timing mode"
+                                value={timing.isTimed ? "timed" : "full"}
+                                options={[
+                                    { value: "full", label: "FULL CARD", title: "Keep headline & subheading visible for the full card" },
+                                    { value: "timed", label: "TIMED", title: "Set custom IN / OUT times within this card" },
+                                ]}
+                                onChange={(mode) => { if (mode === "full") setFullCard(); else setTimedDefault(); }}
+                            />
                         </div>
 
                         <div className="tpe-flex-row tpe-heading-timing-presets" role="group" aria-label="Quick heading OUT presets">
@@ -305,21 +293,12 @@ export const SceneHeadingTimingPopover: React.FC<SceneHeadingTimingPopoverProps>
 
                         <div className="tpe-row-between tpe-heading-timing-row">
                             <span className="tpe-heading-timing-label">MOTION</span>
-                            <div className="tpe-mode-cluster" role="group" aria-label="Heading transition style">
-                                {HEADING_TRANSITION_OPTIONS.map((opt) => (
-                                    <button
-                                        key={opt.id}
-                                        type="button"
-                                        aria-pressed={timing.style === opt.id}
-                                        onClick={() => onUpdate({ headingTransition: opt.id === "lift" ? undefined : opt.id })}
-                                        className="tpe-mode-btn"
-                                        data-active={timing.style === opt.id}
-                                        title={opt.title}
-                                    >
-                                        {opt.label}
-                                    </button>
-                                ))}
-                            </div>
+                            <SegmentedControl
+                                ariaLabel="Heading transition style"
+                                value={timing.style}
+                                options={HEADING_TRANSITION_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label, title: opt.title }))}
+                                onChange={(id) => onUpdate({ headingTransition: id === "lift" ? undefined : id })}
+                            />
                         </div>
                     </>
                 )}

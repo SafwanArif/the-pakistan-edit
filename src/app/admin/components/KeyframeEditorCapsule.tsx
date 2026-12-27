@@ -6,6 +6,19 @@ import { downloadKeyframesJsonFile, parseKeyframesJson } from "@/utils/videoKeyf
 import { useNativePopover } from "./EditorialTools";
 import { FramingControlTrio, KeyDiamondGlyph, KeyframeTimeChip, SnapCap } from "./FramingToolbarPrimitives";
 
+const readAndParseKeyframeFile = async (
+    file: File,
+    aspectRatio: VideoDraft["aspectRatio"],
+    maxDuration: number
+): Promise<ReturnType<typeof parseKeyframesJson> | { ok: false; error: string }> => {
+    try {
+        const raw = await file.text();
+        return parseKeyframesJson(raw, { aspectRatio, maxDuration });
+    } catch {
+        return { ok: false, error: "Unable to read keyframe .JSON file." };
+    }
+};
+
 const SNAP_MODE_OPTIONS = [
     { label: 'SNAP', val: 1, title: 'Instant angle snap with independent PRE & POST states' },
     { label: 'GLIDE', val: 0, title: 'Smooth continuous camera glide through keyframe' },
@@ -74,21 +87,15 @@ export const KeyframeEditorCapsule: React.FC<KeyframeEditorCapsuleProps> = ({
         const input = e.currentTarget;
         const file = input.files?.[0];
         if (!file) return;
-        try {
-            const raw = await file.text();
-            const parsed = parseKeyframesJson(raw, { aspectRatio: draft.aspectRatio, maxDuration: duration });
-            if (!parsed.ok) {
-                setImportStatus({ error: parsed.error });
-                return;
-            }
-            onImportKeyframes(parsed.keyframes);
-            const warn = parsed.warnings[0] ? ` (${parsed.warnings[0]})` : "";
-            setImportStatus({ notice: `Imported ${parsed.keyframes.length} keyframe${parsed.keyframes.length === 1 ? "" : "s"}${warn}` });
-        } catch {
-            setImportStatus({ error: "Unable to read keyframe .JSON file." });
-        } finally {
-            input.value = "";
+        const parsed = await readAndParseKeyframeFile(file, draft.aspectRatio, duration);
+        input.value = "";
+        if (!parsed.ok) {
+            setImportStatus({ error: parsed.error });
+            return;
         }
+        onImportKeyframes(parsed.keyframes);
+        const warn = parsed.warnings[0] ? ` (${parsed.warnings[0]})` : "";
+        setImportStatus({ notice: `Imported ${parsed.keyframes.length} keyframe${parsed.keyframes.length === 1 ? "" : "s"}${warn}` });
     };
 
     const hiddenFileInput = (

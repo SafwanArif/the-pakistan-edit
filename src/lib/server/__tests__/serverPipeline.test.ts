@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -665,8 +665,9 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
             await expect(reader.cancel("abort scrub")).resolves.toBeUndefined();
             await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
 
-            await new Promise((r) => setTimeout(r, 40));
-            expect(fs.existsSync(tmpFile)).toBe(false);
+            await vi.waitFor(() => {
+                expect(fs.existsSync(tmpFile)).toBe(false);
+            });
         } finally {
             await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         }

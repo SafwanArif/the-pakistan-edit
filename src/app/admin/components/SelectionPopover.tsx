@@ -19,6 +19,13 @@ interface SelectionPopoverProps {
     onUpdateField: (fieldId: string, newVal: string) => void;
 }
 
+const showPopoverSafe = (el: (HTMLDivElement & { showPopover?: () => void }) | null) => {
+    if (!el) return;
+    try {
+        if (!el.matches(":popover-open")) el.showPopover?.();
+    } catch { /* ignore unsupported popover API in tests */ }
+};
+
 /** Detached formatting toolbar using native top-layer popover API. */
 export const SelectionPopover: React.FC<SelectionPopoverProps> = ({ onUpdateField }) => {
     const { selection } = useEditorialSelection();
@@ -27,11 +34,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({ onUpdateFiel
     const isVisible = Boolean(selection && selection.fieldId !== "category" && selection.fieldId !== "video-category");
 
     useLayoutEffect(() => {
-        const el = popoverRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
-        if (!el || !isVisible) return;
-        try {
-            if (!el.matches(":popover-open")) el.showPopover?.();
-        } catch { /* ignore unsupported popover API in tests */ }
+        if (isVisible) showPopoverSafe(popoverRef.current);
     }, [isVisible]);
 
     if (!isVisible || !selection) return null;

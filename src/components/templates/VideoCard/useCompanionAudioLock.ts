@@ -2,6 +2,7 @@
 
 import { useRef, useState, type RefObject } from "react";
 import { wrapMediaTime, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
+import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 import { isAbortError } from "@/app/admin/utils/exportStatus";
 import { clampMediaTarget } from "./dualDeckHelpers";
 import { computeEffectiveVolume } from "./videoCardGeometry";
@@ -36,6 +37,7 @@ export interface VideoSyncRuntimeCtx {
     effectiveMuted: boolean;
     useStandbyDeck: boolean;
     keyframeTimes?: number[];
+    liveClock?: LivePlaybackClock;
 }
 
 interface UseCompanionAudioLockOptions {
@@ -178,6 +180,9 @@ export const useCompanionAudioLock = ({
         unlockPromiseRef.current = p;
     };
 
+    const getCtxDuration = (el: HTMLMediaElement | null, fallback?: HTMLMediaElement | null): number =>
+        getSafeDuration(el, fallback, ctxRef.current.draft);
+
     const syncCompanionAudioToTime = (targetMediaTime: number, shouldPause: boolean, toleranceSec = 0.045) => {
         const audio = companionAudioRef.current;
         if (!audio || !isDecoupledActive()) return;
@@ -188,7 +193,7 @@ export const useCompanionAudioLock = ({
         }
         audio.playbackRate = 1;
         if (audio.readyState >= 1) {
-            const clamped = clampMediaTarget(targetMediaTime, getSafeDuration(audio, getActiveVideo()));
+            const clamped = clampMediaTarget(targetMediaTime, getCtxDuration(audio, getActiveVideo()));
             if (Math.abs(audio.currentTime - clamped) > toleranceSec) safeSetMediaTime(audio, clamped);
         }
     };
@@ -196,7 +201,7 @@ export const useCompanionAudioLock = ({
     const handleCompanionAudioLoadedMetadata = () => {
         const audio = companionAudioRef.current;
         if (!audio || !isDecoupledActive() || engineStateRef.current === 'playing' || engineStateRef.current === 'priming') return;
-        syncCompanionAudioToTime(wrapMediaTime(ctxRef.current.draft, currentTimeRef.current, getSafeDuration(getActiveVideo(), audio)), true);
+        syncCompanionAudioToTime(wrapMediaTime(ctxRef.current.draft, currentTimeRef.current, getCtxDuration(getActiveVideo(), audio)), true);
     };
 
     /** Signal-scoped buffering & drift monitor: auto-cleans on `signal.abort` (`A2`, `A4`). */
@@ -215,7 +220,7 @@ export const useCompanionAudioLock = ({
                 return;
             }
             if (engineStateRef.current === 'buffering' && video.readyState >= 3 && !video.seeking && !video.paused) {
-                const audioDur = getSafeDuration(audio, video);
+                const audioDur = getCtxDuration(audio, video);
                 if (audio.ended && video.currentTime >= audioDur - 0.08) {
                     engineStateRef.current = 'playing';
                     return;

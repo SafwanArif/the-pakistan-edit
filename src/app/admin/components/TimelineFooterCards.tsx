@@ -4,7 +4,7 @@ import React, { useId, useRef } from "react";
 import { clamp, MAX_OUTRO_DURATION_SEC, MIN_OUTRO_DURATION_SEC, type VideoDraft } from "@/types/news";
 import { resolveOutroAudioFadeSec } from "@/utils/sceneTransitions";
 import { ChecklistIcon, CloseIcon } from "@/components/icons/TPEIcons";
-import { isInteractiveTarget, stopEventPropagation } from "../utils/domUtils";
+import { blurOnEnter, isInteractiveTarget, stopEventPropagation } from "../utils/domUtils";
 import { useNativePopover } from "./EditorialTools";
 import { OutroChecklistPopover } from "./SceneChecklistPopover";
 import { ScrubPillSlider } from "./ScrubPillSlider";
@@ -59,7 +59,7 @@ const OutroMetaFieldRow: React.FC<{
                     title={title}
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+                    onKeyDown={blurOnEnter}
                     className="tpe-outro-meta-input"
                 />
                 <button

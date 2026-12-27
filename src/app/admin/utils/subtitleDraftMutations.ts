@@ -159,30 +159,24 @@ export const insertAdjacentCue = (
     return { inserted, nextSegments };
 };
 
-/** Splits a single cue into a dual-speaker cue, returning the original for row undo history. */
+/** Splits a single cue into a dual-speaker cue. */
 export const splitCueDualAt = (
     segments: SubtitleSegment[],
     id: string
-): { original: SubtitleSegment; nextSegments: SubtitleSegment[] } | null => {
+): SubtitleSegment[] | null => {
     const idx = segments.findIndex((s) => s.id === id);
     if (idx < 0) return null;
-    const original = segments[idx]!;
-    const split = splitCueToDualSpeaker(original);
-    return { original, nextSegments: [...segments.slice(0, idx), split, ...segments.slice(idx + 1)] };
+    const split = splitCueToDualSpeaker(segments[idx]!);
+    return [...segments.slice(0, idx), split, ...segments.slice(idx + 1)];
 };
 
-/** Combines a cue with its immediate successor, returning both originals for row undo history. */
+/** Combines a cue with its immediate successor. */
 export const combineCueWithNext = (
     segments: SubtitleSegment[],
     id: string,
     combine: (a: SubtitleSegment, b: SubtitleSegment) => SubtitleSegment
-): { originals: [SubtitleSegment, SubtitleSegment]; nextSegments: SubtitleSegment[] } | null => {
+): SubtitleSegment[] | null => {
     const idx = segments.findIndex((s) => s.id === id);
     if (idx < 0 || idx + 1 >= segments.length) return null;
-    const first = segments[idx]!;
-    const second = segments[idx + 1]!;
-    return {
-        originals: [first, second],
-        nextSegments: [...segments.slice(0, idx), combine(first, second), ...segments.slice(idx + 2)],
-    };
+    return [...segments.slice(0, idx), combine(segments[idx]!, segments[idx + 1]!), ...segments.slice(idx + 2)];
 };

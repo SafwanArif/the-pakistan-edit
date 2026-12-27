@@ -639,14 +639,6 @@ export function buildSceneFilterStages(ctx: SceneFilterContext): { filters: stri
     return { filters, vMap: `[v_sc_${i}]`, aMap: `[${aLabel}]` };
 }
 
-/** True when a multi-pass looped scene needs an `[a_loop_src_i]` audio concat pad. */
-export const shouldAllocateLoopAudioPad = (opts: {
-    hasAudio: boolean;
-    exportAudioVol: number;
-    sceneMuted?: boolean;
-    carryOutroFromThisScene: boolean;
-}): boolean => Boolean(opts.hasAudio && opts.exportAudioVol > 0 && !opts.sceneMuted && !opts.carryOutroFromThisScene);
-
 const isValidSprite = (m: unknown): m is SpriteTrackMeta => {
     const s = m as Partial<SpriteTrackMeta> | null | undefined;
     return Boolean(

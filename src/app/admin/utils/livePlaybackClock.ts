@@ -11,8 +11,6 @@ type LivePlaybackListener = (frame: Readonly<LivePlaybackFrame>) => void;
 
 export interface LivePlaybackClock {
     emit: (time: number, zoom?: number, posX?: number, posY?: number, isLetterbox?: boolean, panY?: number) => void;
-    /** Updates the latest playback timestamp without dispatching subscriber notifications. */
-    setTime: (time: number) => void;
     subscribe: (listener: LivePlaybackListener) => () => void;
     getTime: () => number;
     getFrame: () => Readonly<LivePlaybackFrame>;
@@ -36,15 +34,6 @@ export const createLivePlaybackClock = (initialTime = 0): LivePlaybackClock => {
             frame.panY = panY;
             frame.isLetterbox = isLetterbox;
             for (const fn of listeners) fn(frame);
-        },
-        setTime(time) {
-            if (!Number.isFinite(time)) return;
-            frame.time = Math.max(0, time);
-            frame.zoom = undefined;
-            frame.posX = undefined;
-            frame.posY = undefined;
-            frame.panY = undefined;
-            frame.isLetterbox = undefined;
         },
         subscribe(listener) {
             listeners.add(listener);

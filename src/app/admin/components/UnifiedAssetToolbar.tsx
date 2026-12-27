@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import type { Draft } from "@/types/carousel";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
-import { blurOnEnter, isSafeMediaUrl } from "../utils/domUtils";
-import { AssetPopoverTray, ImageCreditToolbar, SocialIconBar, SourcePrefixToolbar } from "./EditorialTools";
+import { isSafeMediaUrl } from "../utils/domUtils";
+import { AssetPopoverTray, CreditSourceMetaBlock, ImageCreditToolbar, SourcePrefixToolbar } from "./EditorialTools";
 
 interface UnifiedAssetToolbarProps {
     step: number;
@@ -19,7 +19,6 @@ interface UnifiedAssetToolbarProps {
 export const UnifiedAssetToolbar: React.FC<UnifiedAssetToolbarProps> = ({
     step, draft, onChange, onUpload, onLink, onClear,
 }) => {
-    const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("source");
     const hasOverride = !!draft.slideAssets?.[step]?.image || (step === 1 && !!draft.image);
 
     const handleSubmitLink = (raw: string): boolean => {
@@ -71,51 +70,28 @@ export const UnifiedAssetToolbar: React.FC<UnifiedAssetToolbarProps> = ({
                 const creditPrefix = effectiveAsset.creditPrefix || "PHOTO:";
                 const sourceName = step !== 1 ? String(DraftResolver.get(sourceFieldId, draft) ?? '') : '';
                 const sourcePrefix = step !== 1 ? String(DraftResolver.get(sourcePrefixFieldId, draft) || "SOURCE:") : "SOURCE:";
-                const targetIsSource = step !== 1 && (activeMetaField === "source" || !hasEffectiveImage);
                 return (
-                    <div className="tpe-flex-col tpe-asset-tray-meta">
-                        {hasEffectiveImage && (
-                            <div className="tpe-source-row-wrapper">
-                                <ImageCreditToolbar prefix={creditPrefix} onPrefixChange={(p) => onChange(DraftResolver.set(creditPrefixFieldId, p, draft))} />
-                                <input
-                                    id={`input-${creditFieldId}`}
-                                    aria-label="Image credit"
-                                    dir="auto"
-                                    enterKeyHint="done"
-                                    autoCapitalize="words"
-                                    className="tpe-input-field tpe-uppercase"
-                                    placeholder="CREDIT"
-                                    value={imageCredit}
-                                    onFocus={() => setActiveMetaField("credit")}
-                                    onChange={(e) => onChange(DraftResolver.set(creditFieldId, e.target.value, draft))}
-                                    onKeyDown={blurOnEnter}
-                                />
-                            </div>
-                        )}
-                        {step !== 1 && (
-                            <div className="tpe-source-row-wrapper">
-                                <SourcePrefixToolbar prefix={sourcePrefix} onPrefixChange={(p) => onChange(DraftResolver.set(sourcePrefixFieldId, p, draft))} />
-                                <input
-                                    id={`input-${sourceFieldId}`}
-                                    aria-label="Source name"
-                                    dir="auto"
-                                    enterKeyHint="done"
-                                    autoCapitalize="words"
-                                    className="tpe-input-field tpe-uppercase"
-                                    placeholder="SOURCE"
-                                    value={sourceName}
-                                    onFocus={() => setActiveMetaField("source")}
-                                    onChange={(e) => onChange(DraftResolver.set(sourceFieldId, e.target.value, draft))}
-                                    onKeyDown={blurOnEnter}
-                                />
-                            </div>
-                        )}
-                        <SocialIconBar
-                            fieldId={targetIsSource ? sourceFieldId : creditFieldId}
-                            value={targetIsSource ? sourceName : imageCredit}
-                            onUpdate={(v) => onChange(DraftResolver.set(targetIsSource ? sourceFieldId : creditFieldId, v, draft))}
-                        />
-                    </div>
+                    <CreditSourceMetaBlock
+                        defaultActiveField={step !== 1 ? "source" : "credit"}
+                        creditRow={hasEffectiveImage ? {
+                            prefixControl: <ImageCreditToolbar prefix={creditPrefix} onPrefixChange={(p) => onChange(DraftResolver.set(creditPrefixFieldId, p, draft))} />,
+                            fieldId: creditFieldId,
+                            ariaLabel: "Image credit",
+                            placeholder: "CREDIT",
+                            value: imageCredit,
+                            uppercase: true,
+                            onChange: (v) => onChange(DraftResolver.set(creditFieldId, v, draft)),
+                        } : undefined}
+                        sourceRow={step !== 1 ? {
+                            prefixControl: <SourcePrefixToolbar prefix={sourcePrefix} onPrefixChange={(p) => onChange(DraftResolver.set(sourcePrefixFieldId, p, draft))} />,
+                            fieldId: sourceFieldId,
+                            ariaLabel: "Source name",
+                            placeholder: "SOURCE",
+                            value: sourceName,
+                            uppercase: true,
+                            onChange: (v) => onChange(DraftResolver.set(sourceFieldId, v, draft)),
+                        } : undefined}
+                    />
                 );
             }}
         />

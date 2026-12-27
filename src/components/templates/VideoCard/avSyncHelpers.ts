@@ -1,12 +1,12 @@
 /**
  * Pure playback/seek synchronization decision helpers for `useVideoElementSync`.
- * Keeps the single-coordinator state machine, boundary cuts, keyframe scrubbing,
- * and audio-master video-follower lock math directly unit-testable.
+ * Keeps the single-coordinator state machine, boundary cuts, and keyframe scrubbing
+ * directly unit-testable.
  */
-import { clamp, findAdjacentVisibleSpan, findSceneSpanAtTime, getBoundaryCutLookahead, getSceneMediaSpans, getTimelineStructure, resolveEffectiveSceneMedia, resolveRationalFps, type PlaybackSyncProfile, type VideoDraft } from "@/types/news";
+import { findAdjacentVisibleSpan, findSceneSpanAtTime, getBoundaryCutLookahead, getSceneMediaSpans, getTimelineStructure, resolveEffectiveSceneMedia, resolveOutroCarryPlayableDur, resolveRationalFps, type VideoDraft } from "@/types/news";
 import { findNearestKeyframe } from "@/app/admin/utils/clientMediaInspector";
 
-/** Explicit single-source playback engine state shared across `useVideoElementSync`, `useCompanionAudioLock`, and `useSmoothFramingLoop`. */
+/** Explicit single-source playback engine state shared across `useVideoElementSync` and `useSmoothFramingLoop`. */
 export type PlaybackEngineState = 'idle' | 'seeking' | 'priming' | 'playing' | 'buffering';
 
 type PlaybackSyncAction = 'outro' | 'scrub' | 'pause-seek' | 'start-play' | 'explicit-play-seek' | 'noop';
@@ -93,10 +93,10 @@ export const resolveBoundaryCut = (
     return null;
 };
 
-/** `canplay` priming ceiling: 350ms desktop HTTP 206 vs 2500ms mobile/`blob:` long-GOP decoders. */
-export const getCanPlayTimeoutMs = (isMobileOrBlob: boolean): number => (isMobileOrBlob ? 2500 : 350);
+/** `canplay` priming ceiling: 350ms desktop HTTP 206 vs 2500ms compact/touch long-GOP decoders. */
+export const getCanPlayTimeoutMs = (isCompactOrTouch: boolean): number => (isCompactOrTouch ? 2500 : 350);
 
-/** Active-drag mobile/`blob:` scrub throttle interval (ms) to avoid backlogging long-GOP hardware decoders. */
+/** Active-drag compact/touch scrub throttle interval (ms) to avoid backlogging long-GOP hardware decoders. */
 export const MOBILE_SCRUB_THROTTLE_MS = 100;
 
 /** Snaps active drag targets onto the nearest parsed IDR keyframe (`stss`) when long-GOP keyframe scrubbing is enabled. */
@@ -109,60 +109,14 @@ export const resolveScrubSeekTarget = (
     return useKeyframeSnap ? (findNearestKeyframe(keyframeTimes, safe) ?? safe) : safe;
 };
 
-const VIDEO_FOLLOW_DEADBAND_SEC = 0.05;
-const VIDEO_FOLLOW_HARD_SNAP_SEC = 0.5;
-export const AUDIO_MASTER_GRACE_MS = 150;
-export const VIDEO_FOLLOW_RATE_INTERVAL_MS = 180;
-export const VIDEO_FOLLOW_SNAP_COOLDOWN_MS = 1500;
-
-interface VideoFollowAdjustment {
-    mode: 'hold' | 'pull' | 'snap-audio';
-    videoPlaybackRate: number;
-    targetAudioTime?: number;
-    driftSec: number;
-}
-
-/** Computes muted `<video>` tracking against `<audio>`: hold `<= 50ms`, rate-pull `50–500ms`, relock `> 500ms`. */
-export const computeVideoToAudioClockAdjustment = (
-    videoFrameTimeSec: number,
-    audioMasterTimeSec: number
-): VideoFollowAdjustment => {
-    if (!Number.isFinite(videoFrameTimeSec) || !Number.isFinite(audioMasterTimeSec)) {
-        return { mode: 'hold', videoPlaybackRate: 1, driftSec: 0 };
-    }
-    const videoDriftSec = videoFrameTimeSec - audioMasterTimeSec;
-    const absDrift = Math.abs(videoDriftSec);
-    if (absDrift <= VIDEO_FOLLOW_DEADBAND_SEC) return { mode: 'hold', videoPlaybackRate: 1, driftSec: videoDriftSec };
-    if (absDrift <= VIDEO_FOLLOW_HARD_SNAP_SEC) {
-        return { mode: 'pull', videoPlaybackRate: Math.round(clamp(1 - videoDriftSec * 0.85, 0.8, 1.25) * 1000) / 1000, driftSec: videoDriftSec };
-    }
-    return { mode: 'snap-audio', videoPlaybackRate: 1, targetAudioTime: Math.max(0, videoFrameTimeSec), driftSec: videoDriftSec };
+/** Returns `true` when Outro audio carry has reached the carrying clip's natural EOF. */
+export const hasOutroCarryReachedEof = (
+    draft: VideoDraft,
+    timelineTime: number,
+    liveVideoDuration?: number
+): boolean => {
+    const spans = getSceneMediaSpans(draft.scenes || []);
+    const scenesEnd = findSceneSpanAtTime(spans, Number.POSITIVE_INFINITY)?.end ?? 0;
+    const playableDur = resolveOutroCarryPlayableDur(draft, undefined, liveVideoDuration);
+    return timelineTime >= scenesEnd + playableDur - 0.02;
 };
-
-export interface AvSyncDiagSnapshot {
-    profile: PlaybackSyncProfile;
-    companionAudioActive: boolean;
-    companionAudioFallback: boolean;
-    lastAudioDriftMs: number;
-    lastSeekTargetSec: number;
-    lastSeekDurationMs: number;
-    readyStateAtPlay: number;
-    audioReadyStateAtPlay: number;
-    videoBufferingPauses: number;
-    audioSnaps: number;
-    lastError: string | null;
-}
-
-export const createInitialAvSyncDiag = (): AvSyncDiagSnapshot => ({
-    profile: 'standard',
-    companionAudioActive: false,
-    companionAudioFallback: false,
-    lastAudioDriftMs: 0,
-    lastSeekTargetSec: 0,
-    lastSeekDurationMs: 0,
-    readyStateAtPlay: 0,
-    audioReadyStateAtPlay: 0,
-    videoBufferingPauses: 0,
-    audioSnaps: 0,
-    lastError: null,
-});

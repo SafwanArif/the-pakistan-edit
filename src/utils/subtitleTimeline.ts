@@ -93,6 +93,27 @@ export const resolveCustomSceneMediaSlices = (
     return buildWrappedMediaSlices(timelineStart, duration, wrappedStart, mediaDuration, loopAnchor);
 };
 
+/** Resolves the active subtitle cue and its mapped media clock at `timelineTime` for both preview and playback clock. */
+export const resolveActiveSubtitleAtTime = (
+    draft: VideoDraft,
+    timelineTime: number,
+    activeScene: TimelineScene | null | undefined,
+    sceneIndex: number,
+    isOutro: boolean,
+    bounds?: readonly { start: number; end: number }[]
+): { subtitles: readonly SubtitleSegment[]; mediaTime: number; cue: SubtitleSegment | undefined } | null => {
+    if (isOutro || !activeScene) return null;
+    const customSubSource = isCustomVideoScene(activeScene)
+        ? activeScene
+        : resolveHookLinkedScene(draft.scenes, activeScene);
+    const subtitles = customSubSource ? (customSubSource.subtitles || []) : (draft.subtitles || []);
+    if (!subtitles.length || !shouldShowSceneSubtitles(activeScene, draft.showSubtitles !== false, draft.scenes)) return null;
+    const mediaTime = customSubSource
+        ? getSceneLocalMediaTime({ ...activeScene, mediaDuration: customSubSource.mediaDuration }, timelineTime, bounds?.[sceneIndex]?.start ?? 0)
+        : wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft));
+    return { subtitles, mediaTime, cue: findSubtitleAtMediaTime(subtitles, mediaTime) };
+};
+
 /** Maps timeline seconds to a custom uploaded video card's own local media clock (`00:00 -> clip end`). */
 export const getSceneLocalMediaTime = (
     scene: Pick<TimelineScene, "clipStartOffset" | "mediaDuration">,

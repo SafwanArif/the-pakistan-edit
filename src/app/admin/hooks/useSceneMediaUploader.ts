@@ -2,10 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { getSceneRoleLabel, type TimelineScene, type VideoDraft } from "@/types/news";
-import { revokeBlobUrl } from "@/utils/idUtils";
 import { isAbortError } from "../utils/exportStatus";
-import { canUseServerIngest, deleteServerCachedVideo } from "../utils/serverCapabilities";
-import { uploadWithTelemetry } from "../utils/videoIngestHelpers";
+import { deleteServerCachedVideo, readFileAsDataUrl, uploadMediaToIngest } from "../utils/videoIngestHelpers";
 
 interface RunSceneUploadArgs {
     file: File;
@@ -13,7 +11,6 @@ interface RunSceneUploadArgs {
     sceneLabel: string;
     controller: AbortController;
     isStaleSession: () => boolean;
-    assignLocalBlob: (mediaType: "image" | "video") => void;
     updateSceneById: (sceneId: string, patch: Partial<TimelineScene>) => boolean;
     setStage: (stage: string) => void;
     setWarning: (msg: string) => void;
@@ -22,15 +19,9 @@ interface RunSceneUploadArgs {
 
 const runSceneVideoUpload = async (args: RunSceneUploadArgs): Promise<void> => {
     try {
-        if (!(await canUseServerIngest())) {
-            args.setWarning("Local studio server offline — restart npm run dev to upload scene video.");
-            args.onCleanup();
-            return;
-        }
-        const formData = new FormData();
-        formData.append("file", args.file, args.file.name);
-        const { url, duration, mediaInfo } = await uploadWithTelemetry(
-            formData,
+        const { url, duration, mediaInfo } = await uploadMediaToIngest(
+            args.file,
+            args.file.name,
             (stage) => {
                 if (!args.controller.signal.aborted && !args.isStaleSession()) {
                     args.setStage(`${args.sceneLabel} · ${stage}`);
@@ -48,7 +39,8 @@ const runSceneVideoUpload = async (args: RunSceneUploadArgs): Promise<void> => {
         }
     } catch (err) {
         if (args.controller.signal.aborted || args.isStaleSession() || isAbortError(err)) return;
-        args.setWarning(`Local studio server offline — restart npm run dev to upload ${args.file.name}.`);
+        const msg = err instanceof Error && err.message ? err.message : `Local studio server offline — restart npm run dev to upload ${args.file.name}.`;
+        args.setWarning(msg);
     } finally {
         args.onCleanup();
     }
@@ -62,7 +54,7 @@ interface UseSceneMediaUploaderOptions {
     onSceneIngestStatusChange?: (status: string | null) => void;
 }
 
-/** Manages per-scene abortable media uploads with session isolation and local blob fallback. */
+/** Manages per-scene abortable video uploads and persistent data-URL photo uploads with session isolation. */
 export function useSceneMediaUploader({
     draftRef,
     projectSessionId,
@@ -128,18 +120,32 @@ export function useSceneMediaUploader({
         syncSceneIngestStatus();
         setSceneUploadWarning(null);
 
-        const assignLocalBlob = (mediaType: "image" | "video") => {
-            if (isStaleSession()) return;
-            const url = URL.createObjectURL(file);
-            if (!updateSceneById(targetSceneId, { mediaUrl: url, mediaType, mediaName: file.name })) revokeBlobUrl(url);
+        const controller = new AbortController();
+        ingestAbortsRef.current.set(targetSceneId, controller);
+        const cleanup = () => {
+            if (ingestAbortsRef.current.get(targetSceneId) === controller) {
+                ingestAbortsRef.current.delete(targetSceneId);
+                sceneIngestStagesRef.current.delete(targetSceneId);
+                syncSceneIngestStatus();
+            }
         };
+
         if (file.type.startsWith("image/")) {
-            assignLocalBlob("image");
+            try {
+                const dataUrl = await readFileAsDataUrl(file, controller.signal);
+                if (!controller.signal.aborted && !isStaleSession()) {
+                    updateSceneById(targetSceneId, { mediaUrl: dataUrl, mediaType: "image", mediaName: file.name });
+                }
+            } catch (err) {
+                if (!controller.signal.aborted && !isStaleSession() && !isAbortError(err)) {
+                    setSceneUploadWarning(err instanceof Error && err.message ? err.message : `Failed to load ${file.name}.`);
+                }
+            } finally {
+                cleanup();
+            }
             return;
         }
 
-        const controller = new AbortController();
-        ingestAbortsRef.current.set(targetSceneId, controller);
         sceneIngestStagesRef.current.set(targetSceneId, `${sceneLabel} · PREPARING UPLOAD STREAM...`);
         syncSceneIngestStatus();
 
@@ -149,20 +155,13 @@ export function useSceneMediaUploader({
             sceneLabel,
             controller,
             isStaleSession,
-            assignLocalBlob,
             updateSceneById,
             setStage: (stage) => {
                 sceneIngestStagesRef.current.set(targetSceneId, stage);
                 syncSceneIngestStatus();
             },
             setWarning: setSceneUploadWarning,
-            onCleanup: () => {
-                if (ingestAbortsRef.current.get(targetSceneId) === controller) {
-                    ingestAbortsRef.current.delete(targetSceneId);
-                    sceneIngestStagesRef.current.delete(targetSceneId);
-                    syncSceneIngestStatus();
-                }
-            },
+            onCleanup: cleanup,
         });
     }, [draftRef, projectSessionIdRef, syncSceneIngestStatus, updateSceneById]);
 

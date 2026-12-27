@@ -9,7 +9,7 @@ export type { VideoAspectRatio } from "../config/omnichannel";
 // ---------------------------------------------------------------------------
 
 export type VideoHeadlinePreset = "bottom" | "center" | "top";
-export type PlaybackSyncProfile = "standard" | "keyframe-scrub" | "decoupled-audio-lock";
+export type PlaybackSyncProfile = "standard" | "keyframe-scrub";
 export type SubtitleFontId = "plus-jakarta" | "onest" | "dm-sans" | "geist" | "noto-nastaliq" | "noto-arabic";
 export type SubtitleBackdropId = "pill" | "glass" | "shadow" | "none";
 export type SubtitlePosition = "bottom" | "middle" | "high";
@@ -61,7 +61,6 @@ export interface CropEdgeTrim {
     right?: number;
 }
 
-export const CROP_DETECT_VERSION = 2;
 export const LONG_GOP_PROXY_THRESHOLD_SEC = 4;
 
 export interface SourceMediaInfo {
@@ -73,7 +72,6 @@ export interface SourceMediaInfo {
     hasPreviewProxy?: boolean;
     fileSize?: number;
     detectedCrop?: DetectedCropRect;
-    cropDetectVersion?: number;
 }
 
 export interface TimelineScene {
@@ -83,7 +81,7 @@ export interface TimelineScene {
     sourceName?: string; creditName?: string; clipStartOffset?: number; exportLoopAnchorOffset?: number; hookSourceSceneId?: string;
     fadeOut?: boolean; fadeOutPreset?: FadePresetMode; fadeIn?: boolean; fadeInPreset?: FadePresetMode;
     headingStart?: number; headingEnd?: number; headingTransition?: HeadingTransitionStyle;
-    showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean; hidden?: boolean;
+    showSubtitles?: boolean; shareHookText?: boolean; muteAudio?: boolean; hidden?: boolean; hookFaceVerified?: boolean;
     subtitles?: SubtitleSegment[];
 }
 

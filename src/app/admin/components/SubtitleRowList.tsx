@@ -5,12 +5,7 @@ import { type SubtitleSegment, formatCentisecondTimecode, formatTimecode, parseT
 import { blurOnSingleLineEnter, stopEventPropagation } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 
-type RowPromptMode = 'time' | 'add' | 'dual';
-
-export interface SubtitleDeletedNotice {
-    index: number;
-    segment: SubtitleSegment;
-}
+type RowPromptMode = 'time' | 'actions';
 
 interface SubtitleRowListProps {
     segments: SubtitleSegment[];
@@ -24,11 +19,6 @@ interface SubtitleRowListProps {
     onInsertAdjacent?: (id: string, position: 'above' | 'below') => void;
     onSplitDual?: (id: string) => void;
     onMergeDual?: (id: string) => void;
-    alteredIds?: ReadonlySet<string>;
-    onUndoRow?: (id: string) => void;
-    deletedNotice?: SubtitleDeletedNotice | null;
-    onUndoDelete?: () => void;
-    onDismissDelete?: () => void;
     focusRowId?: string | null;
     onDidFocusRow?: () => void;
     searchMatchIds?: ReadonlySet<string>;
@@ -66,9 +56,9 @@ const InlineTimeInput: React.FC<{
     );
 };
 
-/** Compact scrollable list of editable subtitle rows with inline timing, join/insert, dual-speaker, and undo controls. */
+/** Compact scrollable list of editable subtitle rows with inline timing, translation, and consolidated `⋯` actions. */
 export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
-    segments, onUpdateText, onUpdateTranslation, onUpdateTiming, onRemoveSeg, onSeekMedia, onToggleSpeaker, onJoinNext, onInsertAdjacent, onSplitDual, onMergeDual, alteredIds, onUndoRow, deletedNotice, onUndoDelete, onDismissDelete, focusRowId, onDidFocusRow, searchMatchIds, activeSearchRowId, searchScrollNonce,
+    segments, onUpdateText, onUpdateTranslation, onUpdateTiming, onRemoveSeg, onSeekMedia, onToggleSpeaker, onJoinNext, onInsertAdjacent, onSplitDual, onMergeDual, focusRowId, onDidFocusRow, searchMatchIds, activeSearchRowId, searchScrollNonce,
 }) => {
     const [rowPrompt, setRowPrompt] = useState<{ id: string; mode: RowPromptMode } | null>(null);
     const [openTrIds, setOpenTrIds] = useState<Record<string, boolean>>({});
@@ -117,23 +107,6 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
     const togglePrompt = (id: string, mode: RowPromptMode) =>
         setRowPrompt((prev) => (prev?.id === id && prev.mode === mode ? null : { id, mode }));
 
-    const renderDeletedRow = () => deletedNotice && (
-        <div key={`deleted-${deletedNotice.segment.id}`} className="tpe-flex-row tpe-sub-row tpe-sub-deleted-row" role="status">
-            <span className="tpe-tabular-nums tpe-sub-time-btn">{formatTimecode(deletedNotice.segment.start)}</span>
-            <span dir="auto" className="tpe-sub-deleted-text">Removed &ldquo;<bdi dir="auto">{deletedNotice.segment.text}</bdi>&rdquo;</span>
-            {onUndoDelete && (
-                <button type="button" onClick={onUndoDelete} className="tpe-mode-btn tpe-sub-undo-btn" title="Restore removed subtitle line">
-                    ↶ UNDO
-                </button>
-            )}
-            {onDismissDelete && (
-                <button type="button" aria-label="Dismiss removed notice" onClick={onDismissDelete} className="tpe-asset-btn tpe-icon-btn tpe-sub-del-btn" title="Dismiss">
-                    ×
-                </button>
-            )}
-        </div>
-    );
-
     return (
         <div ref={listRef} onClick={stopEventPropagation} className="tpe-sub-list">
             {segments.map((seg, idx) => {
@@ -141,9 +114,7 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                 const isMultiline = isDual || seg.text.includes('\n');
                 const nextSeg = segments[idx + 1];
                 const canJoinNext = Boolean(nextSeg && !isDual && !isDualSpeakerCue(nextSeg.text));
-                const showAddBtn = Boolean(onInsertAdjacent || (canJoinNext && onJoinNext));
-                const showDualBtn = Boolean(!isDual && (onSplitDual || (canJoinNext && onMergeDual)));
-                const isAltered = Boolean(alteredIds?.has(seg.id));
+                const hasRowActions = Boolean(onInsertAdjacent || (canJoinNext && onJoinNext) || (!isDual && (onSplitDual || (canJoinNext && onMergeDual))));
                 const isSearchMatch = Boolean(searchMatchIds?.has(seg.id));
                 const isSearchCurrent = activeSearchRowId === seg.id;
                 const activeMode = rowPrompt?.id === seg.id ? rowPrompt.mode : null;
@@ -151,207 +122,174 @@ export const SubtitleRowList: React.FC<SubtitleRowListProps> = ({
                 const hasTranslation = Boolean(seg.translation && seg.translation.length > 0);
                 const showTrRow = Boolean(onUpdateTranslation && (hasTranslation || openTrIds[seg.id]));
                 return (
-                    <React.Fragment key={seg.id}>
-                        {deletedNotice && deletedNotice.index === idx && renderDeletedRow()}
-                        <div data-sub-row={seg.id} className="tpe-flex-col tpe-sub-row-wrap">
-                            <div
-                                className="tpe-flex-row tpe-sub-row"
-                                data-altered={isAltered}
-                                data-search-match={isSearchMatch}
-                                data-search-current={isSearchCurrent}
+                    <div key={seg.id} data-sub-row={seg.id} className="tpe-flex-col tpe-sub-row-wrap">
+                        <div
+                            className="tpe-flex-row tpe-sub-row"
+                            data-search-match={isSearchMatch}
+                            data-search-current={isSearchCurrent}
+                        >
+                            <button
+                                type="button"
+                                aria-expanded={onUpdateTiming ? activeMode === 'time' : undefined}
+                                onClick={() => {
+                                    onSeekMedia(seg.start);
+                                    if (onUpdateTiming) togglePrompt(seg.id, 'time');
+                                }}
+                                className="tpe-tabular-nums tpe-sub-time-btn"
+                                data-active={activeMode === 'time'}
+                                title={onUpdateTiming ? `Jump to ${formatCentisecondTimecode(seg.start)} & adjust IN/OUT timing` : `Jump to ${formatCentisecondTimecode(seg.start)}`}
                             >
+                                {formatCentisecondTimecode(seg.start)}
+                            </button>
+                            {onToggleSpeaker && !isDual && (
                                 <button
                                     type="button"
-                                    aria-expanded={onUpdateTiming ? activeMode === 'time' : undefined}
+                                    onClick={() => onToggleSpeaker(seg.id)}
+                                    className="tpe-mode-btn tpe-sub-speaker-btn"
+                                    data-speaker={speaker}
+                                    title={`Speaker ${speaker} — click to switch S1 / S2`}
+                                    aria-label={`Switch speaker at ${formatTimecode(seg.start)} (currently S${speaker})`}
+                                >
+                                    S{speaker}
+                                </button>
+                            )}
+                            <textarea
+                                dir="auto"
+                                rows={isMultiline ? 2 : 1}
+                                enterKeyHint={isMultiline ? "enter" : "done"}
+                                autoCapitalize="sentences"
+                                spellCheck={true}
+                                aria-label={`${isMultiline ? "Dual-speaker subtitle" : "Subtitle text"} at ${formatTimecode(seg.start)}`}
+                                placeholder={hasTranslation ? "Main line (leave blank for TR-only)..." : undefined}
+                                value={seg.text}
+                                onChange={(e) => onUpdateText(seg.id, e.target.value)}
+                                onKeyDown={!isMultiline ? blurOnSingleLineEnter : undefined}
+                                className="tpe-sub-text-input"
+                            />
+                            {onUpdateTranslation && (
+                                <button
+                                    type="button"
+                                    aria-expanded={showTrRow}
                                     onClick={() => {
-                                        onSeekMedia(seg.start);
-                                        if (onUpdateTiming) togglePrompt(seg.id, 'time');
-                                    }}
-                                    className="tpe-tabular-nums tpe-sub-time-btn"
-                                    data-active={activeMode === 'time'}
-                                    title={onUpdateTiming ? `Jump to ${formatCentisecondTimecode(seg.start)} & adjust IN/OUT timing` : `Jump to ${formatCentisecondTimecode(seg.start)}`}
-                                >
-                                    {formatCentisecondTimecode(seg.start)}
-                                </button>
-                                {onToggleSpeaker && !isDual && (
-                                    <button
-                                        type="button"
-                                        onClick={() => onToggleSpeaker(seg.id)}
-                                        className="tpe-mode-btn tpe-sub-speaker-btn"
-                                        data-speaker={speaker}
-                                        title={`Speaker ${speaker} — click to switch S1 / S2`}
-                                        aria-label={`Switch speaker at ${formatTimecode(seg.start)} (currently S${speaker})`}
-                                    >
-                                        S{speaker}
-                                    </button>
-                                )}
-                                <textarea
-                                    dir="auto"
-                                    rows={isMultiline ? 2 : 1}
-                                    enterKeyHint={isMultiline ? "enter" : "done"}
-                                    autoCapitalize="sentences"
-                                    spellCheck={true}
-                                    aria-label={`${isMultiline ? "Dual-speaker subtitle" : "Subtitle text"} at ${formatTimecode(seg.start)}`}
-                                    placeholder={hasTranslation ? "Main line (leave blank for TR-only)..." : undefined}
-                                    value={seg.text}
-                                    onChange={(e) => onUpdateText(seg.id, e.target.value)}
-                                    onKeyDown={!isMultiline ? blurOnSingleLineEnter : undefined}
-                                    className="tpe-sub-text-input"
-                                />
-                                {isAltered && onUndoRow && (
-                                    <button
-                                        type="button"
-                                        onClick={() => { setRowPrompt(null); onUndoRow(seg.id); }}
-                                        className="tpe-mode-btn tpe-sub-undo-btn"
-                                        title="Undo combine or split on this line"
-                                        aria-label={`Undo alteration at ${formatTimecode(seg.start)}`}
-                                    >
-                                        ↶
-                                    </button>
-                                )}
-                                {onUpdateTranslation && (
-                                    <button
-                                        type="button"
-                                        aria-expanded={showTrRow}
-                                        onClick={() => {
-                                            if (showTrRow && !hasTranslation) {
-                                                setOpenTrIds((prev) => {
-                                                    const next = { ...prev };
-                                                    delete next[seg.id];
-                                                    return next;
-                                                });
-                                            } else if (!showTrRow) {
-                                                pendingFocusTrIdRef.current = seg.id;
-                                                setOpenTrIds((prev) => ({ ...prev, [seg.id]: true }));
-                                            } else {
-                                                const el = listRef.current?.querySelector<HTMLTextAreaElement>(`[data-sub-row="${CSS.escape(seg.id)}"] .tpe-sub-tr-input`);
-                                                el?.focus();
-                                                el?.scrollIntoView({ block: 'nearest' });
-                                            }
-                                        }}
-                                        className="tpe-mode-btn tpe-sub-pair-btn"
-                                        data-active={showTrRow}
-                                        title={hasTranslation ? "Focus English translation below this line" : "Add English translation directly underneath this line"}
-                                        aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
-                                    >
-                                        TR
-                                    </button>
-                                )}
-                                {showAddBtn && (
-                                    <button
-                                        type="button"
-                                        aria-expanded={activeMode === 'add'}
-                                        onClick={() => togglePrompt(seg.id, 'add')}
-                                        className="tpe-mode-btn tpe-sub-pair-btn"
-                                        data-active={activeMode === 'add'}
-                                        title="Add line above/below or join with next line"
-                                        aria-label={`Add or join subtitle at ${formatTimecode(seg.start)}`}
-                                    >
-                                        +
-                                    </button>
-                                )}
-                                {showDualBtn && (
-                                    <button
-                                        type="button"
-                                        aria-expanded={activeMode === 'dual'}
-                                        onClick={() => togglePrompt(seg.id, 'dual')}
-                                        className="tpe-mode-btn tpe-sub-pair-btn"
-                                        data-active={activeMode === 'dual'}
-                                        title="Dual-speaker: split this line or pair with next line (- / -)"
-                                        aria-label={`Dual speaker options at ${formatTimecode(seg.start)}`}
-                                    >
-                                        -/-
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    aria-label="Delete subtitle line"
-                                    onClick={() => { setRowPrompt(null); handleRemoveSeg(seg.id); }}
-                                    className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn tpe-sub-del-btn"
-                                    title="Delete subtitle line"
-                                >
-                                    ×
-                                </button>
-                            </div>
-
-                            {showTrRow && onUpdateTranslation && (
-                                <div className="tpe-flex-row tpe-sub-tr-row">
-                                    <span className="tpe-sub-tr-badge" aria-hidden="true">TR</span>
-                                    <textarea
-                                        dir="auto"
-                                        rows={seg.translation?.includes('\n') ? 2 : 1}
-                                        enterKeyHint="done"
-                                        autoCapitalize="sentences"
-                                        spellCheck={true}
-                                        placeholder="English translation..."
-                                        aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
-                                        value={seg.translation ?? ""}
-                                        onChange={(e) => onUpdateTranslation(seg.id, e.target.value)}
-                                        onKeyDown={blurOnSingleLineEnter}
-                                        className="tpe-sub-text-input tpe-sub-tr-input"
-                                    />
-                                    <button
-                                        type="button"
-                                        aria-label="Remove translation line"
-                                        title="Remove translation line"
-                                        onClick={() => {
-                                            if (hasTranslation) onUpdateTranslation(seg.id, "");
+                                        if (showTrRow && !hasTranslation) {
                                             setOpenTrIds((prev) => {
                                                 const next = { ...prev };
                                                 delete next[seg.id];
                                                 return next;
                                             });
-                                        }}
-                                        className="tpe-asset-btn tpe-icon-btn tpe-sub-del-btn"
-                                    >
-                                        ×
-                                    </button>
-                                </div>
-                            )}
-
-                            {activeMode && (activeMode !== 'time' || onUpdateTiming) && (activeMode !== 'dual' || showDualBtn) && (activeMode !== 'add' || showAddBtn) && (
-                                <div
-                                    className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar"
-                                    role="region"
-                                    aria-label={activeMode === 'time' ? `Timing for ${formatTimecode(seg.start)}` : activeMode === 'add' ? "Add or join subtitle options" : "Dual speaker options"}
+                                        } else if (!showTrRow) {
+                                            pendingFocusTrIdRef.current = seg.id;
+                                            setOpenTrIds((prev) => ({ ...prev, [seg.id]: true }));
+                                        } else {
+                                            const el = listRef.current?.querySelector<HTMLTextAreaElement>(`[data-sub-row="${CSS.escape(seg.id)}"] .tpe-sub-tr-input`);
+                                            el?.focus();
+                                            el?.scrollIntoView({ block: 'nearest' });
+                                        }
+                                    }}
+                                    className="tpe-mode-btn tpe-sub-pair-btn"
+                                    data-active={showTrRow}
+                                    title={hasTranslation ? "Focus English translation below this line" : "Add English translation directly underneath this line"}
+                                    aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
                                 >
-                                    {activeMode === 'time' && onUpdateTiming && (
-                                        <>
-                                            <InlineTimeInput label="IN" value={seg.start} onCommit={(v) => onUpdateTiming(seg.id, 'start', v)} />
-                                            <InlineTimeInput label="OUT" value={seg.end} onCommit={(v) => onUpdateTiming(seg.id, 'end', v)} />
-                                        </>
-                                    )}
-                                    {activeMode === 'add' && (
-                                        <>
-                                            {canJoinNext && onJoinNext && (
-                                                <button type="button" onClick={() => { setRowPrompt(null); onJoinNext(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">JOIN NEXT</button>
-                                            )}
-                                            {onInsertAdjacent && (
-                                                <>
-                                                    <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'above'); }} className="tpe-mode-btn tpe-sub-util-btn">+ ABOVE</button>
-                                                    <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'below'); }} className="tpe-mode-btn tpe-sub-util-btn">+ BELOW</button>
-                                                </>
-                                            )}
-                                        </>
-                                    )}
-                                    {activeMode === 'dual' && (
-                                        <>
-                                            {onSplitDual && (
-                                                <button type="button" onClick={() => { setRowPrompt(null); onSplitDual(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">SPLIT LINE</button>
-                                            )}
-                                            {canJoinNext && onMergeDual && (
-                                                <button type="button" onClick={() => { setRowPrompt(null); onMergeDual(seg.id); }} className="tpe-mode-btn tpe-sub-util-btn">PAIR NEXT</button>
-                                            )}
-                                        </>
-                                    )}
-                                    <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label={activeMode === 'time' ? "Close timing controls" : "Cancel"}>×</button>
-                                </div>
+                                    TR
+                                </button>
                             )}
+                            {hasRowActions && (
+                                <button
+                                    type="button"
+                                    aria-expanded={activeMode === 'actions'}
+                                    onClick={() => togglePrompt(seg.id, 'actions')}
+                                    className="tpe-mode-btn tpe-sub-pair-btn"
+                                    data-active={activeMode === 'actions'}
+                                    title="Insert line, join with next, or split/pair dual speaker"
+                                    aria-label={`More actions for subtitle at ${formatTimecode(seg.start)}`}
+                                >
+                                    ⋯
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                aria-label="Delete subtitle line"
+                                onClick={() => { setRowPrompt(null); handleRemoveSeg(seg.id); }}
+                                className="tpe-asset-btn tpe-asset-btn-danger tpe-icon-btn tpe-sub-del-btn"
+                                title="Delete subtitle line"
+                            >
+                                ×
+                            </button>
                         </div>
-                    </React.Fragment>
+
+                        {showTrRow && onUpdateTranslation && (
+                            <div className="tpe-flex-row tpe-sub-tr-row">
+                                <span className="tpe-sub-tr-badge" aria-hidden="true">TR</span>
+                                <textarea
+                                    dir="auto"
+                                    rows={seg.translation?.includes('\n') ? 2 : 1}
+                                    enterKeyHint="done"
+                                    autoCapitalize="sentences"
+                                    spellCheck={true}
+                                    placeholder="English translation..."
+                                    aria-label={`Translation for subtitle at ${formatTimecode(seg.start)}`}
+                                    value={seg.translation ?? ""}
+                                    onChange={(e) => onUpdateTranslation(seg.id, e.target.value)}
+                                    onKeyDown={blurOnSingleLineEnter}
+                                    className="tpe-sub-text-input tpe-sub-tr-input"
+                                />
+                                <button
+                                    type="button"
+                                    aria-label="Remove translation line"
+                                    title="Remove translation line"
+                                    onClick={() => {
+                                        if (hasTranslation) onUpdateTranslation(seg.id, "");
+                                        setOpenTrIds((prev) => {
+                                            const next = { ...prev };
+                                            delete next[seg.id];
+                                            return next;
+                                        });
+                                    }}
+                                    className="tpe-asset-btn tpe-icon-btn tpe-sub-del-btn"
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        )}
+
+                        {activeMode && (activeMode !== 'time' || onUpdateTiming) && (activeMode !== 'actions' || hasRowActions) && (
+                            <div
+                                className="tpe-flex-row tpe-inset-box tpe-sub-inline-bar"
+                                role="region"
+                                aria-label={activeMode === 'time' ? `Timing for ${formatTimecode(seg.start)}` : "Subtitle row actions"}
+                            >
+                                {activeMode === 'time' && onUpdateTiming && (
+                                    <>
+                                        <InlineTimeInput label="IN" value={seg.start} onCommit={(v) => onUpdateTiming(seg.id, 'start', v)} />
+                                        <InlineTimeInput label="OUT" value={seg.end} onCommit={(v) => onUpdateTiming(seg.id, 'end', v)} />
+                                    </>
+                                )}
+                                {activeMode === 'actions' && (
+                                    <>
+                                        {onInsertAdjacent && (
+                                            <>
+                                                <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'above'); }} className="tpe-mode-btn tpe-sub-util-btn">+ ABOVE</button>
+                                                <button type="button" onClick={() => { setRowPrompt(null); onInsertAdjacent(seg.id, 'below'); }} className="tpe-mode-btn tpe-sub-util-btn">+ BELOW</button>
+                                            </>
+                                        )}
+                                        {canJoinNext && onJoinNext && (
+                                            <button type="button" onClick={() => { setRowPrompt(null); onJoinNext(seg.id); }} className="tpe-mode-btn tpe-sub-review-accept">JOIN NEXT</button>
+                                        )}
+                                        {!isDual && onSplitDual && (
+                                            <button type="button" onClick={() => { setRowPrompt(null); onSplitDual(seg.id); }} className="tpe-mode-btn tpe-sub-util-btn">SPLIT DUAL</button>
+                                        )}
+                                        {!isDual && canJoinNext && onMergeDual && (
+                                            <button type="button" onClick={() => { setRowPrompt(null); onMergeDual(seg.id); }} className="tpe-mode-btn tpe-sub-util-btn">PAIR DUAL</button>
+                                        )}
+                                    </>
+                                )}
+                                <button type="button" onClick={() => setRowPrompt(null)} className="tpe-mode-btn tpe-sub-util-btn" aria-label={activeMode === 'time' ? "Close timing controls" : "Cancel"}>×</button>
+                            </div>
+                        )}
+                    </div>
                 );
             })}
-            {deletedNotice && deletedNotice.index >= segments.length && renderDeletedRow()}
         </div>
     );
 };

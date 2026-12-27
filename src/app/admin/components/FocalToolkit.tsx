@@ -4,10 +4,10 @@ import React, { useEffect, useEffectEvent } from "react";
 import { HEADING_SCRIM_OPTIONS, resolveHeadingScrim, type Draft } from "@/types/carousel";
 import { clamp } from "@/utils/primitives";
 import { DraftResolver, getEffectiveSlideAsset } from "../utils/carouselDataAccessors";
-import { FocalSlider } from "./FocalSlider";
+import { ScrubPillSlider } from "./ScrubPillSlider";
 import { useNativePopover } from "./EditorialTools";
-import { SegmentedControl } from "./StudioPrimitives";
-import { UndoIcon, RedoIcon, FitWidthIcon, CoverGridIcon, FitHeightIcon } from "@/components/icons/TPEIcons";
+import { HistoryStepButtons, SegmentedControl } from "./StudioPrimitives";
+import { FitWidthIcon, CoverGridIcon, FitHeightIcon } from "@/components/icons/TPEIcons";
 
 const SNAP_MODES = ['height', 'width', 'grid'] as const;
 const SNAP_MODE_LABELS: Record<(typeof SNAP_MODES)[number], string> = {
@@ -99,15 +99,15 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
         <div className="tpe-flex-col tpe-focal-hud">
             {/* CONTEXTUAL HUD ROW */}
             <div className="tpe-flex-row tpe-focal-hud-row">
-                <button
-                    type="button"
-                    onClick={undo}
-                    disabled={!canUndo}
-                    className="tpe-hud-toggle tpe-focal-hud-icon-btn"
-                    aria-label="Undo"
-                >
-                    <UndoIcon />
-                </button>
+                <HistoryStepButtons
+                    canUndo={canUndo}
+                    canRedo={canRedo}
+                    onUndo={undo}
+                    onRedo={redo}
+                    ariaLabel="Carousel undo and redo"
+                    className="tpe-flex-row"
+                    buttonClassName="tpe-hud-toggle tpe-focal-hud-icon-btn"
+                />
 
                 {currentStep >= 3 && (
                     <button type="button" onClick={handleAddAngle} className="tpe-hud-toggle tpe-focal-hud-step-btn" aria-label="Add Angle">
@@ -141,16 +141,6 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                         -
                     </button>
                 )}
-
-                <button
-                    type="button"
-                    aria-label="Redo"
-                    onClick={redo}
-                    disabled={!canRedo}
-                    className="tpe-hud-toggle tpe-focal-hud-icon-btn"
-                >
-                    <RedoIcon />
-                </button>
             </div>
 
             <div
@@ -165,10 +155,10 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
             >
                 {hudPop.open && hasImage && (
                     <div className="tpe-hud-grid">
-                        <FocalSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} defaultValue={100} field="imageZoom" unit="%" resetKey={`${currentStep}:${asset.imageZoom ?? 100}`} onChange={handleSliderChange} />
-                        <FocalSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} defaultValue={50} field="imagePosX" resetKey={`${currentStep}:${asset.imagePosX ?? 50}`} onChange={handleSliderChange} />
-                        <FocalSlider label="PAN Y" min={0} max={100} value={asset.imagePosY ?? 50} defaultValue={50} field="imagePosY" resetKey={`${currentStep}:${asset.imagePosY ?? 50}`} onChange={handleSliderChange} />
-                        <FocalSlider label="PAN Y (FB)" min={0} max={100} value={asset.imagePosY_Square ?? asset.imagePosY ?? 50} defaultValue={50} field="imagePosY_Square" resetKey={`${currentStep}:${asset.imagePosY_Square ?? asset.imagePosY ?? 50}`} onChange={handleSliderChange} />
+                        <ScrubPillSlider label="ZOOM" min={10} max={800} value={asset.imageZoom ?? 100} defaultValue={100} unit="%" width="100%" resetKey={`${currentStep}:zoom`} onChange={(v) => handleSliderChange("imageZoom", v, 10, 800)} />
+                        <ScrubPillSlider label="PAN X" min={0} max={100} value={asset.imagePosX ?? 50} defaultValue={50} unit="%" width="100%" resetKey={`${currentStep}:posX`} onChange={(v) => handleSliderChange("imagePosX", v, 0, 100)} />
+                        <ScrubPillSlider label="PAN Y" min={0} max={100} value={asset.imagePosY ?? 50} defaultValue={50} unit="%" width="100%" resetKey={`${currentStep}:posY`} onChange={(v) => handleSliderChange("imagePosY", v, 0, 100)} />
+                        <ScrubPillSlider label="PAN Y (FB)" min={0} max={100} value={asset.imagePosY_Square ?? asset.imagePosY ?? 50} defaultValue={50} unit="%" width="100%" resetKey={`${currentStep}:posY_Sq`} onChange={(v) => handleSliderChange("imagePosY_Square", v, 0, 100)} />
 
                         <div className="tpe-flex-row tpe-focal-snap-wrap">
                             <button
@@ -184,7 +174,7 @@ export const FocalToolkit: React.FC<FocalToolkitProps> = ({
                         </div>
 
                         <div className="tpe-focal-scrim-wrap" role="group" aria-label="Slide scrim intensity">
-                            <span className="tpe-focal-slider-label">SCRIM</span>
+                            <span className="tpe-kicker">SCRIM</span>
                             <SegmentedControl
                                 ariaLabel="Slide scrim intensity"
                                 value={currentScrim}

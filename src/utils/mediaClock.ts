@@ -214,19 +214,30 @@ export const quantizeToFrame = (sec: number, fps: RationalFps, sourceFrameIndex?
     return frameToTime(timeToFrame(safeTime, fps, "nearest"), fps);
 };
 
-/** Steps `sec` by `deltaFrames` on the true VFR PTS index or exact rational CFR frame grid. */
-export const stepFrame = (
+/** Steps `sec` by `deltaFrames` on the true VFR PTS index or exact rational CFR frame grid, returning both frame index and time. */
+export const stepFrameWithIndex = (
     sec: number,
     deltaFrames: number,
     fps: RationalFps,
     sourceFrameIndex?: SourceFrameIndex
-): number => {
+): { index: number; time: number } => {
     const safeTime = Math.max(0, Number.isFinite(sec) ? sec : 0);
     const safeDelta = Number.isFinite(deltaFrames) ? Math.trunc(deltaFrames) : 0;
-    if (safeDelta === 0) return quantizeToFrame(safeTime, fps, sourceFrameIndex);
 
     if (sourceFrameIndex && !sourceFrameIndex.cfr && sourceFrameIndex.pts.length > 0) {
         const pts = sourceFrameIndex.pts;
+        if (safeDelta === 0) {
+            let lo = 0;
+            let hi = pts.length - 1;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (pts[mid]! < safeTime) lo = mid + 1;
+                else hi = mid;
+            }
+            const prevIdx = lo > 0 ? lo - 1 : lo;
+            const index = Math.abs(pts[prevIdx]! - safeTime) <= Math.abs(pts[lo]! - safeTime) ? prevIdx : lo;
+            return { index, time: Math.max(0, pts[index]!) };
+        }
         let lo = 0;
         let hi = pts.length - 1;
         let anchor = safeDelta > 0 ? -1 : pts.length;
@@ -240,12 +251,23 @@ export const stepFrame = (
                 else lo = mid + 1;
             }
         }
-        return Math.max(0, pts[clampNum(anchor + safeDelta, 0, pts.length - 1)]!);
+        const index = clampNum(anchor + safeDelta, 0, pts.length - 1);
+        return { index, time: Math.max(0, pts[index]!) };
     }
 
-    const baseFrame = safeDelta > 0 ? timeToFrame(safeTime, fps, "floor") : timeToFrame(safeTime, fps, "ceil");
-    return frameToTime(Math.max(0, baseFrame + safeDelta), fps);
+    const index = safeDelta === 0
+        ? timeToFrame(safeTime, fps, "nearest")
+        : Math.max(0, (safeDelta > 0 ? timeToFrame(safeTime, fps, "floor") : timeToFrame(safeTime, fps, "ceil")) + safeDelta);
+    return { index, time: frameToTime(index, fps) };
 };
+
+/** Steps `sec` by `deltaFrames` on the true VFR PTS index or exact rational CFR frame grid. */
+export const stepFrame = (
+    sec: number,
+    deltaFrames: number,
+    fps: RationalFps,
+    sourceFrameIndex?: SourceFrameIndex
+): number => stepFrameWithIndex(sec, deltaFrames, fps, sourceFrameIndex).time;
 
 /** Steps `sec` by `deltaUnits` of `1 / divisor` native video frames (default `¼` frame) on an exact rational grid. */
 export const stepSubFrame = (

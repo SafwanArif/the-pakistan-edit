@@ -12,18 +12,15 @@ import { makeSceneFilterCtx } from "@/test/fixtures";
 import {
     buildIngestFfmpegArgs,
     buildPreviewProxyFfmpegArgs,
-    buildSpeechChunksFromSilence,
     buildWhisperLanguageFlags,
     classifyFrameTimestamps,
     computeExportVbvCeiling,
     createByteLimitTransform,
     createFileWebStream,
     parseCropdetectBoxes,
-    parseFfmpegSilences,
     parseFfmpegProgressPercent,
     parseWhisperProgressLine,
     probeMediaFile,
-    probeMp4EditListPreroll,
     resolveDetectedLetterboxCrop,
     resolveWhisperDtwPreset,
     selectWhisperModelFilename,
@@ -46,7 +43,6 @@ import {
     buildSceneFilterStages,
     buildVideoGradeFilter,
     isValidWordmarkMeta,
-    shouldAllocateLoopAudioPad,
 } from "@/lib/server/ffmpegSceneGraph";
 import { GET as proxyAssetGet } from "@/app/api/proxy/asset/route";
 import { GET as healthGet } from "@/app/api/health/route";
@@ -511,7 +507,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
             ], { timeoutMs: 20_000 });
             await spawnExec("ffmpeg", ["-y", "-v", "error", "-ss", "3", "-i", src, "-c", "copy", cut], { timeoutMs: 20_000 });
 
-            const preroll = await probeMp4EditListPreroll(cut);
+            const preroll = await probeMediaFile(cut, { checkPreroll: true });
             expect(preroll.hasVideoPreroll).toBe(true);
             expect(preroll.hasAudioPreroll).toBe(true);
 
@@ -651,43 +647,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(noAudio).toContain("-g 60 -keyint_min 60");
     });
 
-    it("parses speech-band silencedetect intervals, isolates long non-speech gaps against Whisper 30s drift, and resolves DTW presets", () => {
-        const stderr = [
-            "[Parsed_silencedetect_2] silence_start: 11.4",
-            "[Parsed_silencedetect_2] silence_end: 40.8 | silence_duration: 29.4",
-            "[Parsed_silencedetect_2] silence_start: 58.6",
-            "[Parsed_silencedetect_2] silence_end: 59.8 | silence_duration: 1.2",
-            "[Parsed_silencedetect_2] silence_start: 72.8",
-            "[Parsed_silencedetect_2] silence_end: 74.8 | silence_duration: 2.0",
-            "[Parsed_silencedetect_2] silence_start: 98.5",
-        ].join("\n");
-        const silences = parseFfmpegSilences(stderr, 101.7);
-        expect(silences).toEqual([
-            { start: 11.4, end: 40.8 },
-            { start: 58.6, end: 59.8 },
-            { start: 72.8, end: 74.8 },
-            { start: 98.5, end: 101.7 },
-        ]);
-
-        const chunks = buildSpeechChunksFromSilence(silences, 101.7);
-        // Must split before/after the 29.4s gap and split dialogue windows at <=24s boundaries without overlap
-        expect(chunks).toHaveLength(4);
-        expect(chunks[0]!.start).toBe(0);
-        expect(chunks[0]!.end).toBeCloseTo(11.65, 2);
-        expect(chunks[1]!.start).toBeCloseTo(40.55, 2);
-        for (let i = 1; i < chunks.length; i++) {
-            expect(chunks[i]!.start).toBeGreaterThanOrEqual(chunks[i - 1]!.end);
-            expect(chunks[i]!.end - chunks[i]!.start).toBeLessThanOrEqual(24.5);
-        }
-
-        // All-silent clip must still produce a single fallback window rather than empty array
-        expect(buildSpeechChunksFromSilence([{ start: 0, end: 45 }], 45)).toEqual([{ start: 0, end: 45 }]);
-
-        // Continuous audio stays bounded in a single <=28s window without redundant subdivision flag
-        const autoChunks = buildSpeechChunksFromSilence([], 24, { maxChunkSec: 20 });
-        expect(autoChunks).toHaveLength(1);
-        expect(autoChunks[0]).toEqual({ start: 0, end: 24 });
-
+    it("builds Whisper language flags, selects models, and resolves DTW presets", () => {
         // Language flags avoid non-ASCII Windows argv prompts while keeping -l ur clean
         expect(buildWhisperLanguageFlags("en")).toEqual(["-l", "en"]);
         expect(buildWhisperLanguageFlags("ur")).toEqual(["-l", "ur", "-mc", "0"]);
@@ -871,13 +831,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         ]);
     });
 
-    it("guards multi-pass loop audio pad allocation, wordmark sheen bounds, and HDR->SDR ingest tonemapping", () => {
-        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 0, sceneMuted: false, carryOutroFromThisScene: false })).toBe(false);
-        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 1, sceneMuted: true, carryOutroFromThisScene: false })).toBe(false);
-        expect(shouldAllocateLoopAudioPad({ hasAudio: false, exportAudioVol: 1, sceneMuted: false, carryOutroFromThisScene: false })).toBe(false);
-        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 1, sceneMuted: false, carryOutroFromThisScene: true })).toBe(false);
-        expect(shouldAllocateLoopAudioPad({ hasAudio: true, exportAudioVol: 0.8, sceneMuted: false, carryOutroFromThisScene: false })).toBe(true);
-
+    it("guards wordmark sheen bounds and HDR->SDR ingest tonemapping", () => {
         const baseWm = {
             x: 100, y: 100, cellW: 64, cellH: 64, cols: 8, frameCount: 25, fps: 30,
             restIndex: 0, wipeFrames: 0, sheenFrames: 10, sheenDuration: 0.5,
@@ -1113,7 +1067,7 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
         expect(hasTranslationsInSubtitles([], hiddenLinked)).toBe(true);
     });
 
-    it("R2-0: tags HDR ingest/proxy transcodes as BT.709 TV and subdivides continuous >24s speech spans", () => {
+    it("R2-0: tags HDR ingest/proxy transcodes as BT.709 TV", () => {
         const hdrIngest = buildIngestFfmpegArgs({
             inputPath: "in.mov", outputPath: "out.mp4", stripEditList: false, syncAudioFilter: false,
             isMkv: false, startTime: 0, canCopyVideo: false, rawVideoCodec: "hevc", isHdr: true,
@@ -1132,11 +1086,5 @@ describe("Batch 8 — Route SSRF, abort (499), and DoS (413) defenses (P257, P27
 
         const sdrProxy = buildPreviewProxyFfmpegArgs("in.mp4", "proxy.mp4", 30, true, false);
         expect(sdrProxy.some((a) => a.includes("tonemap=hable"))).toBe(false);
-
-        const chunks = buildSpeechChunksFromSilence([], 60);
-        expect(chunks.length).toBeGreaterThanOrEqual(3);
-        for (const ch of chunks) {
-            expect(ch.end - ch.start).toBeLessThanOrEqual(24.8);
-        }
     });
 });

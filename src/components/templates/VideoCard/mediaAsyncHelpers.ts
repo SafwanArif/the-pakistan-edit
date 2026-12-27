@@ -12,10 +12,6 @@ interface MediaWaitOptions {
 
 const normalizeTimeoutMs = (timeoutMs: number): number => (Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0);
 
-/** Formats media playback errors consistently for live A/V sync diagnostics. */
-export const formatMediaError = (err: unknown): string =>
-    err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-
 /** Writes `el.currentTime` guarded against non-finite values and detached-element exceptions. */
 export const safeSetMediaTime = (el: HTMLMediaElement, targetSec: number): boolean => {
     if (!Number.isFinite(targetSec)) return false;
@@ -108,48 +104,4 @@ export const seekMediaElement = async (
         if (!el.seeking && (Math.abs(el.currentTime - safeTarget) <= safeTolerance || clampedAtEof)) return true;
     }
     return false;
-};
-
-/** Awaits the next painted video frame via `requestVideoFrameCallback` (auto-cancelling on `signal.abort`). */
-export const waitForNextVideoFrame = (
-    video: HTMLVideoElement,
-    { signal, timeoutMs }: { signal: AbortSignal; timeoutMs: number }
-): Promise<number | null> => {
-    if (signal.aborted) return Promise.resolve(null);
-    const safeTimeoutMs = normalizeTimeoutMs(timeoutMs);
-
-    if (typeof video.requestVideoFrameCallback === "function") {
-        return new Promise<number | null>((resolve) => {
-            const local = new AbortController();
-            const combined = AbortSignal.any([signal, AbortSignal.timeout(safeTimeoutMs), local.signal]);
-            let settled = false;
-            let rVfcId: number | null = null;
-
-            const finish = (mediaTime: number | null) => {
-                if (settled) return;
-                settled = true;
-                local.abort();
-                if (rVfcId !== null && typeof video.cancelVideoFrameCallback === "function") {
-                    try { video.cancelVideoFrameCallback(rVfcId); } catch { /* ignore detached cancel */ }
-                    rVfcId = null;
-                }
-                resolve(mediaTime);
-            };
-
-            combined.addEventListener("abort", () => {
-                finish(!signal.aborted && !video.paused && !video.seeking && video.readyState >= 3 ? video.currentTime : null);
-            }, { once: true });
-
-            rVfcId = video.requestVideoFrameCallback((_now, meta) => {
-                rVfcId = null;
-                finish(Number.isFinite(meta.mediaTime) ? meta.mediaTime : video.currentTime);
-            });
-        });
-    }
-
-    return waitForMediaEvent(video, ["playing", "timeupdate", "canplay"], {
-        signal,
-        timeoutMs: safeTimeoutMs,
-        predicate: () => !video.paused && !video.seeking && video.readyState >= 3,
-    }).then((ok) => (ok && !signal.aborted ? video.currentTime : null));
 };

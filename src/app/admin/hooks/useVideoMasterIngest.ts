@@ -4,17 +4,15 @@ import { useRef, type RefObject } from "react";
 import {
     calculatePsychologyPacedScenes,
     type SourceFrameIndex,
-    type VideoAspectRatio,
     type VideoDraft,
 } from "@/types/news";
 import { extractKeyframeTimesFromFrameIndex } from "../utils/clientMediaInspector";
 import { isAbortError } from "../utils/exportStatus";
-import { canUseServerIngest } from "../utils/serverCapabilities";
 import {
+    deleteServerCachedVideo,
     inferAspectRatioFromDimensions,
-    probeVideoMetadata,
     resetClipBoundFields,
-    uploadWithTelemetry,
+    uploadMediaToIngest,
 } from "../utils/videoIngestHelpers";
 import type { PendingMediaRelink } from "../utils/videoProjectFile";
 
@@ -23,11 +21,6 @@ export const SERVER_OFFLINE_UPLOAD_ERROR =
 
 export const validDuration = (val?: number): number | undefined =>
     typeof val === "number" && Number.isFinite(val) && val > 0 ? val : undefined;
-
-export const deleteServerCachedVideo = (rawUrl?: string): void => {
-    if (!rawUrl || !rawUrl.startsWith("/api/video/ingest")) return;
-    void fetch(rawUrl, { method: "DELETE" }).catch(() => {});
-};
 
 interface RunMasterIngestArgs {
     blob: Blob;
@@ -50,28 +43,12 @@ interface RunMasterIngestArgs {
 const runMasterIngestPipeline = async (args: RunMasterIngestArgs): Promise<void> => {
     let uploadedServerUrl: string | undefined;
     try {
-        const serverIngestAvailable = await canUseServerIngest();
-        if (args.isStaleUpload()) return;
-        if (!serverIngestAvailable) {
-            args.onIngestError(SERVER_OFFLINE_UPLOAD_ERROR);
-            return;
-        }
-
         args.setIngestStatus("PREPARING UPLOAD STREAM...");
-        const formData = new FormData();
-        formData.append("file", args.blob, args.displayName);
-        const upload = await uploadWithTelemetry(formData, (stage) => args.setIngestStatus(stage), args.controller.signal);
+        const upload = await uploadMediaToIngest(args.blob, args.displayName, (stage) => args.setIngestStatus(stage), args.controller.signal);
         uploadedServerUrl = upload.url;
         const mergedMediaInfo = upload.mediaInfo;
         const serverRatio = inferAspectRatioFromDimensions(mergedMediaInfo?.width, mergedMediaInfo?.height);
         const serverDuration = validDuration(upload.duration);
-        let meta: { aspectRatio: VideoAspectRatio; duration: number } | null = serverRatio && serverDuration
-            ? { aspectRatio: serverRatio, duration: serverDuration }
-            : null;
-        if (!meta) {
-            args.setIngestStatus("PROBING ASPECT RATIO & DURATION...");
-            meta = await probeVideoMetadata(uploadedServerUrl, args.controller.signal);
-        }
         if (args.isStaleUpload()) return;
 
         const sourceFrameIndex = upload.frameIndexUrl
@@ -80,8 +57,8 @@ const runMasterIngestPipeline = async (args: RunMasterIngestArgs): Promise<void>
         if (args.isStaleUpload()) return;
 
         const current = args.preserveProjectState ? args.getLiveDraft() : resetClipBoundFields(args.getLiveDraft());
-        const nextRatio = args.preserveProjectState ? current.aspectRatio : (meta?.aspectRatio ?? current.aspectRatio);
-        const clipDuration = validDuration(meta?.duration) ?? validDuration(current.videoDuration) ?? 60;
+        const nextRatio = args.preserveProjectState ? current.aspectRatio : (serverRatio ?? current.aspectRatio);
+        const clipDuration = serverDuration ?? validDuration(current.videoDuration) ?? 60;
         const nextScenes = args.preserveProjectState && current.scenes?.length
             ? current.scenes
             : calculatePsychologyPacedScenes(clipDuration, current.scenes);

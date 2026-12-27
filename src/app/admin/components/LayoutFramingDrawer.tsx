@@ -3,19 +3,15 @@
 import React from "react";
 import { HEADING_SCRIM_OPTIONS } from "@/types/carousel";
 import {
-    getActiveSourceCrop,
     getHeadingOffsetBounds,
     getVideoHeadingOffsetY,
     getVideoHeadingPreset,
     getVideoHeadingScrim,
-    is45LetterboxZoom,
     MAX_CROP_EDGE_TRIM_PX,
     type CropEdgeTrim,
     type VideoAspectRatio,
     type VideoDraft,
-    type VideoFraming,
 } from "@/types/news";
-import { FramingControlTrio } from "./FramingToolbarPrimitives";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import { SegmentedControl } from "./StudioPrimitives";
 
@@ -29,37 +25,24 @@ interface LayoutFramingDrawerProps {
     draft: VideoDraft;
     aspectRatio: VideoAspectRatio;
     hasUploadedVideo: boolean;
-    defaultFraming: VideoFraming;
-    canPanDefault: boolean;
-    canPanYDefault: boolean;
-    zoomMin: number;
-    zoomMax: number;
     isAmbientBlurLockedOff: boolean;
     isAmbientBlurActive: boolean;
     onUpdateDraft: (draft: VideoDraft) => void;
-    onDefaultFramingChange: (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => void;
 }
 
-/** Layout drawer controlling heading preset/Y-shift/scrim, default framing, black-bar crop edge trim, and 4:5 ambient blur. */
+/** Layout drawer controlling heading preset/Y-shift/scrim, black-bar edge trim (when enabled), and 4:5 ambient blur. */
 export const LayoutFramingDrawer: React.FC<LayoutFramingDrawerProps> = ({
     draft,
     aspectRatio,
     hasUploadedVideo,
-    defaultFraming,
-    canPanDefault,
-    canPanYDefault,
-    zoomMin,
-    zoomMax,
     isAmbientBlurLockedOff,
     isAmbientBlurActive,
     onUpdateDraft,
-    onDefaultFramingChange,
 }) => {
     const headingPreset = getVideoHeadingPreset(draft, aspectRatio);
     const headingScrim = getVideoHeadingScrim(draft);
     const headingOffsetBounds = getHeadingOffsetBounds(aspectRatio, headingPreset);
     const headingOffsetY = getVideoHeadingOffsetY(draft, aspectRatio);
-    const isDefaultLetterboxActive = is45LetterboxZoom(aspectRatio, defaultFraming.zoom);
 
     const setHeadingOffsetY = (nextOffset: number) => {
         const clamped = Math.round(Math.min(headingOffsetBounds.max, Math.max(headingOffsetBounds.min, nextOffset)));
@@ -68,6 +51,8 @@ export const LayoutFramingDrawer: React.FC<LayoutFramingDrawerProps> = ({
         else nextMap[aspectRatio] = clamped;
         onUpdateDraft({ ...draft, headingOffsetYByRatio: Object.keys(nextMap).length ? nextMap : undefined });
     };
+
+    const detectedCrop = draft.cropBlackBars ? draft.sourceMediaInfo?.detectedCrop : undefined;
 
     return (
         <div className="tpe-deck-surface tpe-flex-col tpe-framing-layout-deck">
@@ -149,136 +134,80 @@ export const LayoutFramingDrawer: React.FC<LayoutFramingDrawerProps> = ({
                     />
                 </div>
             </div>
-            {hasUploadedVideo && (
-                <>
+            {hasUploadedVideo && detectedCrop && draft.sourceMediaInfo && (() => {
+                const hasVerticalBars = detectedCrop.height < draft.sourceMediaInfo.height;
+                const hasHorizontalBars = detectedCrop.width < draft.sourceMediaInfo.width;
+                const trim = draft.cropBarTrim;
+                const topTrim = Math.max(0, Math.round(trim?.top ?? 0));
+                const botTrim = Math.max(0, Math.round(trim?.bottom ?? 0));
+                const leftTrim = Math.max(0, Math.round(trim?.left ?? 0));
+                const rightTrim = Math.max(0, Math.round(trim?.right ?? 0));
+                const hasAnyTrim = topTrim > 0 || botTrim > 0 || leftTrim > 0 || rightTrim > 0;
+                const getEdgeMaxAllowed = (edge: keyof CropEdgeTrim): number => {
+                    const oppEdge: keyof CropEdgeTrim = edge === 'top' ? 'bottom' : edge === 'bottom' ? 'top' : edge === 'left' ? 'right' : 'left';
+                    const axisSize = edge === 'top' || edge === 'bottom' ? detectedCrop.height : detectedCrop.width;
+                    const oppVal = Math.max(0, Math.round(trim?.[oppEdge] ?? 0));
+                    return Math.min(MAX_CROP_EDGE_TRIM_PX, Math.max(0, axisSize - 64 - oppVal));
+                };
+                const stepEdgeTrim = (edge: keyof CropEdgeTrim, delta: number) => {
+                    const maxAllowed = getEdgeMaxAllowed(edge);
+                    const curVal = Math.max(0, Math.round(trim?.[edge] ?? 0));
+                    const nextVal = Math.max(0, Math.min(maxAllowed, curVal + delta));
+                    if (nextVal === curVal) return;
+                    const nextTrim: CropEdgeTrim = { ...trim, [edge]: nextVal };
+                    const cleanTrim: CropEdgeTrim = {
+                        ...(nextTrim.top ? { top: nextTrim.top } : {}),
+                        ...(nextTrim.bottom ? { bottom: nextTrim.bottom } : {}),
+                        ...(nextTrim.left ? { left: nextTrim.left } : {}),
+                        ...(nextTrim.right ? { right: nextTrim.right } : {}),
+                    };
+                    onUpdateDraft({ ...draft, cropBarTrim: Object.keys(cleanTrim).length > 0 ? cleanTrim : undefined });
+                };
+                const edges: Array<{ key: keyof CropEdgeTrim; label: string; val: number; maxAllowed: number }> = [
+                    ...(hasVerticalBars ? [{ key: 'top' as const, label: 'TOP', val: topTrim, maxAllowed: getEdgeMaxAllowed('top') }, { key: 'bottom' as const, label: 'BOT', val: botTrim, maxAllowed: getEdgeMaxAllowed('bottom') }] : []),
+                    ...(hasHorizontalBars ? [{ key: 'left' as const, label: 'LEFT', val: leftTrim, maxAllowed: getEdgeMaxAllowed('left') }, { key: 'right' as const, label: 'RIGHT', val: rightTrim, maxAllowed: getEdgeMaxAllowed('right') }] : []),
+                ];
+                if (edges.length === 0) return null;
+                return (
                     <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
-                        <span className="tpe-kicker">DEFAULT FRAMING · {aspectRatio}</span>
-                        <div className="tpe-flex-row tpe-framing-sliders-row">
-                            <FramingControlTrio
-                                isTopBox45={aspectRatio === '4:5'}
-                                isLetterboxActive={isDefaultLetterboxActive}
-                                canPanX={canPanDefault}
-                                canPanY={canPanYDefault}
-                                zoom={defaultFraming.zoom}
-                                posX={defaultFraming.posX}
-                                posY={defaultFraming.posY}
-                                panY={defaultFraming.panY ?? 50}
-                                zoomMin={zoomMin}
-                                zoomMax={zoomMax}
-                                pillWidth="112px"
-                                colClassName="tpe-flex-col tpe-framing-slider-col"
-                                padNon45Zoom={true}
-                                zoomTitle="Default zoom for this aspect ratio; keyframes override it where present (Alt+Click to reset)"
-                                panTitle="Default horizontal pan for this aspect ratio (Alt+Click to reset)"
-                                posYTitle="Default 4:5 vertical position (0% = bottom, 100% = top; Alt+Click to reset)"
-                                panYTitle="Default vertical pan when zoomed in (0% = top, 50% = center, 100% = bottom; Alt+Click to reset)"
-                                onZoomChange={(v) => onDefaultFramingChange('zoom', v)}
-                                onPanChange={(v) => onDefaultFramingChange('posX', v)}
-                                onPosYChange={(v) => onDefaultFramingChange('posY', v)}
-                                onPanYChange={(v) => onDefaultFramingChange('panY', v)}
-                            />
-                        </div>
-                        <span className="tpe-hint">
-                            Sets framing without creating keyframes. Existing keyframes override it where they apply.
-                        </span>
-                        {draft.sourceMediaInfo?.detectedCrop && (() => {
-                            const detectedCrop = draft.sourceMediaInfo.detectedCrop;
-                            const activeCrop = getActiveSourceCrop(draft);
-                            const displayCrop = activeCrop ?? detectedCrop;
-                            const hasVerticalBars = detectedCrop.height < draft.sourceMediaInfo.height;
-                            const hasHorizontalBars = detectedCrop.width < draft.sourceMediaInfo.width;
-                            const trim = draft.cropBarTrim;
-                            const topTrim = Math.max(0, Math.round(trim?.top ?? 0));
-                            const botTrim = Math.max(0, Math.round(trim?.bottom ?? 0));
-                            const leftTrim = Math.max(0, Math.round(trim?.left ?? 0));
-                            const rightTrim = Math.max(0, Math.round(trim?.right ?? 0));
-                            const hasAnyTrim = topTrim > 0 || botTrim > 0 || leftTrim > 0 || rightTrim > 0;
-                            const getEdgeMaxAllowed = (edge: keyof CropEdgeTrim): number => {
-                                const oppEdge: keyof CropEdgeTrim = edge === 'top' ? 'bottom' : edge === 'bottom' ? 'top' : edge === 'left' ? 'right' : 'left';
-                                const axisSize = edge === 'top' || edge === 'bottom' ? detectedCrop.height : detectedCrop.width;
-                                const oppVal = Math.max(0, Math.round(trim?.[oppEdge] ?? 0));
-                                return Math.min(MAX_CROP_EDGE_TRIM_PX, Math.max(0, axisSize - 64 - oppVal));
-                            };
-                            const stepEdgeTrim = (edge: keyof CropEdgeTrim, delta: number) => {
-                                const maxAllowed = getEdgeMaxAllowed(edge);
-                                const curVal = Math.max(0, Math.round(trim?.[edge] ?? 0));
-                                const nextVal = Math.max(0, Math.min(maxAllowed, curVal + delta));
-                                if (nextVal === curVal) return;
-                                const nextTrim: CropEdgeTrim = { ...trim, [edge]: nextVal };
-                                const cleanTrim: CropEdgeTrim = {
-                                    ...(nextTrim.top ? { top: nextTrim.top } : {}),
-                                    ...(nextTrim.bottom ? { bottom: nextTrim.bottom } : {}),
-                                    ...(nextTrim.left ? { left: nextTrim.left } : {}),
-                                    ...(nextTrim.right ? { right: nextTrim.right } : {}),
-                                };
-                                onUpdateDraft({ ...draft, cropBarTrim: Object.keys(cleanTrim).length > 0 ? cleanTrim : undefined });
-                            };
-                            const edges: Array<{ key: keyof CropEdgeTrim; label: string; val: number; maxAllowed: number }> = [
-                                ...(hasVerticalBars ? [{ key: 'top' as const, label: 'TOP', val: topTrim, maxAllowed: getEdgeMaxAllowed('top') }, { key: 'bottom' as const, label: 'BOT', val: botTrim, maxAllowed: getEdgeMaxAllowed('bottom') }] : []),
-                                ...(hasHorizontalBars ? [{ key: 'left' as const, label: 'LEFT', val: leftTrim, maxAllowed: getEdgeMaxAllowed('left') }, { key: 'right' as const, label: 'RIGHT', val: rightTrim, maxAllowed: getEdgeMaxAllowed('right') }] : []),
-                            ];
-                            return (
-                                <div className="tpe-flex-col tpe-framing-ambient-row">
-                                    <div className="tpe-flex-row tpe-framing-ambient-row">
-                                        <button
-                                            type="button"
-                                            aria-pressed={Boolean(draft.cropBlackBars)}
-                                            onClick={() => onUpdateDraft({ ...draft, cropBlackBars: !draft.cropBlackBars })}
-                                            className="tpe-mode-btn tpe-tabular-nums"
-                                            data-size="xs"
-                                            data-active={Boolean(draft.cropBlackBars)}
-                                            title={`Ignore baked-in black bars and frame Contain, Fill & Ambient Blur to active ${displayCrop.width}×${displayCrop.height} picture`}
-                                        >
-                                            ✂ CROP BARS ({displayCrop.width}×{displayCrop.height})
-                                        </button>
-                                        <span className="tpe-hint">
-                                            {draft.cropBlackBars
-                                                ? `Active framing uses ${displayCrop.width}×${displayCrop.height} (black bars ignored).`
-                                                : `Black bars detected (${draft.sourceMediaInfo.width}×${draft.sourceMediaInfo.height} → ${detectedCrop.width}×${detectedCrop.height}).`}
-                                        </span>
-                                    </div>
-                                    {draft.cropBlackBars && edges.length > 0 && (
-                                        <div className="tpe-flex-row tpe-crop-trim-row">
-                                            {edges.map((e) => (
-                                                <div key={e.key} className="tpe-flex-row tpe-crop-trim-chip">
-                                                    <span className="tpe-crop-trim-label">{e.label}</span>
-                                                    <button type="button" className="tpe-crop-trim-step" disabled={e.val <= 0} aria-label={`Trim ${e.key} edge -1px`} title={`Reduce ${e.key} edge trim by 1px`} onClick={() => stepEdgeTrim(e.key, -1)}>−</button>
-                                                    <span className="tpe-crop-trim-val tpe-tabular-nums">{e.val}px</span>
-                                                    <button type="button" className="tpe-crop-trim-step" disabled={e.val >= e.maxAllowed} aria-label={`Trim ${e.key} edge +1px`} title={`Trim ${e.key} edge inward by 1px (removes matte ringing/edge seams)`} onClick={() => stepEdgeTrim(e.key, 1)}>+</button>
-                                                </div>
-                                            ))}
-                                            {hasAnyTrim && (
-                                                <button type="button" className="tpe-master-reset-btn" title="Reset edge trim to 0px" onClick={() => onUpdateDraft({ ...draft, cropBarTrim: undefined })}>RESET</button>
-                                            )}
-                                        </div>
-                                    )}
+                        <span className="tpe-kicker">CROP BAR EDGE TRIM</span>
+                        <div className="tpe-flex-row tpe-crop-trim-row">
+                            {edges.map((e) => (
+                                <div key={e.key} className="tpe-flex-row tpe-crop-trim-chip">
+                                    <span className="tpe-crop-trim-label">{e.label}</span>
+                                    <button type="button" className="tpe-crop-trim-step" disabled={e.val <= 0} aria-label={`Trim ${e.key} edge -1px`} title={`Reduce ${e.key} edge trim by 1px`} onClick={() => stepEdgeTrim(e.key, -1)}>−</button>
+                                    <span className="tpe-crop-trim-val tpe-tabular-nums">{e.val}px</span>
+                                    <button type="button" className="tpe-crop-trim-step" disabled={e.val >= e.maxAllowed} aria-label={`Trim ${e.key} edge +1px`} title={`Trim ${e.key} edge inward by 1px (removes matte ringing/edge seams)`} onClick={() => stepEdgeTrim(e.key, 1)}>+</button>
                                 </div>
-                            );
-                        })()}
-                    </div>
-                    {aspectRatio === '4:5' && (
-                        <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
-                            <span className="tpe-kicker">4:5 BACKGROUND TREATMENT</span>
-                            <div className="tpe-flex-row tpe-framing-ambient-row">
-                                <button
-                                    type="button"
-                                    disabled={isAmbientBlurLockedOff}
-                                    aria-pressed={isAmbientBlurActive}
-                                    onClick={() => onUpdateDraft({ ...draft, enableAmbientBlur: draft.enableAmbientBlur === false })}
-                                    className="tpe-mode-btn"
-                                    data-size="xs"
-                                    data-active={isAmbientBlurActive}
-                                    title={isAmbientBlurLockedOff ? "Disabled at ≥100% zoom — zoom out (<100%) to enable ambient blur" : "Toggle the ambient video blur behind the TikTok 4:5 contain frame"}
-                                >
-                                    AMBIENT BLUR
-                                </button>
-                                <span className="tpe-hint">
-                                    {isAmbientBlurLockedOff ? "Off at ≥100% zoom — zoom out (<100%) to toggle." : "Disabled removes the background blur layers."}
-                                </span>
-                            </div>
+                            ))}
+                            {hasAnyTrim && (
+                                <button type="button" className="tpe-master-reset-btn" title="Reset edge trim to 0px" onClick={() => onUpdateDraft({ ...draft, cropBarTrim: undefined })}>RESET</button>
+                            )}
                         </div>
-                    )}
-                </>
+                    </div>
+                );
+            })()}
+            {hasUploadedVideo && aspectRatio === '4:5' && (
+                <div className="tpe-flex-col tpe-section-divider tpe-framing-section">
+                    <span className="tpe-kicker">4:5 BACKGROUND TREATMENT</span>
+                    <div className="tpe-flex-row tpe-framing-ambient-row">
+                        <button
+                            type="button"
+                            disabled={isAmbientBlurLockedOff}
+                            aria-pressed={isAmbientBlurActive}
+                            onClick={() => onUpdateDraft({ ...draft, enableAmbientBlur: draft.enableAmbientBlur === false })}
+                            className="tpe-mode-btn"
+                            data-size="xs"
+                            data-active={isAmbientBlurActive}
+                            title={isAmbientBlurLockedOff ? "Disabled at ≥100% zoom — zoom out (<100%) to enable ambient blur" : "Toggle the ambient video blur behind the TikTok 4:5 contain frame"}
+                        >
+                            AMBIENT BLUR
+                        </button>
+                        <span className="tpe-hint">
+                            {isAmbientBlurLockedOff ? "Off at ≥100% zoom — zoom out (<100%) to toggle." : "Disabled removes the background blur layers."}
+                        </span>
+                    </div>
+                </div>
             )}
         </div>
     );

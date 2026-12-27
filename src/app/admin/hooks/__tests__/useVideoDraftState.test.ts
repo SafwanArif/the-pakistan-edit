@@ -1,36 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
-import { normalizeHydratedVideoDraft, probeVideoMetadata, resetClipBoundFields } from "../../utils/videoIngestHelpers";
-import {
-    VIDEO_HISTORY_LIMIT,
-    createInitialVideoHistory,
-    pushVideoHistoryEntry,
-    toVideoHistorySnapshot,
-    type VideoHistoryState,
-} from "../../utils/videoHistory";
+import { describe, expect, it } from "vitest";
+import { inferAspectRatioFromDimensions, normalizeHydratedVideoDraft, resetClipBoundFields, toPersistableDraft } from "../../utils/videoIngestHelpers";
 import { mergeTransientClipData } from "../useVideoDraftState";
 import { createDefaultVideoDraft, getDefaultVideoFraming, getVideoHeadingPreset } from "@/types/news";
 import { GET as healthGet } from "@/app/api/health/route";
-import { POST as ingestPost } from "@/app/api/video/ingest/route";
 
 describe("video aspect ratio presets", () => {
-    it("detects landscape source video as 16:9", async () => {
-        const video = {
-            preload: "",
-            videoWidth: 1920,
-            videoHeight: 1080,
-            duration: 12,
-            onloadedmetadata: null as (() => void) | null,
-            onerror: null as (() => void) | null,
-            removeAttribute: vi.fn(),
-            load: vi.fn(),
-            src: "",
-        };
-        vi.stubGlobal("document", { createElement: () => video });
-
-        const result = probeVideoMetadata("landscape.mp4");
-        video.onloadedmetadata?.();
-
-        await expect(result).resolves.toMatchObject({ aspectRatio: "16:9", duration: 12 });
+    it("infers landscape, vertical, and 4:5 aspect ratios from dimensions", () => {
+        expect(inferAspectRatioFromDimensions(1920, 1080)).toBe("16:9");
+        expect(inferAspectRatioFromDimensions(1080, 1920)).toBe("9:16");
+        expect(inferAspectRatioFromDimensions(1080, 1350)).toBe("4:5");
+        expect(inferAspectRatioFromDimensions(0, 1080)).toBeNull();
     });
 
     it("resolves heading placement per ratio and defaults unset ratios to bottom", () => {
@@ -103,27 +82,12 @@ describe("video aspect ratio presets", () => {
         expect(cleaned.scenes[2]?.clipStartOffset).toBe(3.0);
     });
 
-    it("exposes serverless capability flags and short-circuits /api/video/ingest POST with 501 on Vercel", async () => {
-        const prevVercel = process.env.VERCEL;
-        try {
-            process.env.VERCEL = "1";
-            const healthRes = await healthGet();
-            const healthBody = await healthRes.json() as { capabilities?: { localIngest?: boolean } };
-            expect(healthBody.capabilities?.localIngest).toBe(false);
-
-            const ingestRes = await ingestPost(new Request("http://localhost/api/video/ingest", { method: "POST" }));
-            expect(ingestRes.status).toBe(501);
-
-            delete process.env.VERCEL;
-            const localHealth = await (await healthGet()).json() as { capabilities?: { localIngest?: boolean } };
-            expect(localHealth.capabilities?.localIngest).toBe(true);
-        } finally {
-            if (prevVercel === undefined) delete process.env.VERCEL;
-            else process.env.VERCEL = prevVercel;
-        }
+    it("reports local ingest capability on /api/health", async () => {
+        const localHealth = await (await healthGet()).json() as { capabilities?: { localIngest?: boolean } };
+        expect(localHealth.capabilities?.localIngest).toBe(true);
     });
 
-    it("strips transient frame indices in linear Video history snapshots, dedups, truncates redo branch, and caps at VIDEO_HISTORY_LIMIT", () => {
+    it("strips transient frame indices in toPersistableDraft", () => {
         const base = createDefaultVideoDraft();
         const withHeavyIndex = {
             ...base,
@@ -141,28 +105,10 @@ describe("video aspect ratio presets", () => {
                 pts: [0, 0.033],
             },
         };
-        const snap = toVideoHistorySnapshot(withHeavyIndex);
+        const snap = toPersistableDraft(withHeavyIndex);
         expect(snap.sourceFrameIndex).toBeUndefined();
         expect(snap.sourceKeyframeTimes).toBeUndefined();
         expect(snap.headline).toBe("Step 1");
-
-        let state: VideoHistoryState = createInitialVideoHistory(base);
-        state = pushVideoHistoryEntry(state, withHeavyIndex);
-        expect(state.index).toBe(1);
-        expect(state.snapshots[1]?.headline).toBe("Step 1");
-        // Equivalent transient update deduplicates cleanly
-        expect(pushVideoHistoryEntry(state, { ...withHeavyIndex, sourceKeyframeTimes: [0] })).toBe(state);
-
-        // Truncates redo tail when branching from earlier index
-        const branched = pushVideoHistoryEntry({ snapshots: state.snapshots, index: 0 }, { ...base, headline: "Branched" });
-        expect(branched.snapshots.map((d) => d.headline)).toEqual([base.headline, "Branched"]);
-
-        // Caps strictly at VIDEO_HISTORY_LIMIT (25)
-        for (let i = 0; i < VIDEO_HISTORY_LIMIT + 5; i++) {
-            state = pushVideoHistoryEntry(state, { ...base, headline: `Edit ${i}` });
-        }
-        expect(state.snapshots).toHaveLength(VIDEO_HISTORY_LIMIT);
-        expect(state.index).toBe(VIDEO_HISTORY_LIMIT - 1);
     });
 
     it("merges transient clip data only for matching video URLs", () => {

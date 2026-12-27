@@ -101,6 +101,54 @@ export const uploadWithTelemetry = async (
     return { url: finalUrl, fps: finalFps, duration: finalDuration, frameIndexUrl: finalFrameIndexUrl, mediaInfo: finalMediaInfo };
 };
 
+export const MAX_SCENE_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/** Deletes a server-cached ingested video safely with `keepalive: true`. */
+export const deleteServerCachedVideo = (videoUrl?: string): void => {
+    if (!videoUrl || !videoUrl.startsWith("/api/video/ingest")) return;
+    const id = new URLSearchParams(videoUrl.split("?")[1] || "").get("id");
+    if (!id) return;
+    void fetch(`/api/video/ingest?id=${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }).catch(() => {});
+};
+
+/** Reads an image file into a persistent `data:` URL with a 10 MB ceiling and optional `AbortSignal`. */
+export const readFileAsDataUrl = (file: File, signal?: AbortSignal): Promise<string> =>
+    new Promise<string>((resolve, reject) => {
+        if (file.size > MAX_SCENE_IMAGE_BYTES) {
+            reject(new Error(`Image exceeds ${(MAX_SCENE_IMAGE_BYTES / 1048576).toFixed(0)} MB limit.`));
+            return;
+        }
+        const reader = new FileReader();
+        const onAbort = () => {
+            try { reader.abort(); } catch { /* ignore */ }
+            reject(new DOMException("Aborted", "AbortError"));
+        };
+        if (signal?.aborted) { onAbort(); return; }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        reader.onload = () => {
+            signal?.removeEventListener("abort", onAbort);
+            if (typeof reader.result === "string") resolve(reader.result);
+            else reject(new Error("Invalid image data"));
+        };
+        reader.onerror = () => {
+            signal?.removeEventListener("abort", onAbort);
+            reject(new Error("Failed to read image file"));
+        };
+        reader.readAsDataURL(file);
+    });
+
+/** Uploads a video Blob/File to `/api/video/ingest` with NDJSON progress telemetry. */
+export const uploadMediaToIngest = (
+    file: Blob,
+    name: string,
+    onStatus: (msg: string) => void,
+    signal?: AbortSignal
+) => {
+    const formData = new FormData();
+    formData.append("file", file, name);
+    return uploadWithTelemetry(formData, onStatus, signal);
+};
+
 export const inferAspectRatioFromDimensions = (width?: number, height?: number): VideoAspectRatio | null => {
     if (typeof width !== "number" || typeof height !== "number" || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
         return null;
@@ -109,41 +157,6 @@ export const inferAspectRatioFromDimensions = (width?: number, height?: number):
     if (width / height >= 1.5) return "16:9";
     return "4:5";
 };
-
-export const probeVideoMetadata = (
-    url: string,
-    signal?: AbortSignal
-): Promise<{ aspectRatio: VideoAspectRatio; duration: number } | null> =>
-    new Promise((resolve) => {
-        if (!url || signal?.aborted) { resolve(null); return; }
-        const vid = document.createElement("video");
-        vid.preload = "metadata";
-        vid.muted = true;
-        vid.playsInline = true;
-        const timeoutSignal = AbortSignal.timeout(8000);
-        const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-        let settled = false;
-        const finish = (result: { aspectRatio: VideoAspectRatio; duration: number } | null) => {
-            if (settled) return;
-            settled = true;
-            combinedSignal.removeEventListener("abort", onAbort);
-            vid.onloadedmetadata = null;
-            vid.onerror = null;
-            vid.removeAttribute("src");
-            vid.load();
-            resolve(result);
-        };
-        const onAbort = () => finish(null);
-        if (combinedSignal.aborted) { finish(null); return; }
-        combinedSignal.addEventListener("abort", onAbort, { once: true });
-        vid.onloadedmetadata = () => {
-            const aspectRatio: VideoAspectRatio = inferAspectRatioFromDimensions(vid.videoWidth, vid.videoHeight) ?? "4:5";
-            const duration = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 60;
-            finish({ aspectRatio, duration });
-        };
-        vid.onerror = () => finish(null);
-        vid.src = url;
-    });
 
 const sanitizeSubtitleList = (raw: unknown): SubtitleSegment[] => {
     if (!Array.isArray(raw)) return [];

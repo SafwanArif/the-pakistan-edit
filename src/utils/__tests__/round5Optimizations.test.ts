@@ -85,14 +85,15 @@ describe("Round 5 regression tests", () => {
         expect(res.status).toBe(400);
     });
 
-    it("POST /api/video/export and /api/video/transcribe short-circuit with 501 on VERCEL=1", async () => {
-        vi.stubEnv("VERCEL", "1");
+    it("POST /api/video/export and /api/video/transcribe short-circuit with 499 when request signal is aborted", async () => {
+        const ac = new AbortController();
+        ac.abort();
 
-        const exportRes = await exportPost(new Request("http://localhost/api/video/export", { method: "POST" }));
-        expect(exportRes.status).toBe(501);
+        const exportRes = await exportPost(new Request("http://localhost/api/video/export", { method: "POST", signal: ac.signal }));
+        expect(exportRes.status).toBe(499);
 
-        const transcribeRes = await transcribePost(new Request("http://localhost/api/video/transcribe", { method: "POST" }));
-        expect(transcribeRes.status).toBe(501);
+        const transcribeRes = await transcribePost(new Request("http://localhost/api/video/transcribe", { method: "POST", signal: ac.signal }));
+        expect(transcribeRes.status).toBe(499);
     });
 
     it("domUtils slices live el.value so Android IME composition indices never drift against stale React props", () => {

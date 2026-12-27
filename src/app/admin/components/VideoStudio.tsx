@@ -5,7 +5,6 @@ import { type PostMode } from "@/types/carousel";
 import { getSceneBoundaries, getTotalVideoDuration, getActiveSceneAtTime } from "@/types/news";
 import { useVideoDraftState } from "../hooks/useVideoDraftState";
 import { useExportController } from "../hooks/useExportController";
-import { useMediaQuery } from "../hooks/useMediaQuery";
 import { downloadVideoProjectFile, type PendingMediaRelink } from "../utils/videoProjectFile";
 import type { CommandProjectController } from "./CommandRibbonMenu";
 import { VideoDraftForm } from "./VideoDraftForm";
@@ -28,8 +27,6 @@ interface VideoStudioProps {
  */
 export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const { exportStatus, isExporting, closeExport, cancelExport, runExport } = useExportController();
-    const isMobileViewport = useMediaQuery("(max-width: 900px)");
-    const [isMobileScenesOpen, setIsMobileScenesOpen] = useState(false);
     const [isCardScrubbing, setIsCardScrubbing] = useState(false);
     const [cardScrubTime, setCardScrubTime] = useState<number | null>(null);
     const [sceneIngestStatus, setSceneIngestStatus] = useState<string | null>(null);
@@ -37,7 +34,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
     const [relinkTarget, setRelinkTarget] = useState<PendingMediaRelink | null>(null);
     const wasPlayingBeforeCardScrubRef = useRef(false);
     const isCardScrubbingRef = useRef(false);
-    const audioUnlockRef = useRef<(() => void) | null>(null);
     const relinkFileInputRef = useRef<HTMLInputElement>(null);
 
     const {
@@ -80,19 +76,8 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
         isCardScrubbingRef.current = isCardScrubbing;
     });
 
-    const handleRegisterAudioUnlock = (unlock: (() => void) | null) => {
-        audioUnlockRef.current = unlock;
-    };
-
-    const handlePlay = () => {
-        audioUnlockRef.current?.();
-        play();
-    };
-
-    const handleTogglePlay = () => {
-        if (!isPlaying) audioUnlockRef.current?.();
-        togglePlay();
-    };
+    const handlePlay = () => play();
+    const handleTogglePlay = () => togglePlay();
 
     const handleCardScrubStart = () => {
         isCardScrubbingRef.current = true;
@@ -125,19 +110,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
 
     const handleTogglePlaybackMode = () => {
         setPlaybackMode((m) => (m === 'play-all' ? 'loop-angle' : 'play-all'));
-    };
-    const handleToggleMobileScenes = () => setIsMobileScenesOpen((open) => !open);
-    const handleCloseMobileScenes = () => {
-        setIsMobileScenesOpen(false);
-        if (isCardScrubbingRef.current) {
-            isCardScrubbingRef.current = false;
-            setCardScrubTime(null);
-            setIsCardScrubbing(false);
-            if (wasPlayingBeforeCardScrubRef.current) {
-                wasPlayingBeforeCardScrubRef.current = false;
-                handlePlay();
-            }
-        }
     };
 
     const activeVideoScene = getActiveSceneAtTime(videoDraft, currentTime);
@@ -268,7 +240,7 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         draft={videoDraft}
                         projectSessionId={projectSessionId}
                         onChange={updateVideoDraft}
-                        currentTime={isMobileViewport && !isMobileScenesOpen ? 0 : (isCardScrubbing && cardScrubTime !== null ? cardScrubTime : currentTime)}
+                        currentTime={isCardScrubbing && cardScrubTime !== null ? cardScrubTime : currentTime}
                         liveClock={liveClock}
                         isPlaying={isPlaying}
                         seekTo={seekTo}
@@ -278,8 +250,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         playbackMode={playbackMode}
                         onTogglePlaybackMode={handleTogglePlaybackMode}
                         onSceneIngestStatusChange={setSceneIngestStatus}
-                        isMobileDrawerOpen={isMobileScenesOpen}
-                        onCloseMobileDrawer={handleCloseMobileScenes}
                     />
 
                     {/* Right Pane: Focused Program Monitor with Platform Switcher & Docked Transport */}
@@ -295,7 +265,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         play={handlePlay}
                         pause={pause}
                         togglePlay={handleTogglePlay}
-                        onRegisterAudioUnlock={handleRegisterAudioUnlock}
                         playbackMode={playbackMode}
                         currentTime={currentTime}
                         liveClock={liveClock}
@@ -306,8 +275,6 @@ export default function VideoStudio({ mode, onModeChange }: VideoStudioProps) {
                         isLoadingStream={isOptimisingVideo || Boolean(sceneIngestStatus)}
                         ingestStatus={ingestStatus || sceneIngestStatus}
                         onTimeUpdate={syncTimeFromVideo}
-                        isMobileScenesOpen={isMobileScenesOpen}
-                        onToggleMobileScenes={handleToggleMobileScenes}
                         externalIsScrubbing={isCardScrubbing}
                         externalScrubTime={cardScrubTime}
                     />

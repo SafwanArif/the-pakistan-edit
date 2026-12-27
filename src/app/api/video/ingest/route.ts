@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,10 +6,11 @@ import { pipeline } from "node:stream/promises";
 import {
     assertDiskHeadroom, AUDIO_SIDECAR_SUFFIX, buildIngestFfmpegArgs, buildPreviewProxyFfmpegArgs, CACHE_DIR, classifyFrameTimestamps, createFfmpegProgressListener,
     createFileWebStream, createNdjsonResponse, guardLocalMediaRoute, handleRouteError, HttpRouteError, isMediaPinned, jsonNoStore, parseCropdetectBoxes,
-    pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, probeMp4EditListPreroll, requestMediaDelete, resolveAudioSidecar, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, withExportSlot,
+    pinCachedMedia, PREVIEW_PROXY_SUFFIX, probeMediaFile, requestMediaDelete, resolveDetectedLetterboxCrop, resolvePreviewProxy, SAFE_MEDIA_ID_RE, spawnExec, toFiniteNumber, toPositiveInt, withExportSlot,
 } from "@/lib/server/videoMedia";
-import { CROP_DETECT_VERSION, LONG_GOP_PROXY_THRESHOLD_SEC, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
+import { LONG_GOP_PROXY_THRESHOLD_SEC, type DetectedCropRect, type SourceFrameIndex, type SourceMediaInfo } from "@/types/news";
 import { extractIngestMediaId } from "@/utils/idUtils";
+import { parseRationalFps } from "@/utils/mediaClock";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -163,19 +163,6 @@ const extractAudioWaveformPeaks = async (
     return peaks;
 };
 
-const extractAudioSidecar = async (mp4Path: string, signal?: AbortSignal): Promise<void> => {
-    const sidecarPath = `${mp4Path}${AUDIO_SIDECAR_SUFFIX}`;
-    try {
-        await spawnExec("ffmpeg", [
-            "-y", "-hide_banner", "-loglevel", "error", "-nostats",
-            "-i", mp4Path, "-vn", "-sn", "-dn", "-c:a", "copy", "-movflags", "+faststart", sidecarPath,
-        ], { signal, timeoutMs: 30_000 });
-    } catch (err) {
-        await fs.promises.unlink(sidecarPath).catch(() => {});
-        if (signal?.aborted) throw err;
-    }
-};
-
 const extractPreviewProxy = async (mp4Path: string, fps: number, hasAudio: boolean, isHdr = false, signal?: AbortSignal): Promise<boolean> => {
     if (await resolvePreviewProxy(mp4Path)) return true;
     const proxyPath = `${mp4Path}${PREVIEW_PROXY_SUFFIX}`;
@@ -191,29 +178,79 @@ const extractPreviewProxy = async (mp4Path: string, fps: number, hasAudio: boole
     }
 };
 
-const probeSourceFrameIndex = async (
-    inputPath: string, mediaUrl: string, nominalFps: number, exactFps: number, fpsNum?: number, fpsDen?: number, signal?: AbortSignal
-): Promise<SourceFrameIndex | null> => {
+/** Single-pass `ffprobe` reading final container/stream metadata AND video packet PTS/keyframe index. */
+const probeOutputMetadataAndFrames = async (
+    inputPath: string, mediaUrl: string, fallbackMedia: SourceMediaInfo, fallbackDur: number, signal?: AbortSignal
+): Promise<{ frameIndex: SourceFrameIndex | null; mediaInfo: SourceMediaInfo; durationSec: number }> => {
+    const entries: { pts: number; isKey: boolean }[] = [];
+    let durationSec = fallbackDur;
+    let mediaInfo: SourceMediaInfo = fallbackMedia;
+    let fmtLine = "";
+    let stLine = "";
+
+    const flushCompactLine = (line: string) => {
+        if (line.startsWith("packet|")) {
+            let ptsStr = "";
+            let flags = "";
+            for (const part of line.split("|")) {
+                if (part.startsWith("pts_time=")) ptsStr = part.slice(9);
+                else if (part.startsWith("flags=")) flags = part.slice(6);
+            }
+            if (!flags.includes("D")) {
+                const pts = Number(ptsStr);
+                if (Number.isFinite(pts)) entries.push({ pts, isKey: flags.includes("K") });
+            }
+        } else if (line.startsWith("format|") && !fmtLine) {
+            fmtLine = line;
+        } else if (line.startsWith("stream|") && !stLine) {
+            stLine = line;
+        }
+    };
+
     try {
-        const entries: { pts: number; isKey: boolean }[] = [];
         await spawnExec("ffprobe", [
-            "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", inputPath,
-        ], {
-            signal,
-            timeoutMs: 60_000,
-            onStdoutLine: (line) => {
-                const commaIdx = line.indexOf(",");
-                if (commaIdx <= 0) return;
-                const flags = line.slice(commaIdx + 1);
-                // Ignore MP4/MOV edit-list discarded pre-roll frames so native frame indices match visible t>=0 playback
-                if (flags.includes("D")) return;
-                const pts = Number(line.slice(0, commaIdx));
-                if (!Number.isFinite(pts)) return;
-                entries.push({ pts, isKey: flags.includes("K") });
-            },
-        });
+            "-v", "error", "-show_entries",
+            "format=duration,bit_rate,size:stream=codec_type,codec_name,width,height,color_transfer,bit_rate,r_frame_rate,avg_frame_rate,channels:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation:packet=pts_time,flags",
+            "-select_streams", "v:0",
+            "-of", "compact=p=1", inputPath,
+        ], { signal, timeoutMs: 60_000, onStdoutLine: flushCompactLine });
+
+        const parseCompactFields = (line: string): Record<string, string> => {
+            const out: Record<string, string> = {};
+            for (const part of line.split("|").slice(1)) {
+                const eq = part.indexOf("=");
+                if (eq > 0) out[part.slice(0, eq)] = part.slice(eq + 1);
+            }
+            return out;
+        };
+        if (fmtLine) {
+            const f = parseCompactFields(fmtLine);
+            const d = Math.max(0, toFiniteNumber(f.duration));
+            if (d > 0) durationSec = d;
+            const sz = toPositiveInt(f.size);
+            if (sz) mediaInfo = { ...mediaInfo, fileSize: sz };
+        }
+        if (stLine) {
+            const s = parseCompactFields(stLine);
+            const { exactFps, nominalFps, fpsNum, fpsDen } = parseRationalFps(s.avg_frame_rate, s.r_frame_rate);
+            const codedW = toPositiveInt(s.width) ?? mediaInfo.width;
+            const codedH = toPositiveInt(s.height) ?? mediaInfo.height;
+            const rawRot = toFiniteNumber(s["side_data_list_rotation"] ?? s["tag:rotate"]);
+            const isQuarterTurn = Math.abs(Math.round(rawRot)) % 180 === 90;
+            const colorTransfer = (s.color_transfer || "").toLowerCase();
+            mediaInfo = {
+                ...mediaInfo,
+                width: isQuarterTurn ? codedH : codedW,
+                height: isQuarterTurn ? codedW : codedH,
+                exactFps, nominalFps, fpsNum, fpsDen,
+                videoCodec: s.codec_name || mediaInfo.videoCodec,
+                isHdr: colorTransfer === "arib-std-b67" || colorTransfer === "smpte2084",
+                videoBitrate: toPositiveInt(s.bit_rate) ?? mediaInfo.videoBitrate,
+            };
+        }
+
         entries.sort((a, b) => a.pts - b.pts);
-        if (!entries.length) return null;
+        if (!entries.length) return { frameIndex: null, mediaInfo, durationSec };
 
         const startTime = entries[0]!.pts;
         const frameTimes = entries.map((item) => Math.max(0, Math.round((item.pts - startTime) * 1_000_000) / 1_000_000));
@@ -222,15 +259,19 @@ const probeSourceFrameIndex = async (
         for (let i = 0; i < entries.length; i++) if (entries[i]!.isKey) keyframes.push(i);
 
         return {
-            mediaUrl, fps: exactFps, nominalFps,
-            ...(fpsNum && fpsDen ? { fpsNum, fpsDen } : {}),
-            startTime,
-            duration: frameTimes.at(-1)! + (medianInterval || 1 / exactFps),
-            frameCount: frameTimes.length, cfr, keyframes, pts: cfr ? [] : frameTimes,
+            mediaInfo,
+            durationSec,
+            frameIndex: {
+                mediaUrl, fps: mediaInfo.exactFps, nominalFps: mediaInfo.nominalFps,
+                ...(mediaInfo.fpsNum && mediaInfo.fpsDen ? { fpsNum: mediaInfo.fpsNum, fpsDen: mediaInfo.fpsDen } : {}),
+                startTime,
+                duration: frameTimes.at(-1)! + (medianInterval || 1 / mediaInfo.exactFps),
+                frameCount: frameTimes.length, cfr, keyframes, pts: cfr ? [] : frameTimes,
+            },
         };
     } catch (err) {
         if (signal?.aborted) throw err;
-        return null;
+        return { frameIndex: null, mediaInfo, durationSec };
     }
 };
 
@@ -243,7 +284,7 @@ const persistFrameIndexSidecar = async (mediaName: string, mediaUrl: string, fra
 
 const CROPDETECT_SAMPLE_RATIOS = [0.12, 0.27, 0.42, 0.57, 0.72, 0.86] as const;
 
-/** Probes evenly spaced frames with FFmpeg `cropdetect` to identify symmetric baked-in black bars without blocking ingest. */
+/** Single-process FFmpeg `cropdetect` probing evenly spaced frames to detect symmetric baked-in black bars. */
 const detectBlackBars = async (
     mp4Path: string,
     durationSec: number,
@@ -256,27 +297,29 @@ const detectBlackBars = async (
         ? CROPDETECT_SAMPLE_RATIOS.map((r) => Math.max(0, Math.round(durationSec * r * 1000) / 1000))
         : [0];
     const boxes: DetectedCropRect[] = [];
-    for (let i = 0; i < sampleTimes.length; i += 3) {
-        const batch = sampleTimes.slice(i, i + 3);
-        await Promise.all(batch.map(async (t) => {
-            try {
-                await spawnExec("ffmpeg", [
-                    "-hide_banner", "-loglevel", "info", "-nostats",
-                    "-ss", String(t), "-i", mp4Path,
-                    "-an", "-sn", "-dn", "-vframes", "3", "-vf", "cropdetect=limit=24:round=2:reset=0:skip=0",
-                    "-f", "null", "-",
-                ], {
-                    signal,
-                    timeoutMs: 6_000,
-                    onStderrLine: (line) => {
-                        const parsed = parseCropdetectBoxes(line);
-                        if (parsed.length) boxes.push(...parsed);
-                    },
-                });
-            } catch (err) {
-                if (signal?.aborted) throw err;
-            }
-        }));
+    const inputs: string[] = [];
+    const filterParts: string[] = [];
+    const concatPads: string[] = [];
+    for (let i = 0; i < sampleTimes.length; i++) {
+        inputs.push("-ss", String(sampleTimes[i]), "-i", mp4Path);
+        filterParts.push(`[${i}:v]trim=end_frame=3,setpts=PTS-STARTPTS[cv${i}]`);
+        concatPads.push(`[cv${i}]`);
+    }
+    const filter = `${filterParts.join(";")};${concatPads.join("")}concat=n=${sampleTimes.length}:v=1:a=0,cropdetect=limit=24:round=2:reset=0:skip=0`;
+    try {
+        await spawnExec("ffmpeg", [
+            "-hide_banner", "-loglevel", "info", "-nostats",
+            ...inputs, "-an", "-sn", "-dn", "-filter_complex", filter, "-f", "null", "-",
+        ], {
+            signal,
+            timeoutMs: 12_000,
+            onStderrLine: (line) => {
+                const parsed = parseCropdetectBoxes(line);
+                if (parsed.length) boxes.push(...parsed);
+            },
+        });
+    } catch (err) {
+        if (signal?.aborted) throw err;
     }
     return resolveDetectedLetterboxCrop(boxes, srcWidth, srcHeight);
 };
@@ -287,10 +330,10 @@ const runLosslessVideoIngest = async (
     onStage?: (stage: string) => void, signal?: AbortSignal
 ) => {
     onStage?.("PROBING STREAMS & CODECS (FFPROBE)...");
-    const [{ probeOk, probeError, hasVideo, copyAudio, durationSec, startTime, videoStartTime, audioStartTime, mediaInfo: rawMediaInfo }, preroll] = await Promise.all([
-        probeMediaFile(inputPath, { fileSize, signal }),
-        stripEditList ? probeMp4EditListPreroll(inputPath, signal) : Promise.resolve({ hasVideoPreroll: false, hasAudioPreroll: false }),
-    ]);
+    const {
+        probeOk, probeError, hasVideo, copyAudio, durationSec, startTime, videoStartTime, audioStartTime,
+        hasVideoPreroll = false, hasAudioPreroll = false, mediaInfo: rawMediaInfo,
+    } = await probeMediaFile(inputPath, { fileSize, signal, checkPreroll: stripEditList });
     if (!probeOk || !hasVideo) {
         throw new HttpRouteError(
             !probeOk ? (probeError || "Uploaded file could not be probed as a valid video") : "Uploaded file has no readable video stream",
@@ -301,12 +344,12 @@ const runLosslessVideoIngest = async (
     const videoEmptyEditDelay = stripEditList && rawMediaInfo.hasAudio && (videoStartTime ?? 0) > (audioStartTime ?? 0) + 0.03
         ? (videoStartTime ?? 0)
         : 0;
-    const needsVideoEditListBake = stripEditList && (preroll.hasVideoPreroll || videoEmptyEditDelay > 0.03);
+    const needsVideoEditListBake = stripEditList && (hasVideoPreroll || videoEmptyEditDelay > 0.03);
     const canCopyVideo = !needsVideoEditListBake && (!rawVideoCodec || MP4_COPYABLE_VIDEO_CODECS.has(rawVideoCodec));
-    const effectiveCopyAudio = copyAudio && !needsVideoEditListBake && !preroll.hasAudioPreroll;
+    const effectiveCopyAudio = copyAudio && !needsVideoEditListBake && !hasAudioPreroll;
     const preserveEditListSync = Boolean(rawMediaInfo.audioDelaySec && Math.abs(rawMediaInfo.audioDelaySec) > 0.03);
     const syncAudioFilter = !effectiveCopyAudio && Boolean(rawMediaInfo.hasAudio)
-        && (stripEditList || preroll.hasAudioPreroll || needsVideoEditListBake || preserveEditListSync);
+        && (stripEditList || hasAudioPreroll || needsVideoEditListBake || preserveEditListSync);
     const trimStartSec = videoEmptyEditDelay > 0.03 ? videoEmptyEditDelay : undefined;
 
     let stageLabel = needsVideoEditListBake
@@ -319,7 +362,7 @@ const runLosslessVideoIngest = async (
     onStage?.(`${stageLabel}... 0%`);
 
     const sidecarPath = `${outputPath}${AUDIO_SIDECAR_SUFFIX}`;
-    const inlineAudioSidecar = Boolean(rawMediaInfo.hasAudio) && effectiveCopyAudio;
+    const inlineAudioSidecar = Boolean(rawMediaInfo.hasAudio);
     const primaryArgs = buildIngestFfmpegArgs({
         inputPath, outputPath, sidecarPath, stripEditList, syncAudioFilter, trimStartSec, isMkv, startTime,
         canCopyVideo, rawVideoCodec, isHdr: rawMediaInfo.isHdr, copyAudio: effectiveCopyAudio, inlineAudioSidecar, audioChannels: rawMediaInfo.audioChannels,
@@ -335,7 +378,6 @@ const runLosslessVideoIngest = async (
     });
 
     let didTranscodeVideo = !canCopyVideo;
-    let didInlineAudioSidecar = inlineAudioSidecar;
     if (canCopyVideo) {
         try {
             await runEncode(primaryArgs, true);
@@ -349,10 +391,9 @@ const runLosslessVideoIngest = async (
             stageLabel = "STREAM COPY REJECTED — TRANSCODING TO H.264 MP4";
             onStage?.(`${stageLabel}... 0%`);
             didTranscodeVideo = true;
-            didInlineAudioSidecar = false;
             const fallbackArgs = buildIngestFfmpegArgs({
                 inputPath, outputPath, sidecarPath, stripEditList, syncAudioFilter: Boolean(rawMediaInfo.hasAudio), trimStartSec, isMkv, startTime,
-                canCopyVideo: false, rawVideoCodec, isHdr: rawMediaInfo.isHdr, copyAudio: false, inlineAudioSidecar: false, audioChannels: rawMediaInfo.audioChannels,
+                canCopyVideo: false, rawVideoCodec, isHdr: rawMediaInfo.isHdr, copyAudio: false, inlineAudioSidecar, audioChannels: rawMediaInfo.audioChannels,
             });
             await withExportSlot(() => runEncode(fallbackArgs, false), signal);
         }
@@ -360,17 +401,11 @@ const runLosslessVideoIngest = async (
         await withExportSlot(() => runEncode(primaryArgs, false), signal);
     }
 
-    onStage?.(didInlineAudioSidecar ? "INDEXING SOURCE FRAMES & WAVEFORM..." : "INDEXING SOURCE FRAMES, WAVEFORM & AUDIO RAIL...");
-    // Re-probe normalized MP4 so cached dimensions, exact duration, rational FPS & audio metadata match disk 1:1
-    const outputProbe = await probeMediaFile(outputPath, { signal, timeoutMs: 15_000 });
-    const mediaInfo = outputProbe.probeOk ? { ...rawMediaInfo, ...outputProbe.mediaInfo } : rawMediaInfo;
-    const probedDurationSec = outputProbe.probeOk && outputProbe.durationSec > 0 ? outputProbe.durationSec : durationSec;
-    const gopFps = mediaInfo.nominalFps;
-    const [frameIndex, audioPeaks, detectedCrop] = await Promise.all([
-        probeSourceFrameIndex(outputPath, "", gopFps, mediaInfo.exactFps, mediaInfo.fpsNum, mediaInfo.fpsDen, signal),
-        mediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, probedDurationSec, signal) : Promise.resolve(undefined),
-        detectBlackBars(outputPath, probedDurationSec, mediaInfo.width, mediaInfo.height, signal),
-        mediaInfo.hasAudio && !didInlineAudioSidecar ? extractAudioSidecar(outputPath, signal) : Promise.resolve(),
+    onStage?.("INDEXING SOURCE FRAMES & WAVEFORM...");
+    const [{ frameIndex, mediaInfo, durationSec: probedDurationSec }, audioPeaks, detectedCrop] = await Promise.all([
+        probeOutputMetadataAndFrames(outputPath, "", rawMediaInfo, durationSec, signal),
+        rawMediaInfo.hasAudio ? extractAudioWaveformPeaks(outputPath, durationSec, signal) : Promise.resolve(undefined),
+        detectBlackBars(outputPath, durationSec, rawMediaInfo.width, rawMediaInfo.height, signal),
     ]);
     const enrichedFrameIndex = frameIndex && audioPeaks?.length ? { ...frameIndex, audioPeaks } : frameIndex;
     const resolvedDuration = probedDurationSec > 0 ? probedDurationSec : (enrichedFrameIndex?.duration ?? 0);
@@ -378,7 +413,7 @@ const runLosslessVideoIngest = async (
     let hasPreviewProxy = false;
     if ((gopStats.maxGopSec ?? 0) > LONG_GOP_PROXY_THRESHOLD_SEC) {
         onStage?.("BUILDING FAST-SCRUB PREVIEW (1S GOP)...");
-        hasPreviewProxy = await withExportSlot(() => extractPreviewProxy(outputPath, gopFps, Boolean(mediaInfo.hasAudio), Boolean(mediaInfo.isHdr), signal), signal);
+        hasPreviewProxy = await withExportSlot(() => extractPreviewProxy(outputPath, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), Boolean(mediaInfo.isHdr), signal), signal);
     }
     return {
         fps: mediaInfo.exactFps,
@@ -392,7 +427,6 @@ const runLosslessVideoIngest = async (
             ...(hasPreviewProxy ? { hasPreviewProxy: true } : {}),
             moovBeforeMdat: true,
             detectedCrop,
-            cropDetectVersion: CROP_DETECT_VERSION,
         },
     };
 };
@@ -465,10 +499,7 @@ const resolveMediaFile = async (request: Request): Promise<{ filePath: string; t
     if (!SAFE_MEDIA_ID_RE.test(id)) return jsonNoStore({ error: "Invalid video id" }, 400);
     const url = new URL(request.url);
     const basePath = path.join(CACHE_DIR, path.basename(id));
-    if (url.searchParams.get("track") === "audio") {
-        const sidecar = await resolveAudioSidecar(basePath);
-        if (sidecar) return { filePath: sidecar.path, totalSize: sidecar.size, contentType: "audio/mp4" };
-    } else if (url.searchParams.get("track") === "preview") {
+    if (url.searchParams.get("track") === "preview") {
         const proxy = await resolvePreviewProxy(basePath);
         if (proxy) return { filePath: proxy.path, totalSize: proxy.size, contentType: "video/mp4" };
     }
@@ -603,90 +634,6 @@ const serveFrameIndexRequest = async (request: Request, frameIndexName: string, 
     }
 };
 
-const withPinnedCachedVideo = async (
-    request: Request,
-    mediaId: string,
-    logTag: string,
-    fallbackMessage: string,
-    fn: (mp4Path: string, stat: fs.Stats, baseName: string) => Promise<Response>
-): Promise<Response> => {
-    const blocked = guardLocalMediaRoute(request, "Server ingest unavailable on serverless.");
-    if (blocked) return blocked;
-    if (!SAFE_MEDIA_ID_RE.test(mediaId)) return jsonNoStore({ error: "Invalid video id" }, 400);
-    const unpin = pinCachedMedia([mediaId]);
-    try {
-        const baseName = path.basename(mediaId);
-        const mp4Path = path.join(CACHE_DIR, baseName);
-        const stat = await fs.promises.stat(mp4Path).catch(() => null);
-        if (!stat?.isFile()) return jsonNoStore({ error: "Video not found" }, 404);
-        return await fn(mp4Path, stat, baseName);
-    } catch (error) {
-        return handleRouteError(request, error, logTag, fallbackMessage);
-    } finally {
-        unpin();
-    }
-};
-
-const serveWaveformRequest = (request: Request, mediaId: string): Promise<Response> =>
-    withPinnedCachedVideo(request, mediaId, "WAVEFORM_EXTRACT_ERROR", "Waveform extraction failed", async (mp4Path, _stat, baseName) => {
-        const frameIndexPath = path.join(CACHE_DIR, `${baseName}${FRAME_LOG_SUFFIX}`);
-        let parsedFrameIndex: (SourceFrameIndex & Record<string, unknown>) | null = null;
-        try {
-            const rawJson = await fs.promises.readFile(frameIndexPath, "utf8");
-            parsedFrameIndex = JSON.parse(rawJson) as SourceFrameIndex & Record<string, unknown>;
-            if (Array.isArray(parsedFrameIndex.audioPeaks) && parsedFrameIndex.audioPeaks.length > 0) {
-                return NextResponse.json({ peaks: parsedFrameIndex.audioPeaks }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
-            }
-        } catch { /* no cached frame index yet */ }
-
-        const knownDur = parsedFrameIndex && Number.isFinite(parsedFrameIndex.duration) && parsedFrameIndex.duration > 0
-            ? parsedFrameIndex.duration
-            : (await probeMediaFile(mp4Path, { signal: request.signal })).durationSec;
-        const peaks = await extractAudioWaveformPeaks(mp4Path, knownDur, request.signal);
-        if (peaks?.length && parsedFrameIndex) {
-            const tmpPath = `${frameIndexPath}.tmp-${crypto.randomUUID()}`;
-            try {
-                await fs.promises.writeFile(tmpPath, JSON.stringify({ ...parsedFrameIndex, audioPeaks: peaks }), "utf8");
-                await fs.promises.rename(tmpPath, frameIndexPath);
-            } catch {
-                await fs.promises.unlink(tmpPath).catch(() => {});
-            }
-        }
-        return NextResponse.json(
-            { peaks: peaks ?? [] },
-            { headers: { "Cache-Control": peaks?.length ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
-        );
-    });
-
-const serveCropDetectRequest = (request: Request, mediaId: string): Promise<Response> =>
-    withPinnedCachedVideo(request, mediaId, "CROPDETECT_ERROR", "Black-bar detection failed", async (mp4Path, stat) => {
-        const { durationSec, mediaInfo } = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
-        const detectedCrop = await detectBlackBars(mp4Path, durationSec, mediaInfo.width, mediaInfo.height, request.signal);
-        return NextResponse.json(
-            { detectedCrop: detectedCrop ?? null },
-            { headers: { "Cache-Control": detectedCrop ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
-        );
-    });
-
-const servePreviewProxyRequest = (request: Request, mediaId: string): Promise<Response> =>
-    withPinnedCachedVideo(request, mediaId, "PREVIEW_PROXY_ERROR", "Preview proxy generation failed", async (mp4Path, stat) => {
-        if (await resolvePreviewProxy(mp4Path)) {
-            return NextResponse.json({ hasPreviewProxy: true }, { headers: { "Cache-Control": IMMUTABLE_CACHE_CONTROL } });
-        }
-        const hasPreviewProxy = await withExportSlot(async () => {
-            if (await resolvePreviewProxy(mp4Path)) return true;
-            await assertDiskHeadroom();
-            const probe = await probeMediaFile(mp4Path, { fileSize: stat.size, signal: request.signal });
-            if (!probe.probeOk) throw new HttpRouteError("Unable to probe video", 422);
-            const { mediaInfo } = probe;
-            return extractPreviewProxy(mp4Path, mediaInfo.nominalFps, Boolean(mediaInfo.hasAudio), Boolean(mediaInfo.isHdr), request.signal);
-        }, request.signal);
-        return NextResponse.json(
-            { hasPreviewProxy },
-            { headers: { "Cache-Control": hasPreviewProxy ? IMMUTABLE_CACHE_CONTROL : "no-store" } }
-        );
-    });
-
 /** Handles metadata preflight probes without allocating a file stream. */
 export async function HEAD(request: Request) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
@@ -707,12 +654,6 @@ export async function GET(request: Request) {
     const reqUrl = new URL(request.url);
     const frameIndexName = reqUrl.searchParams.get("frameIndex") || "";
     if (frameIndexName) return serveFrameIndexRequest(request, frameIndexName, false);
-    const waveformId = reqUrl.searchParams.get("waveform") || "";
-    if (waveformId) return serveWaveformRequest(request, waveformId);
-    const cropDetectId = reqUrl.searchParams.get("cropdetect") || "";
-    if (cropDetectId) return serveCropDetectRequest(request, cropDetectId);
-    const proxyId = reqUrl.searchParams.get("proxy") || "";
-    if (proxyId) return servePreviewProxyRequest(request, proxyId);
 
     const resolved = await resolveMediaFile(request);
     if (resolved instanceof Response) return resolved;
@@ -735,7 +676,6 @@ export async function GET(request: Request) {
 
 /** Immediately removes a cached studio video and its frame-index & audio sidecars on explicit clear/reset. */
 export async function DELETE(request: Request) {
-    if (process.env.VERCEL === "1") return new Response(null, { status: 204 });
     const id = extractIngestMediaId(request.url) || "";
     if (!SAFE_MEDIA_ID_RE.test(id)) return jsonNoStore({ error: "Invalid video id" }, 400);
     await requestMediaDelete(id, unlinkMediaWithSidecars);

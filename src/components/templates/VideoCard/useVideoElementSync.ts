@@ -3,26 +3,43 @@
 import { useRef, useEffect, useEffectEvent, useLayoutEffect, type SyntheticEvent } from "react";
 import type { LivePlaybackClock } from "@/app/admin/utils/livePlaybackClock";
 import {
-    type DetectedCropRect, evaluateOutroAudioGain, findSceneSpanAtTime, getPausedFrameBias, getSceneMediaSpans, getStandbyReadyTolerance,
-    resolveOutroCarryPlayableDur, resolveRationalFps, type VideoDraft, wrapMediaTime, wrapMediaToLoopAnchor, mediaTimeToTimelineTime, type PlaybackSyncProfile,
+    type DetectedCropRect, evaluateOutroAudioGain, findSceneSpanAtTime, getPausedFrameBias, getSceneMediaSpans,
+    getStandbyReadyTolerance, resolveRationalFps, type VideoDraft, wrapMediaTime, wrapMediaToLoopAnchor,
+    mediaTimeToTimelineTime, type PlaybackSyncProfile,
 } from "@/types/news";
-import { isAbortError } from "@/app/admin/utils/exportStatus";
-import { computeEffectiveVolume, type AmbientCropRect, type AmbientVisibilityState } from "./videoCardGeometry";
+import { computeEffectiveVolume } from "./videoCardGeometry";
 import { clampMediaTarget, getNextCutMediaTarget, isStandbyReadyAt, preParkStandbyDeck } from "./dualDeckHelpers";
 import { useAmbientCanvasPainter } from "./useAmbientCanvasPainter";
-import { useCompanionAudioLock, type VideoSyncRuntimeCtx } from "./useCompanionAudioLock";
 import { clearTimerRef, setDeckVisibility, useDualDeckLifecycle } from "./useDualDeckLifecycle";
 import {
     MOBILE_SCRUB_THROTTLE_MS,
-    createInitialAvSyncDiag,
     getCanPlayTimeoutMs,
+    hasOutroCarryReachedEof,
     resolveBoundaryCut,
     resolvePlaybackSyncAction,
     resolveScrubSeekTarget,
-    type AvSyncDiagSnapshot,
     type PlaybackEngineState,
 } from "./avSyncHelpers";
-import { formatMediaError, getFiniteDuration, safeSetMediaTime, seekMediaElement, waitForMediaEvent } from "./mediaAsyncHelpers";
+import { getFiniteDuration, safeSetMediaTime, seekMediaElement, waitForMediaEvent } from "./mediaAsyncHelpers";
+
+interface VideoSyncRuntimeCtx {
+    draft: VideoDraft;
+    videoSrc: string;
+    hasVideoElement: boolean;
+    isMasterMedia: boolean;
+    isPlaying: boolean;
+    isScrubbing: boolean;
+    exactScrub?: boolean;
+    isOutro: boolean;
+    outroAudioCarry?: boolean;
+    isCompactOrTouch: boolean;
+    playbackMode: 'play-all' | 'loop-angle';
+    playbackProfile: PlaybackSyncProfile;
+    effectiveMuted: boolean;
+    useStandbyDeck: boolean;
+    keyframeTimes?: number[];
+    liveClock?: LivePlaybackClock;
+}
 
 interface UseVideoElementSyncOptions {
     draft: VideoDraft;
@@ -34,6 +51,7 @@ interface UseVideoElementSyncOptions {
     exactScrub?: boolean;
     isOutro?: boolean;
     outroAudioCarry?: boolean;
+    isCompactOrTouch?: boolean;
     playbackMode?: 'play-all' | 'loop-angle';
     playbackProfile?: PlaybackSyncProfile;
     keyframeTimes?: number[];
@@ -43,21 +61,13 @@ interface UseVideoElementSyncOptions {
     effectiveMuted: boolean;
     ambientBlurActive?: boolean;
     activeCrop?: DetectedCropRect;
-    ambientCrop?: AmbientCropRect;
-    ambientVisibility?: AmbientVisibilityState;
     liveClock?: LivePlaybackClock;
     onTimeUpdate?: (current: number, duration: number) => void;
     onAspectDetected: (aspect: number) => void;
 }
 
-const DEFAULT_AMBIENT_CROP: AmbientCropRect = { xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 };
-const DEFAULT_AMBIENT_VISIBILITY: AmbientVisibilityState = { topVisible: false, botVisible: true };
-
-const isMobileOrBlobCtx = (ctx: Pick<VideoSyncRuntimeCtx, 'useStandbyDeck' | 'videoSrc'>): boolean =>
-    !ctx.useStandbyDeck || ctx.videoSrc.startsWith('blob:');
-
 /**
- * Synchronises dual-deck `<video>` playback + pure-`.m4a` companion `<audio>` rail with studio timeline state
+ * Synchronises dual-deck `<video>` playback (native muxed audio) with studio timeline state
  * via a single `AbortController`-scoped 5-state engine (`idle | seeking | priming | playing | buffering`).
  */
 export const useVideoElementSync = ({
@@ -70,6 +80,7 @@ export const useVideoElementSync = ({
     exactScrub = false,
     isOutro = false,
     outroAudioCarry = false,
+    isCompactOrTouch = false,
     playbackMode = 'play-all',
     playbackProfile = 'standard',
     keyframeTimes,
@@ -79,20 +90,14 @@ export const useVideoElementSync = ({
     effectiveMuted,
     ambientBlurActive = false,
     activeCrop,
-    ambientCrop = DEFAULT_AMBIENT_CROP,
-    ambientVisibility = DEFAULT_AMBIENT_VISIBILITY,
     liveClock,
     onTimeUpdate,
     onAspectDetected,
 }: UseVideoElementSyncOptions) => {
-    const audioOutputRef = useRef<HTMLMediaElement | null>(null);
     const engineStateRef = useRef<PlaybackEngineState>('idle');
     const opAbortRef = useRef<AbortController | null>(null);
     const ambientRafRef = useRef<number | null>(null);
-    const seekStartedAtRef = useRef<number | null>(null);
-    const avDiagRef = useRef<AvSyncDiagSnapshot>(createInitialAvSyncDiag());
-    const lastMobileScrubSeekAtRef = useRef(0);
-    const prevPlaybackProfileRef = useRef<PlaybackSyncProfile>(playbackProfile);
+    const lastScrubSeekAtRef = useRef(0);
     const preParkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const standbySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingScrubTargetRef = useRef<number | null>(null);
@@ -109,27 +114,18 @@ export const useVideoElementSync = ({
     const shouldPauseForOutro = isOutro && !outroAudioCarry;
 
     const ctxRef = useRef<VideoSyncRuntimeCtx>({
-        draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, outroAudioCarry, playbackMode,
-        playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes,
+        draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub,
+        isOutro: shouldPauseForOutro, outroAudioCarry, isCompactOrTouch, playbackMode,
+        playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes, liveClock,
     });
     const currentTimeRef = useRef(currentTime);
     const onTimeUpdateRef = useRef(onTimeUpdate);
 
     const {
         videoRef, standbyVideoRef, activeVideoRef, activeDeckRef, rVfcHandleRef, rVfcCallbackRef,
-        getActiveVideo, getStandbyVideo, releaseDetachedDeck, cancelRvfc, scheduleRvfc,
+        getActiveVideo, getStandbyVideo, cancelRvfc, scheduleRvfc,
         syncMountedDecks, resetDecksToPrimary, releaseAllVideoDecks,
     } = useDualDeckLifecycle(ctxRef);
-
-    const {
-        companionAudioRef, isCompanionFallback, isDecoupledActive, isAudioUnlocking,
-        pauseCompanionAudio, resetForNewSource, syncDetachedAudioRef, releaseCompanionAudio,
-        handleCompanionAudioError, handleCompanionAudioEnded, unlockCompanionAudio,
-        syncCompanionAudioToTime, handleCompanionAudioLoadedMetadata,
-        launchDecoupledAudioMaster, applyVideoFollowerTick, getRollingCompanionAudioTime,
-    } = useCompanionAudioLock({
-        videoSrc, ctxRef, currentTimeRef, audioOutputRef, avDiagRef, engineStateRef, getActiveVideo, releaseDetachedDeck,
-    });
 
     const cancelDeferredAmbientPaint = () => {
         if (ambientRafRef.current !== null) {
@@ -158,7 +154,6 @@ export const useVideoElementSync = ({
             if (!video.paused) video.pause();
         }
         if (standby && !standby.paused) standby.pause();
-        pauseCompanionAudio();
     };
 
     const preParkNextCut = (deck?: HTMLVideoElement | null) => {
@@ -178,17 +173,13 @@ export const useVideoElementSync = ({
         preParkStandbyDeck(standby, target, effectiveTol, standby ? (getFiniteDuration(standby, ctx.draft) ?? undefined) : undefined);
     };
 
-    /** Plays a `<video>` natively with consistent `AbortSignal` / `engineStateRef` / diagnostic error handling. */
     const playVideoDirect = async (video: HTMLVideoElement, signal: AbortSignal): Promise<boolean> => {
         video.muted = ctxRef.current.effectiveMuted;
         video.playbackRate = 1;
         try {
             await video.play();
-        } catch (err: unknown) {
-            if (!signal.aborted) {
-                if (!isAbortError(err)) avDiagRef.current.lastError = formatMediaError(err);
-                engineStateRef.current = 'idle';
-            }
+        } catch {
+            if (!signal.aborted) engineStateRef.current = 'idle';
             return false;
         }
         if (signal.aborted) return false;
@@ -199,27 +190,19 @@ export const useVideoElementSync = ({
     const forcedPrimaryFallbackRef = useRef(false);
     const scrubThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Sync refs before paint so `useSmoothFramingLoop`'s `useLayoutEffect` reads fresh `audioOutputRef` & `engineStateRef`
     useLayoutEffect(() => {
         isOutroTimelineRef.current = isOutro;
         Object.assign(ctxRef.current, {
-            draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro: shouldPauseForOutro, outroAudioCarry, playbackMode,
+            draft, videoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub,
+            isOutro: shouldPauseForOutro, outroAudioCarry, isCompactOrTouch, playbackMode,
             playbackProfile, effectiveMuted, useStandbyDeck, keyframeTimes, liveClock,
         });
         onTimeUpdateRef.current = onTimeUpdate;
-
         if (syncMountedDecks(useStandbyDeck)) forcedPrimaryFallbackRef.current = true;
-        syncDetachedAudioRef();
-
-        const decoupled = isDecoupledActive() && Boolean(companionAudioRef.current);
-        audioOutputRef.current = decoupled ? companionAudioRef.current : (activeVideoRef.current ?? videoRef.current);
-        avDiagRef.current.profile = playbackProfile;
-        avDiagRef.current.companionAudioActive = decoupled;
     });
 
     const { ambientCropRef, ambientVisibilityRef, ambientCanvases, paintAmbientCanvas } = useAmbientCanvasPainter({
-        videoSrc, ambientBlurActive, activeCrop, ambientCrop, ambientVisibility,
-        ctxRef, isHeavyVideo: playbackProfile !== 'standard', getActiveVideo,
+        videoSrc, ambientBlurActive, activeCrop, isHeavyVideo: playbackProfile !== 'standard',
     });
 
     const scheduleDeferredAmbientPaint = (video: HTMLVideoElement, force = false) => {
@@ -243,10 +226,8 @@ export const useVideoElementSync = ({
     const onUnmountCleanup = useEffectEvent(() => {
         clearPendingTimers();
         releaseAllVideoDecks();
-        releaseCompanionAudio();
     });
 
-    // Release hardware decoders & companion audio cleanly on real unmount
     useEffect(() => () => onUnmountCleanup(), []);
 
     const onResetForSource = useEffectEvent(() => {
@@ -256,9 +237,7 @@ export const useVideoElementSync = ({
         exactPlayStartRef.current = false;
         lastStandbyTargetRef.current = null;
         pauseAllDecks(videoRef.current, standbyVideoRef.current);
-        seekStartedAtRef.current = null;
         wasPlayingRef.current = false;
-        resetForNewSource();
         resetDecksToPrimary();
         if (srcChanged && Boolean(videoSrc) && ctxRef.current.hasVideoElement) {
             awaitingSourceLoadRef.current = true;
@@ -271,22 +250,17 @@ export const useVideoElementSync = ({
         }
     });
 
-    // Reset active deck & abort in-flight ops whenever `videoSrc` changes (`A6`, `A12`, `P198`)
     useEffect(() => {
         onResetForSource();
     }, [videoSrc]);
 
-    // Pure timing signature (excludes non-timing `shareHookText`, fixing `A8`)
     const scenesTimingKey = (draft.scenes || [])
         .map((s) => `${s.id}:${s.duration}:${s.clipStartOffset ?? ''}:${s.hookSourceSceneId ?? ''}:${s.mediaUrl ?? ''}:${s.mediaType ?? ''}:${s.hidden ? 1 : 0}`)
         .join('|');
     const prevScenesTimingKeyRef = useRef(scenesTimingKey);
 
-    const onPreParkNextCut = useEffectEvent(() => {
-        preParkNextCut();
-    });
+    const onPreParkNextCut = useEffectEvent(() => { preParkNextCut(); });
 
-    // Keep desktop standby deck freshly pre-parked whenever Hook/Re-Hook/Story offsets or durations change
     useEffect(() => {
         clearTimerRef(standbySyncTimerRef);
         if (!useStandbyDeck || isScrubbing || isOutro) return;
@@ -299,8 +273,6 @@ export const useVideoElementSync = ({
 
     const onSyncAudioLevels = useEffectEvent(() => {
         const video = getActiveVideo();
-        const audio = companionAudioRef.current;
-        const decoupled = isDecoupledActive() && Boolean(audio);
         const ctx = ctxRef.current;
         const baseVol = computeEffectiveVolume(ctx.draft, currentTimeRef.current);
         const liveDur = video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
@@ -309,12 +281,8 @@ export const useVideoElementSync = ({
             ? Math.max(0, Math.min(1, (ctx.draft.volume ?? 1) * evaluateOutroAudioGain(ctx.draft, outroT, liveDur)))
             : baseVol;
         if (video) {
-            video.muted = decoupled ? true : effectiveMuted;
+            video.muted = effectiveMuted;
             video.volume = targetVol;
-        }
-        if (audio) {
-            audio.muted = isAudioUnlocking() ? true : effectiveMuted;
-            audio.volume = targetVol;
         }
         const standby = getStandbyVideo();
         if (standby) standby.muted = true;
@@ -324,193 +292,130 @@ export const useVideoElementSync = ({
 
     useEffect(() => {
         onSyncAudioLevels();
-    }, [effectiveMuted, draft.volume, draft.outroAudioCarry, draft.outroAudioFade, draft.outroAudioDuration, scenesMuteKey, isPlaying, playbackProfile, isCompanionFallback, hasVideoElement, videoSrc, useStandbyDeck]);
+    }, [effectiveMuted, draft.volume, draft.outroAudioCarry, draft.outroAudioFade, draft.outroAudioDuration, scenesMuteKey, isPlaying, playbackProfile, hasVideoElement, videoSrc, useStandbyDeck]);
 
-    const scheduleTrailingScrubFlush = (waitMs: number) => {
-        clearTimerRef(scrubThrottleTimerRef);
-        scrubThrottleTimerRef.current = setTimeout(() => {
-            scrubThrottleTimerRef.current = null;
-            const video = getActiveVideo();
-            const pending = pendingScrubTargetRef.current;
-            const ctx = ctxRef.current;
-            if (!video || pending === null || !ctx.isScrubbing || ctx.isPlaying || video.readyState < 1 || video.seeking) return;
-            pendingScrubTargetRef.current = null;
-            const scrubTol = ctx.exactScrub ? 0.005 : 0.045;
-            if (Math.abs(video.currentTime - pending) > scrubTol) {
-                lastMobileScrubSeekAtRef.current = performance.now();
-                safeSetMediaTime(video, pending);
-            }
-        }, Math.max(16, Math.ceil(waitMs)));
-    };
-
-    const refreshAmbientGlow = (e?: SyntheticEvent<HTMLVideoElement>) => {
-        const video = getActiveVideo();
-        const standby = getStandbyVideo();
-        if (e && standby && e.currentTarget === standby && standby !== video) {
-            const pendingStandby = pendingStandbyTargetRef.current;
-            if (pendingStandby !== null && !standby.seeking) {
-                pendingStandbyTargetRef.current = null;
-                const baseTol = getStandbyReadyTolerance(resolveRationalFps(ctxRef.current.draft));
-                const effectiveTol = lastStandbyTargetRef.current !== null && Math.abs(pendingStandby - lastStandbyTargetRef.current) > 0.001
-                    ? Math.min(baseTol, 0.001)
-                    : baseTol;
-                if (standby.readyState >= 1) lastStandbyTargetRef.current = pendingStandby;
-                preParkStandbyDeck(standby, pendingStandby, effectiveTol, getFiniteDuration(standby, ctxRef.current.draft) ?? undefined);
+    /** Single coalesced non-playing seek helper (desktop scrubs unthrottled; compact/touch throttles heavy clips). */
+    const queueMediaSeek = (video: HTMLVideoElement, target: number, tol: number, allowThrottle: boolean) => {
+        const shouldThrottle = allowThrottle && (ctxRef.current.isCompactOrTouch || (Boolean(ctxRef.current.exactScrub) && ctxRef.current.playbackProfile !== 'standard'));
+        const nowMs = performance.now();
+        const remaining = shouldThrottle ? MOBILE_SCRUB_THROTTLE_MS - (nowMs - lastScrubSeekAtRef.current) : 0;
+        if (video.seeking || remaining > 0) {
+            pendingScrubTargetRef.current = target;
+            if (!video.seeking && remaining > 0) {
+                clearTimerRef(scrubThrottleTimerRef);
+                scrubThrottleTimerRef.current = setTimeout(() => {
+                    scrubThrottleTimerRef.current = null;
+                    const v = getActiveVideo();
+                    const pending = pendingScrubTargetRef.current;
+                    const ctx = ctxRef.current;
+                    if (!v || pending === null || !ctx.isScrubbing || ctx.isPlaying || v.readyState < 1 || v.seeking) return;
+                    pendingScrubTargetRef.current = null;
+                    const tTol = ctx.exactScrub ? 0.005 : 0.045;
+                    if (Math.abs(v.currentTime - pending) > tTol) {
+                        lastScrubSeekAtRef.current = performance.now();
+                        safeSetMediaTime(v, pending);
+                    }
+                }, Math.max(16, Math.ceil(remaining)));
             }
             return;
         }
+        clearTimerRef(scrubThrottleTimerRef);
+        pendingScrubTargetRef.current = null;
+        if (Math.abs(video.currentTime - target) > tol) {
+            lastScrubSeekAtRef.current = nowMs;
+            safeSetMediaTime(video, target);
+        }
+    };
+
+    const handleStandbySeeked = (e: SyntheticEvent<HTMLVideoElement>) => {
+        const standby = e.currentTarget;
+        if (standby === getActiveVideo()) { handleActiveSeeked(e); return; }
+        const pendingStandby = pendingStandbyTargetRef.current;
+        if (pendingStandby !== null && !standby.seeking) {
+            pendingStandbyTargetRef.current = null;
+            const baseTol = getStandbyReadyTolerance(resolveRationalFps(ctxRef.current.draft));
+            const effectiveTol = lastStandbyTargetRef.current !== null && Math.abs(pendingStandby - lastStandbyTargetRef.current) > 0.001
+                ? Math.min(baseTol, 0.001)
+                : baseTol;
+            if (standby.readyState >= 1) lastStandbyTargetRef.current = pendingStandby;
+            preParkStandbyDeck(standby, pendingStandby, effectiveTol, getFiniteDuration(standby, ctxRef.current.draft) ?? undefined);
+        }
+    };
+
+    const handleActiveSeeked = (e?: SyntheticEvent<HTMLVideoElement>) => {
+        const video = getActiveVideo();
         if (!video || (e && e.currentTarget !== video)) return;
         const ctx = ctxRef.current;
-        const isMobileOrBlob = isMobileOrBlobCtx(ctx);
-        if (!(ctx.isScrubbing && isMobileOrBlob) && !(ctx.isPlaying && !ctx.isScrubbing)) {
+        if (!(ctx.isScrubbing && ctx.isCompactOrTouch) && !(ctx.isPlaying && !ctx.isScrubbing)) {
             scheduleDeferredAmbientPaint(video, true);
         }
         const pending = pendingScrubTargetRef.current;
         if (pending !== null && video.readyState >= 1 && !ctx.isPlaying && !video.seeking && engineStateRef.current === 'idle') {
             if (ctx.isScrubbing) {
-                const nowMs = performance.now();
-                const shouldThrottle = isMobileOrBlob || (Boolean(ctx.exactScrub) && ctx.playbackProfile !== 'standard');
-                const remaining = MOBILE_SCRUB_THROTTLE_MS - (nowMs - lastMobileScrubSeekAtRef.current);
-                if (shouldThrottle && remaining > 0) {
-                    scheduleTrailingScrubFlush(remaining);
-                    return;
-                }
-                clearTimerRef(scrubThrottleTimerRef);
-                pendingScrubTargetRef.current = null;
-                const scrubTol = ctx.exactScrub ? 0.005 : 0.045;
-                if (Math.abs(video.currentTime - pending) > scrubTol) {
-                    lastMobileScrubSeekAtRef.current = nowMs;
-                    safeSetMediaTime(video, pending);
-                }
+                queueMediaSeek(video, pending, ctx.exactScrub ? 0.005 : 0.045, true);
             } else {
-                clearTimerRef(scrubThrottleTimerRef);
-                pendingScrubTargetRef.current = null;
-                if (Math.abs(video.currentTime - pending) > 0.001) safeSetMediaTime(video, pending);
-                if (isDecoupledActive()) syncCompanionAudioToTime(pending, true);
+                queueMediaSeek(video, pending, 0.001, false);
             }
         }
     };
 
-    const launchAndSyncMedia = async (video: HTMLVideoElement, signal: AbortSignal, timelineTime?: number, exactAudioTarget?: number) => {
-        const launchedDecoupled = await launchDecoupledAudioMaster(video, signal, exactAudioTarget);
-        if (signal.aborted) return;
-        if (!launchedDecoupled && !(await playVideoDirect(video, signal))) return;
-        scheduleDeferredAmbientPaint(video, false);
-        scheduleRvfc(video);
-        if (!isOutroTimelineRef.current) {
-            const reportDur = ctxRef.current.isMasterMedia ? (getFiniteDuration(video, ctxRef.current.draft) ?? 0) : 0;
-            onTimeUpdateRef.current?.(timelineTime ?? currentTimeRef.current, reportDur);
-        }
-    };
-
-    /** Biases exact paused seeks inside frame k so MKV 1ms PTS jitter never paints frame k-1. */
     const computePausedFrameTarget = (clampedTarget: number, vDur: number, tol: number, draft: VideoDraft): number => {
         if (tol > 0.005) return clampedTarget;
         const bias = getPausedFrameBias(resolveRationalFps(draft));
         return Math.min(Math.max(0, vDur - 0.005), clampedTarget + bias);
     };
 
-    /** Single linear `AbortSignal`-scoped seek & playback orchestrator (`A7`). */
     const seekAndSync = (video: HTMLVideoElement, targetMediaTime: number, shouldPlay: boolean, toleranceSec?: number) => {
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
         if (video.readyState < 1 || vDur === null) return;
 
         const clampedTarget = clampMediaTarget(targetMediaTime, vDur);
         const tol = toleranceSec ?? (shouldPlay ? 0.08 : 0.045);
-        const pausedTarget = !shouldPlay
-            ? computePausedFrameTarget(clampedTarget, vDur, tol, ctxRef.current.draft)
-            : clampedTarget;
+        const pausedTarget = !shouldPlay ? computePausedFrameTarget(clampedTarget, vDur, tol, ctxRef.current.draft) : clampedTarget;
         const needsSeek = Math.abs(video.currentTime - (shouldPlay ? clampedTarget : pausedTarget)) > tol;
-        const decoupled = isDecoupledActive();
 
         video.playbackRate = 1;
-        if (decoupled) {
-            video.muted = true;
-            syncCompanionAudioToTime(clampedTarget, true, Math.min(0.045, tol));
-        }
-
         if (!shouldPlay) {
             cancelActiveOp();
             if (!video.paused) video.pause();
-            if (video.seeking) pendingScrubTargetRef.current = pausedTarget;
-            else {
-                pendingScrubTargetRef.current = null;
-                if (needsSeek) safeSetMediaTime(video, pausedTarget);
-            }
+            queueMediaSeek(video, pausedTarget, tol, false);
             return;
         }
 
         const signal = beginOp();
         pendingScrubTargetRef.current = null;
-        const isMobileOrBlob = isMobileOrBlobCtx(ctxRef.current);
+        const isCompact = ctxRef.current.isCompactOrTouch;
 
         void (async () => {
             if (needsSeek || video.seeking) {
                 engineStateRef.current = 'seeking';
                 if (!video.paused) video.pause();
-                seekStartedAtRef.current = performance.now();
-                avDiagRef.current.lastSeekTargetSec = clampedTarget;
                 await seekMediaElement(video, clampedTarget, { signal, toleranceSec: Math.min(0.045, tol), timeoutMs: 4000 });
                 if (signal.aborted) return;
-            } else if (decoupled && !video.paused) {
-                video.pause();
             }
-
             engineStateRef.current = 'priming';
             if (video.readyState < 3 || video.seeking) {
                 await waitForMediaEvent(video, ["canplay", "canplaythrough"], {
                     signal,
-                    timeoutMs: getCanPlayTimeoutMs(isMobileOrBlob),
+                    timeoutMs: getCanPlayTimeoutMs(isCompact),
                     predicate: () => !video.seeking && video.readyState >= 3,
                 });
                 if (signal.aborted) return;
             }
-
             const ctx = ctxRef.current;
             if (!ctx.isPlaying || ctx.isScrubbing || ctx.isOutro) {
                 engineStateRef.current = 'idle';
                 return;
             }
-
-            if (seekStartedAtRef.current !== null) {
-                avDiagRef.current.lastSeekDurationMs = Math.round(performance.now() - seekStartedAtRef.current);
-                avDiagRef.current.readyStateAtPlay = video.readyState;
-                seekStartedAtRef.current = null;
+            if (!(await playVideoDirect(video, signal))) return;
+            scheduleDeferredAmbientPaint(video, false);
+            scheduleRvfc(video);
+            if (!isOutroTimelineRef.current) {
+                onTimeUpdateRef.current?.(currentTimeRef.current, ctxRef.current.isMasterMedia ? (getFiniteDuration(video, ctxRef.current.draft) ?? 0) : 0);
             }
-
-            await launchAndSyncMedia(video, signal, undefined, tol <= 0.005 ? clampedTarget : undefined);
         })();
     };
 
-    const onHandoffPlaybackProfile = useEffectEvent((nextProfile: PlaybackSyncProfile) => {
-        const prev = prevPlaybackProfileRef.current;
-        prevPlaybackProfileRef.current = nextProfile;
-        if (prev === nextProfile) return;
-        const video = getActiveVideo();
-        if (!video) return;
-        const ctx = ctxRef.current;
-        if (isDecoupledActive()) {
-            video.muted = true;
-            if (video.readyState >= 1) {
-                if (ctx.isPlaying && !ctx.isScrubbing && !ctx.isOutro) seekAndSync(video, video.currentTime, true);
-                else syncCompanionAudioToTime(video.currentTime, true);
-            }
-        } else if (prev === 'decoupled-audio-lock') {
-            cancelActiveOp();
-            pauseCompanionAudio();
-            video.playbackRate = 1;
-            video.muted = ctx.effectiveMuted;
-            audioOutputRef.current = video;
-            if (ctx.isPlaying && !ctx.isScrubbing && !ctx.isOutro && !video.paused) engineStateRef.current = 'playing';
-        }
-    });
-
-    // Seamlessly hand off audio when `playbackProfile` switches mid-session
-    useEffect(() => {
-        onHandoffPlaybackProfile(playbackProfile);
-    }, [playbackProfile]);
-
-    /** Swaps instantaneously to the pre-parked desktop standby deck (0ms seek latency) or falls back to `seekAndSync`. */
     const transitionToMediaTime = (outgoing: HTMLVideoElement, targetMediaTime: number, nextTimelineTime: number) => {
         currentTimeRef.current = nextTimelineTime;
         const standby = getStandbyVideo();
@@ -527,29 +432,18 @@ export const useVideoElementSync = ({
             lastStandbyTargetRef.current = null;
 
             const ctx = ctxRef.current;
-            const decoupled = isDecoupledActive() && Boolean(companionAudioRef.current);
-            standby.muted = decoupled ? true : ctx.effectiveMuted;
+            standby.muted = ctx.effectiveMuted;
             standby.playbackRate = 1;
             standby.volume = computeEffectiveVolume(ctx.draft, nextTimelineTime);
-            audioOutputRef.current = decoupled ? companionAudioRef.current : standby;
 
             if (ctx.isPlaying && !ctx.isScrubbing) {
-                if (decoupled) {
-                    void launchAndSyncMedia(standby, beginOp(), nextTimelineTime);
-                } else {
-                    engineStateRef.current = 'playing';
-                    standby.play().catch((err: unknown) => {
-                        if (!isAbortError(err) && activeVideoRef.current === standby) {
-                            avDiagRef.current.lastError = formatMediaError(err);
-                            engineStateRef.current = 'idle';
-                        }
-                    });
-                    scheduleDeferredAmbientPaint(standby, false);
-                    const reportDur = ctxRef.current.isMasterMedia ? (getFiniteDuration(standby, ctxRef.current.draft) ?? 0) : 0;
-                    onTimeUpdateRef.current?.(nextTimelineTime, reportDur);
-                }
+                engineStateRef.current = 'playing';
+                standby.play().catch(() => {
+                    if (activeVideoRef.current === standby) engineStateRef.current = 'idle';
+                });
+                scheduleDeferredAmbientPaint(standby, false);
+                onTimeUpdateRef.current?.(nextTimelineTime, ctxRef.current.isMasterMedia ? (getFiniteDuration(standby, ctxRef.current.draft) ?? 0) : 0);
             }
-
             scheduleRvfc(standby);
 
             clearTimerRef(preParkTimerRef);
@@ -577,15 +471,9 @@ export const useVideoElementSync = ({
         prevScenesTimingKeyRef.current = scenesTimingKey;
         lastSeekNonceRef.current = nonce;
 
-        if (!ctxRef.current.hasVideoElement || !video) {
+        if (!ctxRef.current.hasVideoElement || !video || awaitingSourceLoadRef.current) {
             if (isExplicitSeek || scrubbing || !playing) currentTimeRef.current = t;
-            cancelActiveOp();
-            wasPlayingRef.current = false;
-            wasScrubbingRef.current = scrubbing;
-            return;
-        }
-        if (awaitingSourceLoadRef.current) {
-            currentTimeRef.current = t;
+            if (!ctxRef.current.hasVideoElement || !video) cancelActiveOp();
             wasPlayingRef.current = false;
             wasScrubbingRef.current = scrubbing;
             return;
@@ -610,29 +498,22 @@ export const useVideoElementSync = ({
                 const firstStart = findSceneSpanAtTime(getSceneMediaSpans(ctxRef.current.draft.scenes || []), 0)?.mediaStart ?? 0;
                 const clampedHookOffset = clampMediaTarget(firstStart, vDur);
                 if (Math.abs(video.currentTime - clampedHookOffset) > 0.08) safeSetMediaTime(video, clampedHookOffset);
-                if (isDecoupledActive()) syncCompanionAudioToTime(clampedHookOffset, true);
             }
             return;
         }
 
         if (action === 'noop') return;
-        if (action === 'scrub' || action === 'pause-seek' || action === 'start-play' || isExplicitSeek || wasScrubbing) currentTimeRef.current = t;
+        currentTimeRef.current = t;
 
         const vDur = getFiniteDuration(video, ctxRef.current.draft);
 
-        // During Outro audio carry, stop cleanly once the last clip reaches its natural EOF rather than looping back to 00:00
-        if (isOutroTimelineRef.current && !outro) {
-            const spans = getSceneMediaSpans(ctxRef.current.draft.scenes || []);
-            const scenesEnd = findSceneSpanAtTime(spans, Number.POSITIVE_INFINITY)?.end ?? 0;
-            const playableDur = resolveOutroCarryPlayableDur(ctxRef.current.draft, undefined, vDur ?? undefined);
-            if (t >= scenesEnd + playableDur - 0.02) {
-                cancelActiveOp();
-                clearTimerRef(preParkTimerRef);
-                clearTimerRef(scrubThrottleTimerRef);
-                pendingScrubTargetRef.current = null;
-                pauseAllDecks(video, standby);
-                return;
-            }
+        if (isOutroTimelineRef.current && !outro && hasOutroCarryReachedEof(ctxRef.current.draft, t, vDur ?? undefined)) {
+            cancelActiveOp();
+            clearTimerRef(preParkTimerRef);
+            clearTimerRef(scrubThrottleTimerRef);
+            pendingScrubTargetRef.current = null;
+            pauseAllDecks(video, standby);
+            return;
         }
 
         if (action === 'scrub') {
@@ -644,21 +525,7 @@ export const useVideoElementSync = ({
             const clampedTarget = clampMediaTarget(wrapMediaTime(ctxRef.current.draft, t, vDur), vDur);
             const useKfSnap = !ctxRef.current.exactScrub && ctxRef.current.playbackProfile !== 'standard';
             const scrubTarget = clampMediaTarget(resolveScrubSeekTarget(clampedTarget, ctxRef.current.keyframeTimes, useKfSnap), vDur);
-            const nowMs = performance.now();
-            const shouldThrottle = isMobileOrBlobCtx(ctxRef.current) || (Boolean(ctxRef.current.exactScrub) && ctxRef.current.playbackProfile !== 'standard');
-            const remainingThrottle = shouldThrottle
-                ? MOBILE_SCRUB_THROTTLE_MS - (nowMs - lastMobileScrubSeekAtRef.current)
-                : 0;
-            const scrubTol = ctxRef.current.exactScrub ? 0.005 : 0.045;
-            if (video.seeking || remainingThrottle > 0) {
-                pendingScrubTargetRef.current = scrubTarget;
-                if (!video.seeking && remainingThrottle > 0) scheduleTrailingScrubFlush(remainingThrottle);
-            } else if (Math.abs(video.currentTime - scrubTarget) > scrubTol) {
-                clearTimerRef(scrubThrottleTimerRef);
-                lastMobileScrubSeekAtRef.current = nowMs;
-                pendingScrubTargetRef.current = null;
-                safeSetMediaTime(video, scrubTarget);
-            }
+            queueMediaSeek(video, scrubTarget, ctxRef.current.exactScrub ? 0.005 : 0.045, true);
             return;
         }
 
@@ -675,7 +542,6 @@ export const useVideoElementSync = ({
             const pauseTol = wasPlaying && !isExplicitSeek && !wasScrubbing ? 0.25 : (isExplicitSeek && !wasScrubbing ? 0.001 : 0.005);
             const pausedSeekTarget = computePausedFrameTarget(clampedTarget, vDur, pauseTol, ctxRef.current.draft);
             if (Math.abs(video.currentTime - pausedSeekTarget) > pauseTol || video.seeking) seekAndSync(video, targetMediaTime, false, pauseTol);
-            else if (isDecoupledActive()) syncCompanionAudioToTime(clampedTarget, true, exactPlayStartRef.current ? 0.002 : 0.045);
             return;
         }
 
@@ -698,7 +564,6 @@ export const useVideoElementSync = ({
         }
     });
 
-    // Single unified playback & seek coordinator
     useEffect(() => {
         runPlaybackSync(currentTime, seekNonce, isPlaying, isScrubbing, shouldPauseForOutro);
     }, [currentTime, seekNonce, isPlaying, isScrubbing, shouldPauseForOutro, hasVideoElement, videoSrc, scenesTimingKey]);
@@ -715,7 +580,6 @@ export const useVideoElementSync = ({
         if (ctxRef.current.isPlaying && !ctxRef.current.isScrubbing) scheduleRvfc(primary);
     });
 
-    // Recover immediately if `useStandbyDeck` flips `true -> false` while deck 1 was actively playing
     useEffect(() => {
         onPrimaryFallback();
     }, [useStandbyDeck, hasVideoElement]);
@@ -755,17 +619,14 @@ export const useVideoElementSync = ({
         const cur = getActiveVideo();
         if (!cur) return;
         if (engineStateRef.current === 'playing' && !ctxRef.current.isScrubbing && ctxRef.current.isPlaying && !cur.seeking && !cur.paused) {
-            syncTimelineTick(cur, applyVideoFollowerTick(cur, mediaTime));
+            syncTimelineTick(cur, mediaTime);
         }
         if (!rVfcHandleRef.current) scheduleRvfc(getActiveVideo());
     });
 
     const onAttachRvfc = useEffectEvent((cb: VideoFrameRequestCallback, activePlaying: boolean, activeScrubbing: boolean) => {
         const video = getActiveVideo();
-        if (!video) {
-            rVfcCallbackRef.current = null;
-            return false;
-        }
+        if (!video) { rVfcCallbackRef.current = null; return false; }
         rVfcCallbackRef.current = cb;
         if (activePlaying && !activeScrubbing) scheduleRvfc(video);
         return true;
@@ -778,13 +639,8 @@ export const useVideoElementSync = ({
 
     useEffect(() => {
         let isMounted = true;
-        if (!onAttachRvfc((_now, metadata) => {
-            if (isMounted) onRvfcFrame(metadata.mediaTime);
-        }, isPlaying, isScrubbing)) return;
-        return () => {
-            isMounted = false;
-            onDetachRvfc();
-        };
+        if (!onAttachRvfc((_now, metadata) => { if (isMounted) onRvfcFrame(metadata.mediaTime); }, isPlaying, isScrubbing)) return;
+        return () => { isMounted = false; onDetachRvfc(); };
     }, [isPlaying, isScrubbing, hasVideoElement, videoSrc]);
 
     const handleLoadedMetadata = (e?: SyntheticEvent<HTMLVideoElement>) => {
@@ -796,10 +652,6 @@ export const useVideoElementSync = ({
         const vDur = getFiniteDuration(video, ctx.draft);
         if (vDur === null) return;
         const clampedTarget = clampMediaTarget(wrapMediaTime(ctx.draft, currentTimeRef.current, vDur), vDur);
-        if (isDecoupledActive()) {
-            video.muted = true;
-            syncCompanionAudioToTime(clampedTarget, !ctx.isPlaying);
-        }
         if (ctx.isPlaying && !ctx.isScrubbing && !ctx.isOutro) {
             wasPlayingRef.current = true;
             seekAndSync(video, clampedTarget, true);
@@ -823,14 +675,13 @@ export const useVideoElementSync = ({
         const video = getActiveVideo();
         const ctx = ctxRef.current;
         if (!video || (e && e.currentTarget !== video) || ctx.isScrubbing || !ctx.isPlaying || typeof video.requestVideoFrameCallback === 'function') return;
-        syncTimelineTick(video, getRollingCompanionAudioTime() ?? video.currentTime);
+        syncTimelineTick(video, video.currentTime);
     };
 
     const handleEnded = (e?: SyntheticEvent<HTMLVideoElement>) => {
         const video = getActiveVideo();
         if (!video || (e && e.currentTarget !== video) || ctxRef.current.isOutro) return;
         if (isOutroTimelineRef.current) {
-            // Never loop audio or rewind the Outro timer when the carrying clip naturally finishes mid-Outro
             cancelActiveOp();
             pauseAllDecks(video, getStandbyVideo());
             return;
@@ -843,17 +694,9 @@ export const useVideoElementSync = ({
         seekAndSync(video, safeTarget, ctxRef.current.isPlaying);
     };
 
-    const handleOutroAwareCompanionAudioEnded = () => {
-        handleCompanionAudioEnded();
-        if (isOutroTimelineRef.current) {
-            cancelActiveOp();
-            pauseAllDecks(getActiveVideo(), getStandbyVideo());
-        }
-    };
-
-    const paintAmbientOnGlide = () => {
+    const paintAmbientOnGlide = (force = false) => {
         const v = getActiveVideo();
-        if (v && !v.seeking) paintAmbientCanvas(v, false);
+        if (v && !v.seeking) paintAmbientCanvas(v, force);
     };
 
     const handleMediaError = (e?: SyntheticEvent<HTMLVideoElement>) => {
@@ -864,10 +707,9 @@ export const useVideoElementSync = ({
     };
 
     return {
-        videoRef, standbyVideoRef, companionAudioRef, activeVideoRef, audioOutputRef,
-        engineStateRef, currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
-        ambientCanvases, isCompanionFallback, unlockCompanionAudio,
-        handleCompanionAudioError, handleCompanionAudioEnded: handleOutroAwareCompanionAudioEnded, handleCompanionAudioLoadedMetadata,
-        refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata, handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded, handleMediaError,
+        videoRef, standbyVideoRef, activeVideoRef, engineStateRef, currentTimeRef,
+        ambientCropRef, ambientVisibilityRef, isCameraGlidingRef, ambientCanvases,
+        handleActiveSeeked, handleStandbySeeked, paintAmbientOnGlide,
+        handleLoadedMetadata, handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded, handleMediaError,
     };
 };

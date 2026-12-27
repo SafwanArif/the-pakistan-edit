@@ -1,48 +1,21 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
     clamp,
-    findSubtitleAtMediaTime,
     getActiveSceneAtTime,
     getBoundaryCutLookahead,
-    getMasterClipDuration,
     getSceneBoundaries,
-    getSceneLocalMediaTime,
     getTotalVideoDuration,
-    isCustomVideoScene,
+    resolveActiveSubtitleAtTime,
     resolveEffectiveSceneMedia,
-    resolveHookLinkedScene,
     resolveRationalFps,
-    shouldShowSceneSubtitles,
-    wrapMediaTime,
     type VideoDraft,
 } from "@/types/news";
 import { isPlaybackOwnedByVideoSync } from "@/components/templates/VideoCard/avSyncHelpers";
 import { createLivePlaybackClock } from "../utils/livePlaybackClock";
 
 type VideoPlaybackMode = "play-all" | "loop-angle";
-
-const resolveActiveSubtitleId = (
-    draft: VideoDraft,
-    timelineTime: number,
-    sceneState: ReturnType<typeof getActiveSceneAtTime>,
-    bounds?: ReturnType<typeof getSceneBoundaries>
-): string => {
-    if (sceneState.isOutro) return "";
-    const sc = sceneState.scene;
-    const customVid = isCustomVideoScene(sc);
-    const linkedCustom = !customVid ? resolveHookLinkedScene(draft.scenes, sc) : undefined;
-    const customSubSource = customVid ? sc : linkedCustom;
-    const subs = customSubSource ? (customSubSource.subtitles || []) : (draft.subtitles || []);
-    if (!subs.length || !shouldShowSceneSubtitles(sc, draft.showSubtitles !== false, draft.scenes)) return "";
-
-    const sceneBounds = bounds ?? getSceneBoundaries(draft.scenes);
-    const mediaTime = customSubSource && sc
-        ? getSceneLocalMediaTime({ ...sc, mediaDuration: customSubSource.mediaDuration }, timelineTime, sceneBounds[sceneState.sceneIndex]?.start ?? 0)
-        : wrapMediaTime(draft, timelineTime, getMasterClipDuration(draft));
-    return findSubtitleAtMediaTime(subs, mediaTime)?.id ?? "";
-};
 
 interface UseVideoPlaybackClockOptions {
     videoDraft: VideoDraft;
@@ -51,9 +24,9 @@ interface UseVideoPlaybackClockOptions {
 }
 
 /**
- * Isolated 120Hz Video Studio transport & playback clock hook.
- * Drives `liveClock` directly at 120Hz for Photo/Outro/no-video timelines and filters native
- * `<video>` ticks into discrete root React state transitions (scene, subtitle, intro, or jump).
+ * Isolated Video Studio transport & discrete playback state hook.
+ * `useSmoothFramingLoop` is the single 120Hz rAF master clock for ALL scene types (video, Photo, Outro, empty)
+ * and forwards ticks here for discrete React state transitions (scene, subtitle, loop wrap, duration persist).
  */
 export function useVideoPlaybackClock({
     videoDraft,
@@ -67,14 +40,6 @@ export function useVideoPlaybackClock({
     const [playbackMode, setPlaybackModeState] = useState<VideoPlaybackMode>("play-all");
 
     const totalDuration = getTotalVideoDuration(videoDraft);
-    const activeSceneState = getActiveSceneAtTime(videoDraft, currentTime);
-    const isOutroActive = activeSceneState.isOutro;
-    const activeSceneIsImage = !isOutroActive && activeSceneState.scene?.mediaType === "image";
-    const activeSceneHasVideo = Boolean(
-        !isOutroActive
-        && !activeSceneIsImage
-        && (resolveEffectiveSceneMedia(videoDraft.scenes, activeSceneState.scene).mediaUrl || videoDraft.videoUrl)
-    );
 
     const sceneBoundsRef = useRef(getSceneBoundaries(videoDraft.scenes));
     const playbackAnchorRef = useRef<{ time: number; perfNow: number } | null>(null);
@@ -152,72 +117,6 @@ export function useVideoPlaybackClock({
         setPlaybackModeState(next);
     };
 
-    const onResolveLockedLoopBound = useEffectEvent(resolveLockedLoopBound);
-
-    // Synthetic 120Hz clock ONLY when no native <video> is driving playback (no video, Photo scene, or Outro).
-    // During native video playback, `useSmoothFramingLoop` is the single 120Hz rAF PLL emitting directly to `liveClock`.
-    useEffect(() => {
-        if (!isPlaying) {
-            playbackAnchorRef.current = null;
-            return;
-        }
-        if (activeSceneHasVideo) return;
-
-        let animId = 0;
-        let lastNow = performance.now();
-        const initTime = currentTimeRef.current;
-        const initScene = getActiveSceneAtTime(videoDraftRef.current, initTime);
-        let lastSceneIdx = initScene.sceneIndex;
-        let lastSubId = resolveActiveSubtitleId(videoDraftRef.current, initTime, initScene, sceneBoundsRef.current);
-
-        const tick = (now: number) => {
-            const dt = clamp((now - lastNow) / 1000, 0, 0.05);
-            lastNow = now;
-            const prev = currentTimeRef.current;
-            const next = prev + dt;
-            const curTotal = totalDurationRef.current;
-            let resolved = next;
-            let wrapped = false;
-
-            if (playbackModeRef.current === "loop-angle") {
-                const active = onResolveLockedLoopBound(prev);
-                if (active && next >= active.end) {
-                    resolved = active.start;
-                    wrapped = true;
-                } else if (curTotal > 0 && next >= curTotal) {
-                    const lastEnd = sceneBoundsRef.current[sceneBoundsRef.current.length - 1]?.end ?? 0;
-                    resolved = !active && lastEnd > 0 && prev >= lastEnd ? lastEnd : 0;
-                    wrapped = true;
-                }
-            } else if (curTotal > 0 && next >= curTotal) {
-                resolved = 0;
-                wrapped = true;
-            }
-
-            currentTimeRef.current = resolved;
-            // On active Photo scenes, useSmoothFramingLoop emits the unified { time, zoom, posX, posY } frame once per VSync
-            if (activeSceneIsImage && !isOutroActive) liveClock.setTime(resolved);
-            else liveClock.emit(resolved);
-
-            const curDraft = videoDraftRef.current;
-            const nextScene = getActiveSceneAtTime(curDraft, resolved);
-            const nextSubId = resolveActiveSubtitleId(curDraft, resolved, nextScene, sceneBoundsRef.current);
-            if (wrapped || nextScene.sceneIndex !== lastSceneIdx || nextSubId !== lastSubId) {
-                lastSceneIdx = nextScene.sceneIndex;
-                lastSubId = nextSubId;
-                if (wrapped) {
-                    playbackAnchorRef.current = { time: resolved, perfNow: performance.now() };
-                    setSeekNonce((n) => n + 1);
-                }
-                setCurrentTime(resolved);
-            }
-            animId = requestAnimationFrame(tick);
-        };
-
-        animId = requestAnimationFrame(tick);
-        return () => cancelAnimationFrame(animId);
-    }, [isPlaying, activeSceneHasVideo, isOutroActive, activeSceneIsImage, liveClock, videoDraftRef]);
-
     const pause = () => {
         if (!isPlayingRef.current) return;
         const rawPaused = liveClock.getTime();
@@ -285,7 +184,7 @@ export function useVideoPlaybackClock({
 
         const curDraft = videoDraftRef.current;
         const sceneState = getActiveSceneAtTime(curDraft, safeTime);
-        const activeSubId = resolveActiveSubtitleId(curDraft, safeTime, sceneState, sceneBoundsRef.current);
+        const activeSubId = resolveActiveSubtitleAtTime(curDraft, safeTime, sceneState.scene, sceneState.sceneIndex, sceneState.isOutro, sceneBoundsRef.current)?.cue?.id ?? "";
         const discreteKey = `${sceneState.sceneIndex}:${sceneState.isOutro ? 1 : 0}:${activeSubId}:${safeTime < 1.8 ? 1 : 0}`;
 
         if (isJump || discreteKey !== lastDiscreteKeyRef.current) {

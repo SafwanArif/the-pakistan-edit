@@ -33,71 +33,28 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const normalizeHost = (raw: string): string =>
     raw.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0]?.replace(/\.+$/, "") ?? "";
 
-const isPrivateIpv4Octets = (a: number, b: number, c: number): boolean =>
-    a === 0 || a === 10 || a === 127 || a >= 224
-    || (a === 100 && b >= 64 && b <= 127)
-    || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168)
-    || (a === 192 && b === 0 && (c === 0 || c === 2))
-    || (a === 192 && b === 88 && c === 99) // 192.88.99.0/24 6to4 relay anycast
-    || (a === 198 && (b === 18 || b === 19))
-    || (a === 198 && b === 51 && c === 100)
-    || (a === 203 && b === 0 && c === 113);
-
-const expandIpv6 = (ip: string): number[] | null => {
-    const [headRaw, tailRaw, extra] = ip.split("::");
-    if (extra !== undefined) return null;
-    const parsePart = (part: string): number[] | null => {
-        if (!part) return [];
-        const groups: number[] = [];
-        for (const seg of part.split(":")) {
-            if (seg.includes(".")) {
-                if (!net.isIPv4(seg)) return null;
-                const [a, b, c, d] = seg.split(".").map(Number) as [number, number, number, number];
-                groups.push((a << 8) | b, (c << 8) | d);
-            } else if (/^[0-9a-f]{1,4}$/i.test(seg)) {
-                groups.push(parseInt(seg, 16));
-            } else {
-                return null;
-            }
-        }
-        return groups;
-    };
-    const head = parsePart(headRaw ?? "");
-    const tail = tailRaw !== undefined ? parsePart(tailRaw) : [];
-    if (!head || !tail) return null;
-    if (tailRaw === undefined) return head.length === 8 ? head : null;
-    const missing = 8 - head.length - tail.length;
-    return missing >= 1 ? [...head, ...new Array<number>(missing).fill(0), ...tail] : null;
-};
-
-const isPrivateIpv6 = (ip: string): boolean => {
-    const g = expandIpv6(ip);
-    if (!g) return true;
-    const [g0, g1, g2, g3, g4, g5] = g as [number, number, number, number, number, number, number, number];
-    const zero4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
-    return (zero4 && g4 === 0 && g5 === 0) // ::/96 (::, ::1, IPv4-compatible)
-        || (zero4 && ((g4 === 0 && g5 === 0xffff) || (g4 === 0xffff && g5 === 0))) // IPv4-mapped/translated
-        || (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 1)) // NAT64
-        || (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) // 100::/64 discard
-        || (g0 === 0x2001 && (g1 === 0 || g1 === 0x0db8 || (g1 === 0x0002 && g2 === 0))) // Teredo, doc & 2001:2::/48 benchmarking
-        || g0 === 0x2002 // 6to4 IPv4 tunnel
-        || (g0 === 0x3fff && (g1 & 0xf000) === 0) // RFC 9637 3fff::/20 documentation
-        || (g0 & 0xfe00) === 0xfc00 // fc00::/7 unique local
-        || (g0 & 0xffc0) === 0xfe80 // fe80::/10 link-local
-        || (g0 & 0xffc0) === 0xfec0 // fec0::/10 deprecated site-local
-        || (g0 & 0xff00) === 0xff00; // ff00::/8 multicast
-};
+const PRIVATE_IPV4 = new net.BlockList();
+for (const [netAddr, prefix] of [
+    ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+    ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+    ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
+    ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const) PRIVATE_IPV4.addSubnet(netAddr, prefix, "ipv4");
+const PRIVATE_IPV6 = new net.BlockList();
+for (const [netAddr, prefix] of [
+    ["::", 96], ["::ffff:0:0", 96], ["64:ff9b::", 96], ["64:ff9b:1::", 48],
+    ["100::", 64], ["2001::", 32], ["2001:2::", 48], ["2001:db8::", 32],
+    ["2002::", 16], ["3fff::", 20], ["fc00::", 7], ["fe80::", 10],
+    ["fec0::", 10], ["ff00::", 8],
+] as const) PRIVATE_IPV6.addSubnet(netAddr, prefix, "ipv6");
 
 const isPrivateOrReservedHost = (rawHost: string): boolean => {
     const host = normalizeHost(rawHost);
     if (!host || BLOCKED_HOSTS.has(host) || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost") || host.endsWith(".home.arpa")) return true;
-    if (net.isIPv4(host)) {
-        const [a, b, c] = host.split(".").map(Number) as [number, number, number, number];
-        return isPrivateIpv4Octets(a, b, c);
-    }
-    return net.isIPv6(host) || host.includes(":") ? isPrivateIpv6(host) : false;
+    const ipVer = net.isIP(host);
+    if (ipVer === 4) return PRIVATE_IPV4.check(host, "ipv4");
+    if (ipVer === 6) return PRIVATE_IPV6.check(host, "ipv6");
+    return host.includes(":");
 };
 
 interface PinnedAddress {

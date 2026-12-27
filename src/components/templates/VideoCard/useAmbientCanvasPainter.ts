@@ -1,9 +1,8 @@
 "use client";
 
-import { useRef, useEffect, useEffectEvent, useLayoutEffect, type RefObject } from "react";
+import { useRef, useEffect, useLayoutEffect, type RefObject } from "react";
 import { clamp, type DetectedCropRect } from "@/types/news";
 import type { AmbientCropRect, AmbientVisibilityState } from "./videoCardGeometry";
-import type { VideoSyncRuntimeCtx } from "./useCompanionAudioLock";
 
 const ctxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
 const flippedCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
@@ -58,20 +57,15 @@ interface UseAmbientCanvasPainterOptions {
     videoSrc: string;
     ambientBlurActive: boolean;
     activeCrop?: DetectedCropRect;
-    ambientCrop: AmbientCropRect;
-    ambientVisibility: AmbientVisibilityState;
-    ctxRef: RefObject<VideoSyncRuntimeCtx>;
     isHeavyVideo?: boolean;
-    getActiveVideo: () => HTMLVideoElement | null;
 }
 
 /**
  * Manages the 3–6 GPU-accelerated 384×180 4:5 ambient blur `<canvas>` elements with cached 2D contexts.
- * Paints every decoded video frame 1:1 on desktop standard streams (zero beat-aliasing), with light throttling only on heavy mobile/blob streams.
+ * Single imperative `ambientCropRef` & `ambientVisibilityRef` are written exclusively by `useSmoothFramingLoop`.
  */
 export const useAmbientCanvasPainter = ({
-    videoSrc, ambientBlurActive, activeCrop, ambientCrop, ambientVisibility,
-    ctxRef, isHeavyVideo = false, getActiveVideo,
+    videoSrc, ambientBlurActive, activeCrop, isHeavyVideo = false,
 }: UseAmbientCanvasPainterOptions) => {
     const far = useRef<HTMLCanvasElement>(null);
     const mid = useRef<HTMLCanvasElement>(null);
@@ -87,14 +81,13 @@ export const useAmbientCanvasPainter = ({
     const lastPaintedCropRef = useRef({ xFrac: -1, wFrac: -1, yFrac: -1, hFrac: -1 });
     const paintedTopRef = useRef(false);
     const paintedBotRef = useRef(false);
-    const prevBlurActiveRef = useRef(ambientBlurActive);
     const configRef = useRef<{ ambientBlurActive: boolean; isHeavyVideo: boolean; activeCrop?: DetectedCropRect }>({
         ambientBlurActive,
         isHeavyVideo,
         activeCrop,
     });
-    const ambientCropRef = useRef<AmbientCropRect>({ ...ambientCrop });
-    const ambientVisibilityRef = useRef<AmbientVisibilityState>({ ...ambientVisibility });
+    const ambientCropRef = useRef<AmbientCropRect>({ xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 });
+    const ambientVisibilityRef = useRef<AmbientVisibilityState>({ topVisible: false, botVisible: false });
 
     useLayoutEffect(() => {
         configRef.current.ambientBlurActive = ambientBlurActive;
@@ -177,30 +170,6 @@ export const useAmbientCanvasPainter = ({
             }
         } catch { /* ignore cross-origin canvas taint */ }
     };
-
-    // Repaint ambient canvases immediately whenever framing, blur toggle, or cached source changes while paused/scrubbing
-    const { xFrac, wFrac, yFrac, hFrac } = ambientCrop;
-    const { topVisible, botVisible } = ambientVisibility;
-    const onPaintPausedAmbient = useEffectEvent(() => {
-        const prevActive = prevBlurActiveRef.current;
-        prevBlurActiveRef.current = ambientBlurActive;
-        if (!ambientBlurActive || (!topVisible && !botVisible)) return;
-        const { isPlaying, isScrubbing } = ctxRef.current;
-        if (isPlaying && !isScrubbing && prevActive === ambientBlurActive) return;
-        if (!isPlaying || isScrubbing) {
-            const c = ambientCropRef.current;
-            c.xFrac = xFrac; c.wFrac = wFrac; c.yFrac = yFrac; c.hFrac = hFrac;
-            const v = ambientVisibilityRef.current;
-            v.topVisible = topVisible; v.botVisible = botVisible;
-        }
-        const video = getActiveVideo();
-        if (video) paintAmbientCanvas(video, true);
-    });
-
-    const activeCropKey = activeCrop ? `${activeCrop.x}:${activeCrop.y}:${activeCrop.width}:${activeCrop.height}` : "";
-    useEffect(() => {
-        onPaintPausedAmbient();
-    }, [videoSrc, ambientBlurActive, xFrac, wFrac, yFrac, hFrac, topVisible, botVisible, activeCropKey]);
 
     return { ambientCropRef, ambientVisibilityRef, ambientCanvases, paintAmbientCanvas };
 };

@@ -94,13 +94,11 @@ describe("subtitleDraftMutations", () => {
         expect(inserted?.inserted.id).toBeTruthy();
 
         const split = splitCueDualAt(list, "a");
-        expect(split?.original.id).toBe("a");
-        expect(split?.nextSegments[0]?.text).toContain("- ");
-        expect(split?.nextSegments[0]?.translation).toBe("First tr");
+        expect(split?.[0]?.text).toContain("- ");
+        expect(split?.[0]?.translation).toBe("First tr");
 
         const merged = combineCueWithNext(list, "a", mergeDualSpeakerCues);
-        expect(merged?.originals).toHaveLength(2);
-        expect(merged?.nextSegments).toHaveLength(1);
-        expect(merged?.nextSegments[0]?.translation).toBe("First tr Second tr");
+        expect(merged).toHaveLength(1);
+        expect(merged?.[0]?.translation).toBe("First tr Second tr");
     });
 });

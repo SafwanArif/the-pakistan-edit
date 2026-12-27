@@ -54,11 +54,15 @@ import {
     formatCentisecondTimecode,
     formatPreciseTimecode,
     resolveKeyframeSpan,
-    nudgeTimeToFrame,
     stepTimelineToNativeFrame,
     timelineTimeToMediaTime,
     wrapMediaTime,
 } from "../videoTimeline";
+import { rationalFromFloat, stepFrame } from "../mediaClock";
+import type { SourceFrameIndex } from "../../types/news";
+
+const nudgeTimeToFrame = (time: number, deltaFrames: number, fps: number, sourceFrameIndex?: SourceFrameIndex): number =>
+    stepFrame(Math.max(0, Number.isFinite(time) ? time : 0), deltaFrames, rationalFromFloat(fps, 30), sourceFrameIndex);
 import {
     findSubtitleAtMediaTime,
     getActiveSubtitleTimelineTimes,

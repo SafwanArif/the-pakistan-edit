@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
     seekMediaElement,
     waitForMediaEvent,
-    waitForNextVideoFrame,
 } from "../../components/templates/VideoCard/mediaAsyncHelpers";
 
 describe("mediaAsyncHelpers — AbortSignal-scoped media synchronization", () => {
@@ -139,48 +138,6 @@ describe("mediaAsyncHelpers — AbortSignal-scoped media synchronization", () =>
             seeking: { get() { return false; } },
         });
         expect(await seekMediaElement(errEl as unknown as HTMLMediaElement, 5, { signal: new AbortController().signal, timeoutMs: 250 })).toBe(false);
-    });
-
-    it("falls back to video.currentTime when rVFC reports a non-finite mediaTime (P175)", async () => {
-        const target = new EventTarget();
-        const fakeVideo = Object.assign(target, {
-            paused: false,
-            seeking: false,
-            readyState: 4,
-            currentTime: 14.25,
-            requestVideoFrameCallback: (cb: VideoFrameRequestCallback) => {
-                queueMicrotask(() => cb(0, { mediaTime: Number.NaN } as VideoFrameCallbackMetadata));
-                return 7;
-            },
-            cancelVideoFrameCallback: () => {},
-        }) as unknown as HTMLVideoElement;
-
-        const ac = new AbortController();
-        expect(await waitForNextVideoFrame(fakeVideo, { signal: ac.signal, timeoutMs: 200 })).toBe(14.25);
-    });
-
-    it("cancels requestVideoFrameCallback on AbortSignal abort and refuses blind launch when readyState < 3", async () => {
-        const cancelledIds: number[] = [];
-        const target = new EventTarget();
-        const fakeVideo = Object.assign(target, {
-            paused: false,
-            seeking: false,
-            readyState: 2,
-            currentTime: 10.5,
-            requestVideoFrameCallback: () => 42,
-            cancelVideoFrameCallback: (id: number) => { cancelledIds.push(id); },
-        }) as unknown as HTMLVideoElement;
-
-        // Abort cancels rVFC handle 42 cleanly (eliminates ghost rVFC bug A3)
-        const ac = new AbortController();
-        const pAbort = waitForNextVideoFrame(fakeVideo, { signal: ac.signal, timeoutMs: 500 });
-        ac.abort();
-        expect(await pAbort).toBeNull();
-        expect(cancelledIds).toEqual([42]);
-
-        // Timeout with readyState < 3 returns null instead of blindly launching audio (eliminates bug A11)
-        const ac2 = new AbortController();
-        expect(await waitForNextVideoFrame(fakeVideo, { signal: ac2.signal, timeoutMs: 20 })).toBeNull();
     });
 
     it("aborts seekMediaElement cleanly and stops listening to subsequent seeked events", async () => {

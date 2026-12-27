@@ -1,13 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect } from "react";
 import { type PostMode } from "@/types/carousel";
-import { type VideoDraft, calculatePsychologyPacedScenes, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
-import { blurOnEnter, isSafeMediaUrl } from "../utils/domUtils";
+import { type VideoDraft, DEFAULT_OUTRO_PROMPT, downloadAllSourceSrtFiles, downloadAllSrtFiles, getSceneRoleLabel, getSubtitleTrackPresence, isSharedReHookScene } from "@/types/news";
+import { blurOnEnter } from "../utils/domUtils";
 import { useElasticFieldFocus } from "../hooks/useElasticFieldFocus";
-import { useLatestRef } from "../hooks/useTimelinePrimitives";
-import { probeVideoMetadata, resetClipBoundFields } from "../utils/videoIngestHelpers";
-import { AssetPopoverTray, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, SocialIconBar, useNativePopover } from "./EditorialTools";
+import { AssetPopoverTray, CreditSourceMetaBlock, VideoCreditToolbar, SourcePrefixToolbar, EmojiToolbar, useNativePopover } from "./EditorialTools";
 import { CommandRibbonMenu, type CommandProjectController } from "./CommandRibbonMenu";
 
 interface VideoDraftFormProps {
@@ -30,14 +28,8 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     draft, onChange, onExportMP4, onClearVideo, onReset, onUploadVideo, isExporting = false, mode, onModeChange, activeSceneIndex = 0, isOutro = false, project,
 }) => {
     const { focusedField, setFocusedField, handleHeaderKeyDown, handleToolsBlurCapture } = useElasticFieldFocus();
-    const [activeMetaField, setActiveMetaField] = useState<"credit" | "source">("credit");
 
     const exportPop = useNativePopover();
-    const probeAbortRef = useRef<AbortController | null>(null);
-    useEffect(() => () => {
-        probeAbortRef.current?.abort();
-        probeAbortRef.current = null;
-    }, []);
     const { hide: hideExportPop } = exportPop;
     useEffect(() => {
         if (isExporting) hideExportPop();
@@ -46,42 +38,13 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
     const isAnchoredReHook = !isOutro && isSharedReHookScene(draft.scenes, activeSceneIndex);
     const textSceneIndex = isAnchoredReHook ? 0 : activeSceneIndex;
     const textScene = !isOutro ? draft.scenes?.[textSceneIndex] : undefined;
-    const draftRef = useLatestRef(draft);
 
     const hasVideo = !!draft.videoUrl;
     const sceneRoleLabel = isOutro ? "🏁 OUTRO" : getSceneRoleLabel(draft.scenes, activeSceneIndex);
 
-    const detectAspectRatioFromMedia = (url: string, videoName: string) => {
-        probeAbortRef.current?.abort();
-        const ac = new AbortController();
-        probeAbortRef.current = ac;
-        void probeVideoMetadata(url, ac.signal)
-            .then((meta) => {
-                if (ac.signal.aborted) return;
-                const current = draftRef.current;
-                if (!meta || current.videoUrl !== url) return;
-                const pacedScenes = calculatePsychologyPacedScenes(meta.duration, current.scenes);
-                onChange({ ...current, videoUrl: url, videoName, videoDuration: meta.duration, aspectRatio: meta.aspectRatio, scenes: pacedScenes });
-            })
-            .catch(() => { /* best-effort metadata probe */ })
-            .finally(() => {
-                if (probeAbortRef.current === ac) probeAbortRef.current = null;
-            });
-    };
-
     const handleFileUpload = (file: File, close: () => void) => {
         close();
         void Promise.resolve(onUploadVideo(file, file.name)).catch((err) => console.error("VIDEO_UPLOAD_ERROR:", err));
-    };
-
-    const handleSubmitLink = (raw: string, close: () => void): boolean => {
-        const clean = raw.trim();
-        if (!isSafeMediaUrl(clean, true)) return false;
-        const videoName = clean.split('/').pop() || "Remote Video";
-        onChange({ ...resetClipBoundFields(draft), videoUrl: clean, videoName, videoDuration: undefined });
-        detectAspectRatioFromMedia(clean, videoName);
-        close();
-        return true;
     };
 
     const handleClearVideo = () => {
@@ -192,11 +155,8 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                     uploadAccept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv"
                     uploadLabel="Upload Video File"
                     uploadTitle="Upload Video File (.mp4, .mov, .webm, .mkv)"
-                    linkLabel="Paste Video URL"
-                    linkPlaceholder="PASTE VIDEO URL (.mp4, .mkv)..."
                     clearLabel="Remove Video"
                     onUploadFile={handleFileUpload}
-                    onSubmitLink={handleSubmitLink}
                     onClear={handleClearVideo}
                     renderBody={(open) => {
                         if (!open) return null;
@@ -205,21 +165,25 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                             {draft.videoName && (
                                 <div className="tpe-video-filename" title={draft.videoName}>📁 <bdi dir="auto">{draft.videoName}</bdi></div>
                             )}
-                            <div className="tpe-flex-col tpe-asset-tray-meta">
-                                <div className="tpe-source-row-wrapper">
-                                    <VideoCreditToolbar prefix={draft.creditPrefix || "CREDIT:"} onPrefixChange={(p) => onChange({ ...draft, creditPrefix: p })} />
-                                    <input id="input-video-creditName" aria-label="Credit" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="CREDIT" value={draft.creditName || ""} onFocus={() => setActiveMetaField("credit")} onChange={(e) => onChange({ ...draft, creditName: e.target.value })} onKeyDown={blurOnEnter} />
-                                </div>
-                                <div className="tpe-source-row-wrapper">
-                                    <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p) => onChange({ ...draft, sourcePrefix: p })} />
-                                    <input id="input-video-sourceName" aria-label="Source name" dir="auto" enterKeyHint="done" autoCapitalize="words" className="tpe-input-field" placeholder="SOURCE" value={draft.sourceName || ""} onFocus={() => setActiveMetaField("source")} onChange={(e) => onChange({ ...draft, sourceName: e.target.value })} onKeyDown={blurOnEnter} />
-                                </div>
-                                <SocialIconBar
-                                    fieldId={activeMetaField === "source" ? "video-sourceName" : "video-creditName"}
-                                    value={activeMetaField === "source" ? (draft.sourceName || "") : (draft.creditName || "")}
-                                    onUpdate={(v) => onChange(activeMetaField === "source" ? { ...draft, sourceName: v } : { ...draft, creditName: v })}
-                                />
-                            </div>
+                            <CreditSourceMetaBlock
+                                defaultActiveField="credit"
+                                creditRow={{
+                                    prefixControl: <VideoCreditToolbar prefix={draft.creditPrefix || "CREDIT:"} onPrefixChange={(p) => onChange({ ...draft, creditPrefix: p })} />,
+                                    fieldId: "video-creditName",
+                                    ariaLabel: "Credit",
+                                    placeholder: "CREDIT",
+                                    value: draft.creditName || "",
+                                    onChange: (v) => onChange({ ...draft, creditName: v }),
+                                }}
+                                sourceRow={{
+                                    prefixControl: <SourcePrefixToolbar prefix={draft.sourcePrefix || "SOURCE:"} onPrefixChange={(p) => onChange({ ...draft, sourcePrefix: p })} />,
+                                    fieldId: "video-sourceName",
+                                    ariaLabel: "Source name",
+                                    placeholder: "SOURCE",
+                                    value: draft.sourceName || "",
+                                    onChange: (v) => onChange({ ...draft, sourceName: v }),
+                                }}
+                            />
                         </>
                         );
                     }}
@@ -235,7 +199,7 @@ export const VideoDraftForm: React.FC<VideoDraftFormProps> = ({
                         disabled={isExporting}
                         className="tpe-nav-btn tpe-btn-primary tpe-export-trigger"
                         style={exportPop.triggerStyle}
-                        title="Export Final MP4 or Transparent PNG Overlays"
+                        title="Export Final MP4 or Subtitles (.SRT)"
                         aria-label={isExporting ? "Export in progress" : "Export options"}
                     >
                         {isExporting ? "EXPORTING..." : "EXPORT"}

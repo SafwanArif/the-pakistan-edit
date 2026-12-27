@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { clamp } from "@/types/news";
+import { clamp } from "@/utils/primitives";
 import { isPrimaryPointer, resolveSliderKeyValue, safeReleasePointerCapture, safeSetPointerCapture } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";

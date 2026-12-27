@@ -40,7 +40,6 @@ export const MonitorTransportBar: React.FC<MonitorTransportBarProps> = ({
         <div className="tpe-flex-row tpe-transport-left">
             <button
                 type="button"
-                data-keep-tool-tab="true"
                 aria-keyshortcuts="Space"
                 aria-label={isPlaying ? "Pause Video" : "Play Video"}
                 onClick={onTogglePlay}
@@ -69,7 +68,6 @@ export const MonitorTransportBar: React.FC<MonitorTransportBarProps> = ({
                     ref={telemetryBtnRef}
                     type="button"
                     aria-expanded={keyframesOpen}
-                    data-keep-tool-tab="true"
                     onClick={onToggleKeyframes}
                     title="Live camera framing (click to open Keyframes)"
                     className="tpe-transport-telemetry"
@@ -89,7 +87,7 @@ export const MonitorTransportBar: React.FC<MonitorTransportBarProps> = ({
                 />
             )}
         </div>
-        <div className="tpe-flex-row tpe-transport-volume" data-keep-tool-tab="true" role="group" aria-label="Master volume">
+        <div className="tpe-flex-row tpe-transport-volume" role="group" aria-label="Master volume">
             <button
                 type="button"
                 aria-pressed={volumePercent === 0}

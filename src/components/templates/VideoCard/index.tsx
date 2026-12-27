@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import Image from "next/image";
 import {
     type VideoDraft,
@@ -9,21 +9,14 @@ import {
     SUBTITLE_COLOR_OPTIONS,
     clamp,
     canCarryOutroAudio,
-    evaluateHeadingPresence,
     getActiveSceneAtTime,
     getActiveSourceCrop,
     getLastVisibleScene,
-    getMasterClipDuration,
     getSceneBoundaries,
-    getTotalVideoDuration,
-    evaluateSceneTransition,
-    getSceneLocalMediaTime,
-    isCustomVideoScene,
+    resolveActiveSubtitleAtTime,
     resolveEffectiveHeadingScene,
     resolveEffectiveSceneMedia,
-    resolveHookLinkedScene,
     resolveSceneHeadingTiming,
-    wrapMediaTime,
     resolveSubtitleFontSize,
     getSubtitleHorizontalMargins,
     getSubtitleOffsetY,
@@ -32,10 +25,6 @@ import {
     getPrimarySubtitleTrack,
     hasTranslationsInSubtitles,
     isUrduFontId,
-    MIN_PROJECTED_CUE_SEC,
-    projectSubtitleListToTimeline,
-    shouldShowSceneSubtitles,
-    findSubtitleAtMediaTime,
     getDualSpeakerLines,
     SPEAKER_2_HEX,
     getOutroSheenTime,
@@ -64,10 +53,7 @@ import {
     PROGRESS_BAR_HEIGHT_PX,
     compute45FrameLayout,
     computeActiveCropMediaBox,
-    computeAmbientCropInto,
     computeFullBleedLayout,
-    computeKenBurnsMul,
-    computeProgressBarY,
     getSceneInitialMediaAspect,
     resolve45ScrimState,
     resolvePresetLayout,
@@ -116,7 +102,6 @@ interface VideoCardProps {
     ingestStatus?: string | null;
     onTimeUpdate?: (current: number, duration: number) => void;
     onTogglePlay?: () => void;
-    onRegisterAudioUnlock?: (unlock: (() => void) | null) => void;
     onMediaAspectChange?: (aspect: number) => void;
     overlayOnly?: boolean;
     overlaySceneIndex?: number;
@@ -141,7 +126,7 @@ interface OverlayLayersProps {
     topScrimRef?: React.RefObject<HTMLDivElement | null>;
     headingScrimHidden: boolean;
     headingScrimRef?: React.RefObject<HTMLDivElement | null>;
-    liveMediaLoop?: boolean;
+    imperativeStyle?: boolean;
     animateWordmark: boolean;
     wordmarkStartTime: number;
     logoMotionConfig: LogoMotionConfig;
@@ -165,12 +150,9 @@ interface VideoSubtitleOverlayProps {
 const SubtitleTrackLayer: React.FC<{
     draft: VideoDraft;
     track: ResolvedSubtitleTrack;
-    mediaTime: number;
+    activeSubtitle: NonNullable<ReturnType<typeof resolveActiveSubtitleAtTime>>["cue"];
     hasTrackTranslations: boolean;
-}> = ({ draft, track, mediaTime, hasTrackTranslations }) => {
-    const activeSubtitle = track.subtitles.length
-        ? findSubtitleAtMediaTime(track.subtitles, mediaTime)
-        : undefined;
+}> = ({ draft, track, activeSubtitle, hasTrackTranslations }) => {
     if (!activeSubtitle) return null;
 
     const ccMargins = getSubtitleHorizontalMargins(draft.aspectRatio, track.ignoreSafeZone);
@@ -262,33 +244,22 @@ const SubtitleTrackLayer: React.FC<{
 const VideoSubtitleOverlay: React.FC<VideoSubtitleOverlayProps> = ({
     draft, activeScene, isOutro, currentTime, hideSubtitles,
 }) => {
-    if (hideSubtitles || isOutro) return null;
+    if (hideSubtitles || isOutro || !activeScene) return null;
+    const scenes = draft.scenes || [];
+    const sceneIndex = scenes.findIndex((s) => s.id === activeScene.id);
+    const bounds = sceneIndex >= 0 ? getSceneBoundaries(scenes) : undefined;
+    const resolved = resolveActiveSubtitleAtTime(draft, currentTime, activeScene, Math.max(0, sceneIndex), isOutro, bounds);
+    if (!resolved?.cue) return null;
     const track = getPrimarySubtitleTrack(draft);
-    const customSubSource = isCustomVideoScene(activeScene)
-        ? activeScene
-        : resolveHookLinkedScene(draft.scenes, activeScene);
-    const trackForScene = customSubSource ? { ...track, subtitles: customSubSource.subtitles || [] } : track;
-    const show = trackForScene.subtitles.length > 0 && shouldShowSceneSubtitles(activeScene, track.enabled, draft.scenes);
-    if (!show) return null;
-    const hasTr = hasTranslationsInSubtitles(track.subtitles, draft.scenes)
-        && projectSubtitleListToTimeline(draft, track.subtitles, track.enabled, { minCueDuration: MIN_PROJECTED_CUE_SEC }).some((c) => Boolean(c.translation?.trim()));
-
-    let mediaTime: number;
-    if (customSubSource && activeScene) {
-        const scenes = draft.scenes || [];
-        const scIdx = scenes.findIndex((s) => s.id === activeScene.id);
-        const sceneStart = scIdx >= 0 ? (getSceneBoundaries(scenes)[scIdx]?.start ?? 0) : 0;
-        mediaTime = getSceneLocalMediaTime({ ...activeScene, mediaDuration: customSubSource.mediaDuration }, currentTime, sceneStart);
-    } else {
-        mediaTime = wrapMediaTime(draft, currentTime, getMasterClipDuration(draft));
-    }
-    return <SubtitleTrackLayer draft={draft} track={trackForScene} mediaTime={mediaTime} hasTrackTranslations={hasTr} />;
+    const trackForScene = resolved.subtitles === track.subtitles ? track : { ...track, subtitles: [...resolved.subtitles] };
+    const hasTr = hasTranslationsInSubtitles(track.subtitles, scenes);
+    return <SubtitleTrackLayer draft={draft} track={trackForScene} activeSubtitle={resolved.cue} hasTrackTranslations={hasTr} />;
 };
 
 /** Shared broadcast graphics layer rendered identically in live preview and off-screen FFmpeg overlay PNG exports. */
 const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     draft, activeScene, isOutro, is45, is916, currentTime, headlineText, subtitleText,
-    topScrimHidden, topScrimRef, headingScrimHidden, headingScrimRef, liveMediaLoop = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, headingScene, exportMotionMask, hideSubtitles = false,
+    topScrimHidden, topScrimRef, headingScrimHidden, headingScrimRef, imperativeStyle = false, animateWordmark, wordmarkStartTime, logoMotionConfig, logoWordmarkDriveRef, headingLayerRef, headingLayerStyle, headingTimed = false, headingScene, exportMotionMask, hideSubtitles = false,
 }) => {
     const textKey = `${headlineText}::${subtitleText}`;
     const creditText = activeScene?.creditName || draft.creditName;
@@ -320,7 +291,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
     return (
         <>
             {/* Subtle Top Safe-Zone Scrim (kept mounted and hidden via visibility when 4:5 top blur is active) */}
-            {showChrome && <div ref={topScrimRef} aria-hidden="true" className="tpe-video-top-scrim" style={liveMediaLoop ? undefined : { visibility: topScrimHidden ? 'hidden' : 'visible' }} />}
+            {showChrome && <div ref={topScrimRef} aria-hidden="true" className="tpe-video-top-scrim" style={imperativeStyle ? undefined : { visibility: topScrimHidden ? 'hidden' : 'visible' }} />}
 
             {/* Branding Overlay */}
             {showChrome && (
@@ -354,7 +325,7 @@ const VideoCardOverlayLayers: React.FC<OverlayLayersProps> = ({
                                         className="tpe-video-scrim"
                                         data-preset={preset}
                                         data-scrim={scrimMode}
-                                        style={liveMediaLoop ? undefined : { visibility: headingScrimHidden ? 'hidden' : 'visible' }}
+                                        style={imperativeStyle ? undefined : { visibility: headingScrimHidden ? 'hidden' : 'visible' }}
                                     />
                                 )}
                                 <div className="tpe-video-narrative-45" style={{ top: presetLayout.top, bottom: presetLayout.bottom, justifyContent: presetLayout.justify }}>
@@ -470,7 +441,7 @@ const VideoCardOverlayOnly: React.FC<VideoCardProps> = ({ draft, isPlaying = fal
 const VideoCardInteractive: React.FC<VideoCardProps> = ({
     draft, isPlaying = false, isScrubbing = false, exactScrub = false, playbackMode = 'play-all', currentTime = 0, seekNonce = 0,
     isMuted = false, isLoadingStream = false, ingestStatus = null, onTimeUpdate, onTogglePlay,
-    onRegisterAudioUnlock, onMediaAspectChange, showSafeZones = false, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
+    onMediaAspectChange, showSafeZones = false, pausedFramingOverride, starPreviewNonce = 0, sheenPreviewNonce = 0, liveClock,
 }) => {
     const dimensions = VIDEO_FORMAT_CONFIGS[draft.aspectRatio] ?? VIDEO_FORMAT_CONFIGS['9:16'];
     const is916 = draft.aspectRatio === '9:16';
@@ -501,9 +472,6 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     const sceneStart = isOutro ? 0 : (getSceneBoundaries(draft.scenes)[sceneIndex]?.start ?? 0);
     const sceneDuration = activeScene?.duration || 10;
-    const isLiveLoopActive = isPlaying && !isScrubbing;
-    const isLiveMediaLoop = isLiveLoopActive && !isOutro;
-    const staticFramingTime = isLiveLoopActive ? sceneStart : currentTime;
 
     const isImage = effectiveMediaScene?.mediaType === 'image' || isImageMediaUrl(videoSrc);
     const hasVideoElement = !isImage && hasMedia;
@@ -518,19 +486,12 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const mediaFilterCss = sharpen.isActive ? `url(#${mediaFilterId})` : gradeFilterCss;
     const sharpK = sharpen.isActive ? sharpen.casStrength * 0.55 : 0;
     const effectiveAspect = activeCrop ? sanitizeAspect(activeCrop.width / activeCrop.height) : safeAspect;
-    const kenBurnsMul = computeKenBurnsMul(isImage, staticFramingTime, sceneStart, sceneDuration);
 
     const defaultFraming = getDefaultVideoFraming(draft, draft.aspectRatio);
-    const cardFraming = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, staticFramingTime, defaultFraming) : defaultFraming);
-    const layout45 = is45 ? compute45FrameLayout(dimensions, effectiveAspect, cardFraming, kenBurnsMul) : null;
-    const layoutFull = is45 ? null : computeFullBleedLayout(dimensions, effectiveAspect, cardFraming, kenBurnsMul);
-
-    const effectiveScale = layout45 ? layout45.effScale : (layoutFull?.finalScale ?? 1);
-    const containerHeightPx = layout45 ? layout45.containerH : dimensions.height;
-    const H_contain = layout45 ? layout45.H_cont : dimensions.height;
-    const panXShift = layout45 ? layout45.panX : 0;
-    const topOffsetY = layout45 ? layout45.topY : 0;
-    const mediaOffsetY45 = layout45 ? layout45.mediaY : 0;
+    const baseFramingForBadge = pausedFramingOverride ?? (draft.keyframes?.length ? interpolateKeyframe(draft.keyframes, currentTime, defaultFraming) : defaultFraming);
+    const layout45Badge = is45 ? compute45FrameLayout(dimensions, effectiveAspect, baseFramingForBadge) : null;
+    const layoutFull = is45 ? null : computeFullBleedLayout(dimensions, effectiveAspect, defaultFraming);
+    const H_contain = is45 ? Math.min(dimensions.height, dimensions.width / effectiveAspect) : dimensions.height;
 
     const has45Letterbox = is45 && has45LetterboxFraming(draft);
     const ambientBlurActive = has45Letterbox && draft.enableAmbientBlur !== false;
@@ -541,13 +502,6 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
             || (kf.easing === "snap" && kf.pre !== undefined && is45LetterboxZoom("4:5", kf.pre.zoom) && (kf.pre.posY ?? defaultFraming.posY) < 99.5)
         ))
     );
-    const ambientVisibility = {
-        topVisible: ambientBlurActive && topOffsetY > 2,
-        botVisible: ambientBlurActive && topOffsetY + containerHeightPx < dimensions.height - 2,
-    };
-    const ambientCrop = ambientBlurActive
-        ? computeAmbientCropInto(dimensions, H_contain, containerHeightPx, effectiveScale, panXShift, { xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 }, cardFraming.panY)
-        : { xFrac: 0, wFrac: 1, yFrac: 0, hFrac: 1 };
 
     const clipWrapperRef = useRef<HTMLDivElement>(null);
     const imageRef = useRef<HTMLImageElement>(null);
@@ -564,13 +518,11 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
 
     const isCompactOrTouch = useMediaQuery("(max-width: 900px), (pointer: coarse)");
     const activeMediaInfo = isMasterMedia ? draft.sourceMediaInfo : undefined;
-    const playbackProfile = classifyPlaybackProfile(activeMediaInfo, isCompactOrTouch, videoSrc.startsWith('blob:'));
-    const useDecoupledAudioLock = hasVideoElement && playbackProfile === 'decoupled-audio-lock';
+    const playbackProfile = classifyPlaybackProfile(activeMediaInfo);
     const isServerIngest = videoSrc.startsWith('/api/video/ingest');
     const previewVideoSrc = isMasterMedia && isServerIngest && Boolean(draft.sourceMediaInfo?.hasPreviewProxy)
         ? appendIngestQuery(videoSrc, 'track=preview')
         : videoSrc;
-    const companionAudioSrc = isServerIngest ? appendIngestQuery(videoSrc, 'track=audio') : videoSrc;
     const standbyVideoSrc = isServerIngest ? appendIngestQuery(previewVideoSrc, 'deck=standby') : previewVideoSrc;
     const keyframeTimes = isMasterMedia
         ? (draft.sourceKeyframeTimes ?? extractKeyframeTimesFromFrameIndex(draft.sourceFrameIndex))
@@ -578,27 +530,26 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const useStandbyDeck = hasVideoElement && shouldUseStandbyDeck(draft, isCompactOrTouch);
 
     const {
-        videoRef, standbyVideoRef, companionAudioRef, activeVideoRef, audioOutputRef, engineStateRef,
+        videoRef, standbyVideoRef, activeVideoRef, engineStateRef,
         currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef, ambientCanvases,
-        isCompanionFallback, unlockCompanionAudio, handleCompanionAudioError, handleCompanionAudioEnded,
-        handleCompanionAudioLoadedMetadata, refreshAmbientGlow, paintAmbientOnGlide, handleLoadedMetadata,
+        handleActiveSeeked, handleStandbySeeked, paintAmbientOnGlide, handleLoadedMetadata,
         handleStandbyLoadedMetadata, handleTimeUpdate, handleEnded, handleMediaError,
     } = useVideoElementSync({
-        draft, videoSrc: previewVideoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro, outroAudioCarry: outroAudioCarryActive, playbackMode, playbackProfile,
+        draft, videoSrc: previewVideoSrc, hasVideoElement, isMasterMedia, isPlaying, isScrubbing, exactScrub, isOutro,
+        outroAudioCarry: outroAudioCarryActive, isCompactOrTouch, playbackMode, playbackProfile,
         keyframeTimes, currentTime, seekNonce, useStandbyDeck, effectiveMuted, ambientBlurActive,
-        activeCrop, ambientCrop, ambientVisibility, liveClock, onTimeUpdate, onAspectDetected: handleAspectDetected,
+        activeCrop, liveClock, onTimeUpdate, onAspectDetected: handleAspectDetected,
     });
 
-    useEffect(() => {
-        if (!onRegisterAudioUnlock) return;
-        onRegisterAudioUnlock(unlockCompanionAudio);
-        return () => onRegisterAudioUnlock(null);
-    }, [onRegisterAudioUnlock, unlockCompanionAudio]);
-
     useSmoothFramingLoop({
-        draft, activeSceneId: activeScene?.id, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro, currentTime, sceneStart, sceneDuration,
-        mediaNaturalAspect: effectiveAspect, dimensions, liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
-        videoRef: activeVideoRef, audioOutputRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef, fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, headingScrimRef, headingLayerRef, logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
+        draft, activeSceneId: activeScene?.id, is45, is916, isImage, hasActiveCrop: Boolean(activeCrop), isPlaying, isScrubbing, isOutro,
+        playbackMode, currentTime, sceneStart, sceneDuration,
+        mediaNaturalAspect: effectiveAspect, dimensions, pausedFramingOverride,
+        liveTimelineTimeRef: currentTimeRef, ambientCropRef, ambientVisibilityRef, isCameraGlidingRef,
+        videoRef: activeVideoRef, engineStateRef, imageRef, bgBlurImgRef, clipWrapperRef, progressWrapRef, progressBarRef,
+        fadeOverlayRef, topAmbientWrapRef, botAmbientWrapRef, topScrimRef, headingScrimRef, headingLayerRef,
+        logoWordmarkDriveRef, liveClock, onAmbientGlideFrame: paintAmbientOnGlide,
+        onSyntheticTick: (t) => onTimeUpdate?.(t, 0),
     });
 
     const { logoMotionConfig, outroMotionConfig } = buildLogoMotionConfigs(draft, starPreviewNonce, sheenPreviewNonce);
@@ -606,24 +557,10 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
     const { headlineText, subtitleText } = resolveVideoCardSceneCopy(draft, sceneIndex, activeScene, isOutro);
     const effectiveHeadingScene = resolveEffectiveHeadingScene(draft.scenes, sceneIndex) ?? activeScene;
     const headingTiming = resolveSceneHeadingTiming(effectiveHeadingScene);
-    const pausedHeading = !isLiveMediaLoop && headingTiming.isTimed
-        ? evaluateHeadingPresence(effectiveHeadingScene, currentTime - sceneStart)
-        : null;
-    const headingLayerStyle: React.CSSProperties = isOutro
-        ? { opacity: 0, visibility: 'hidden' }
-        : isLiveMediaLoop
-            ? (headingTiming.isTimed ? { willChange: 'transform, opacity' } : {})
-            : pausedHeading
-                ? {
-                    opacity: pausedHeading.opacity,
-                    transform: `translate3d(0, ${pausedHeading.translateY}px, 0)`,
-                    visibility: pausedHeading.visible ? 'visible' : 'hidden',
-                }
-                : { opacity: 1, transform: 'translate3d(0, 0, 0)', visibility: 'visible' };
-    const progressPercent = clamp((currentTime / (getTotalVideoDuration(draft) || 1)) * 100, 0, 100);
-    const pinProgressToCanvas = draft.progressBarAnchor === 'canvas';
-    const progressBarY = computeProgressBarY(is916, is45, isOutro, dimensions.height, topOffsetY, containerHeightPx, pinProgressToCanvas);
-    const hookFade = isLiveMediaLoop ? 0 : evaluateSceneTransition(draft, currentTime).fade;
+    const isMotionActive = isPlaying || isScrubbing;
+    const headingLayerStyle: React.CSSProperties | undefined = headingTiming.isTimed && isMotionActive
+        ? { willChange: 'transform, opacity' }
+        : undefined;
 
     const coverW = layoutFull?.coverW ?? dimensions.width;
     const coverH = layoutFull?.coverH ?? dimensions.height;
@@ -650,18 +587,13 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
         transformOrigin: `${activeBox.originX}px ${activeBox.originY}px`,
         transition: 'none',
     };
-    const isMotionActive = isPlaying || isScrubbing;
     const needsLiveClipPath = has45Letterbox && (isImage || Boolean(activeCrop));
-    const needsStaticClipPath = is45 && (isImage || Boolean(activeCrop)) && (topOffsetY > 0.5 || (layout45?.botInset ?? 0) > 0.5);
-    const staticTransform = isLiveMediaLoop ? undefined : is45
-        ? `translate3d(${panXShift}px, ${mediaOffsetY45}px, 0) scale(${effectiveScale})`
-        : `translate3d(${layoutFull?.panX ?? 0}px, ${layoutFull?.panY ?? 0}px, 0) scale(${layoutFull?.finalScale ?? 1})`;
-    const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(mediaFilterCss ? { filter: mediaFilterCss } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
-    const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(staticTransform ? { transform: staticTransform } : {}), ...(mediaFilterCss ? { filter: mediaFilterCss } : {}), pointerEvents: 'none' };
+    const activeMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(mediaFilterCss ? { filter: mediaFilterCss } : {}), ...(isMotionActive ? { willChange: 'transform' } : {}) };
+    const standbyMediaStyle: React.CSSProperties = { ...mediaBoxStyle, ...(mediaFilterCss ? { filter: mediaFilterCss } : {}), pointerEvents: 'none' };
     const sharedVideoProps = {
         width: dimensions.width, height: dimensions.height, crossOrigin: "anonymous" as const, playsInline: true,
         preload: "auto" as const, disablePictureInPicture: true, disableRemotePlayback: true,
-        onLoadedData: refreshAmbientGlow, onSeeked: refreshAmbientGlow, onTimeUpdate: handleTimeUpdate, onEnded: handleEnded, onError: handleMediaError,
+        onTimeUpdate: handleTimeUpdate, onEnded: handleEnded, onError: handleMediaError,
     };
 
     const pctMatch = !hasMedia && isLoadingStream && ingestStatus ? INGEST_PCT_RE.exec(ingestStatus) : null;
@@ -674,27 +606,20 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
             data-motion={draft.enableMotion === false || draft.motionText === false || isScrubbing ? 'off' : 'on'}
             data-playing={isPlaying ? 'true' : 'false'} data-step={1}
             style={{ '--card-w': `${dimensions.width}px`, '--card-h': `${dimensions.height}px` } as React.CSSProperties}
-            onClick={() => { if (!onRegisterAudioUnlock) unlockCompanionAudio(); onTogglePlay?.(); }}
+            onClick={() => onTogglePlay?.()}
         >
-            {/* Minimalist 4px Ratio-Aware Progress Line (top on 9:16, directly below 4:5 footage auto-docking at bottom, bottom on 16:9/Outro) */}
+            {/* Minimalist 4px Ratio-Aware Progress Line (positioned imperatively by useSmoothFramingLoop) */}
             {draft.showProgressBar !== false && (
                 <div
                     ref={progressWrapRef}
                     className="tpe-video-progress-wrap"
-                    style={{
-                        blockSize: `${PROGRESS_BAR_HEIGHT_PX}px`,
-                        ...(isLiveLoopActive ? {} : { transform: `translate3d(0, ${progressBarY}px, 0)` }),
-                        ...(isMotionActive && is45 ? { willChange: 'transform' } : {}),
-                    }}
+                    style={{ blockSize: `${PROGRESS_BAR_HEIGHT_PX}px`, ...(isMotionActive && is45 ? { willChange: 'transform' } : {}) }}
                 >
                     <div
                         ref={progressBarRef}
                         className="tpe-video-progress-bar"
                         data-live={isMotionActive || undefined}
-                        style={{
-                            ...(isLiveLoopActive ? {} : { transform: `scaleX(${progressPercent / 100})` }),
-                            ...(isMotionActive ? { willChange: 'transform' } : {}),
-                        }}
+                        style={isMotionActive ? { willChange: 'transform' } : undefined}
                     />
                 </div>
             )}
@@ -759,16 +684,15 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                                             transformOrigin: 'center top',
                                             left: '25%', width: `${dimensions.width / 2}px`, height: `${H_contain / 2}px`,
                                             filter: BG_BLUR_FILTER,
-                                            ...(isLiveMediaLoop ? {} : { transform: `translate3d(${panXShift}px, 0, 0) scale(${effectiveScale * 2.16})` }),
                                             ...(isMotionActive ? { willChange: 'transform' } : {}),
                                         }}
                                     />
                                 ) : (
                                     <>
                                         {needsTopAmbient && (
-                                            <AmbientBlurStack direction="top" translateY={topOffsetY + 4 - dimensions.height} visible={topOffsetY > 2} liveMode={isLiveMediaLoop} wrapperRef={topAmbientWrapRef} farRef={ambientCanvases.topFar} midRef={ambientCanvases.topMid} nearRef={ambientCanvases.topNear} />
+                                            <AmbientBlurStack direction="top" wrapperRef={topAmbientWrapRef} farRef={ambientCanvases.topFar} midRef={ambientCanvases.topMid} nearRef={ambientCanvases.topNear} />
                                         )}
-                                        <AmbientBlurStack direction="bottom" translateY={Math.max(0, topOffsetY + containerHeightPx - 4)} visible={topOffsetY + containerHeightPx < dimensions.height - 2} liveMode={isLiveMediaLoop} wrapperRef={botAmbientWrapRef} farRef={ambientCanvases.far} midRef={ambientCanvases.mid} nearRef={ambientCanvases.near} />
+                                        <AmbientBlurStack direction="bottom" wrapperRef={botAmbientWrapRef} farRef={ambientCanvases.far} midRef={ambientCanvases.mid} nearRef={ambientCanvases.near} />
                                     </>
                                 )}
                             </div>
@@ -778,12 +702,7 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                             ref={clipWrapperRef}
                             className="tpe-video-clip-wrap"
                             data-transparent={is45 || undefined}
-                            style={isLiveMediaLoop
-                                ? (needsLiveClipPath ? { willChange: 'clip-path' } : undefined)
-                                : {
-                                    clipPath: needsStaticClipPath ? `inset(${topOffsetY}px 0 ${layout45?.botInset ?? 0}px 0)` : 'none',
-                                    ...(isMotionActive && needsLiveClipPath ? { willChange: 'clip-path' } : {}),
-                                }}
+                            style={needsLiveClipPath ? { willChange: 'clip-path' } : undefined}
                         >
                             {isImage ? (
                                 <Image
@@ -796,31 +715,26 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                                 <>
                                     <video
                                         ref={videoRef} src={previewVideoSrc} aria-label={draft.headline || "Video preview"}
-                                        muted={useDecoupledAudioLock && !isCompanionFallback ? true : effectiveMuted}
-                                        onLoadedMetadata={handleLoadedMetadata} style={activeMediaStyle} {...sharedVideoProps}
+                                        muted={effectiveMuted}
+                                        onLoadedMetadata={handleLoadedMetadata} onLoadedData={handleActiveSeeked} onSeeked={handleActiveSeeked}
+                                        style={activeMediaStyle} {...sharedVideoProps}
                                     />
-                                    {useDecoupledAudioLock && (
-                                        <audio
-                                            ref={companionAudioRef} src={companionAudioSrc} preload="auto" crossOrigin="anonymous" muted={effectiveMuted}
-                                            onLoadedMetadata={handleCompanionAudioLoadedMetadata} onEnded={handleCompanionAudioEnded} onError={handleCompanionAudioError}
-                                            hidden
-                                        />
-                                    )}
                                     {useStandbyDeck && (
                                         <video
                                             ref={standbyVideoRef} src={standbyVideoSrc} aria-hidden="true" muted
-                                            onLoadedMetadata={handleStandbyLoadedMetadata} style={standbyMediaStyle} {...sharedVideoProps}
+                                            onLoadedMetadata={handleStandbyLoadedMetadata} onLoadedData={handleStandbySeeked} onSeeked={handleStandbySeeked}
+                                            style={standbyMediaStyle} {...sharedVideoProps}
                                         />
                                     )}
                                 </>
                             )}
                         </div>
                         {!isPlaying && (
-                            <div aria-hidden="true" className="tpe-video-play-badge" style={is45 ? { insetBlockStart: `${topOffsetY + containerHeightPx / 2 - 34}px` } : undefined}>
+                            <div aria-hidden="true" className="tpe-video-play-badge" style={layout45Badge ? { insetBlockStart: `${layout45Badge.topY + layout45Badge.containerH / 2 - 34}px` } : undefined}>
                                 <PlayIcon width={is45 ? 30 : 32} height={is45 ? 30 : 32} fill="var(--ui-accent)" />
                             </div>
                         )}
-                        <div ref={fadeOverlayRef} aria-hidden="true" className="tpe-video-fade-overlay" style={{ ...(isLiveMediaLoop ? { visibility: 'visible' } : { opacity: hookFade, visibility: hookFade > 0.0005 ? 'visible' : 'hidden' }), ...(isMotionActive ? { willChange: 'opacity' } : {}) }} />
+                        <div ref={fadeOverlayRef} aria-hidden="true" className="tpe-video-fade-overlay" style={isMotionActive ? { willChange: 'opacity' } : undefined} />
                     </>
                 ) : (
                     <div className="tpe-video-empty-state" data-loading={isLoadingStream || undefined}>
@@ -836,22 +750,15 @@ const VideoCardInteractive: React.FC<VideoCardProps> = ({
                 <VideoCardOverlayLayers
                     draft={draft} activeScene={activeScene} isOutro={isOutro} is45={is45} is916={is916} currentTime={currentTime}
                     headlineText={headlineText} subtitleText={subtitleText}
-                    {...resolve45ScrimState(
-                        is45,
-                        draft.enableAmbientBlur !== false,
-                        getVideoHeadingScrim(draft),
-                        getVideoHeadingPreset(draft, draft.aspectRatio),
-                        getVideoHeadingOffsetY(draft, draft.aspectRatio),
-                        topOffsetY,
-                        layout45?.botInset ?? 0
-                    )}
+                    topScrimHidden={true}
+                    headingScrimHidden={true}
                     topScrimRef={topScrimRef}
                     headingScrimRef={headingScrimRef}
                     headingLayerRef={headingLayerRef}
                     headingLayerStyle={headingLayerStyle}
                     headingTimed={headingTiming.isTimed}
                     headingScene={effectiveHeadingScene}
-                    liveMediaLoop={isLiveMediaLoop}
+                    imperativeStyle={true}
                     animateWordmark={isPlaying && draft.enableMotion !== false}
                     wordmarkStartTime={draft.enableMotion !== false ? currentTime : 0}
                     logoMotionConfig={logoMotionConfig} logoWordmarkDriveRef={logoWordmarkDriveRef}

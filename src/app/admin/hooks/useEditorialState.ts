@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect, useEffectEvent, useRef } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { createDefaultDraft, type Draft } from "@/types/carousel";
 import { revokeBlobUrl } from "@/utils/idUtils";
 import { get, set } from "idb-keyval";
 import { useDebouncedIdbSave } from "./useDebouncedIdbSave";
+import { useDraftHistory } from "./useDraftHistory";
 import { STORAGE_KEYS } from "../utils/storageKeys";
 
 /** Preserves full URLs (`<= 128` chars, including UUID `blob:` URLs on any domain) while bounding Base64 strings (`P99`). */
@@ -71,13 +72,6 @@ const collectCarouselBlobs = (drafts: Draft[]): Set<string> => {
     return seen;
 };
 
-const pushHistoryEntry = (prev: { stack: Draft[]; index: number }, draft: Draft) => {
-    const base = prev.stack.slice(0, prev.index + 1);
-    if (base.length > 0 && (base[base.length - 1] === draft || getDraftFingerprint(base[base.length - 1]!) === getDraftFingerprint(draft))) return prev;
-    const stack = [...base, draft].slice(-15);
-    return { stack, index: stack.length - 1 };
-};
-
 const loadInitialEditorialState = async (): Promise<{ draft: Draft; step: number }> => {
     let draft = createDefaultDraft();
     let step = 1;
@@ -101,10 +95,6 @@ export const useEditorialState = () => {
     const [isMounted, setIsMounted] = useState(false);
     const [currentStep, setCurrentStep] = useState(1);
     const [activeDraft, setActiveDraft] = useState<Draft>(createDefaultDraft);
-    const [historyState, setHistoryState] = useState<{ stack: Draft[]; index: number }>({ stack: [], index: -1 });
-    const [hasPendingEdit, setHasPendingEdit] = useState(false);
-    const historyTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const historyRef = useRef(historyState);
     const activeDraftRef = useRef(activeDraft);
     const currentStepRef = useRef(currentStep);
     const trackedBlobsRef = useRef(new Set<string>());
@@ -112,38 +102,38 @@ export const useEditorialState = () => {
     const hasStepMutatedRef = useRef(false);
     const { scheduleSave: scheduleDraftSave, saveNow: saveDraftNow } = useDebouncedIdbSave<Draft>(STORAGE_KEYS.ACTIVE_DRAFT);
 
-    const trackBlobsFrom = (draft: Draft) => {
+    const trackBlobsFrom = useCallback((draft: Draft) => {
         for (const url of collectCarouselBlobs([draft])) trackedBlobsRef.current.add(url);
-    };
+    }, []);
 
-    const pruneUnreferencedBlobs = (liveDrafts: Draft[]) => {
+    const pruneUnreferencedBlobs = useCallback((liveDrafts: Draft[]) => {
         const live = collectCarouselBlobs(liveDrafts);
         for (const url of trackedBlobsRef.current.difference(live)) {
             revokeBlobUrl(url);
             trackedBlobsRef.current.delete(url);
         }
-    };
+    }, []);
 
-    const syncState = (draft: Draft, history: { stack: Draft[]; index: number }) => {
-        activeDraftRef.current = draft;
-        historyRef.current = history;
-        setActiveDraft(draft);
-        setHistoryState(history);
-        setHasPendingEdit(false);
-    };
+    const areEqualDrafts = useCallback((a: Draft, b: Draft) => getDraftFingerprint(a) === getDraftFingerprint(b), []);
+    const handleSnapshotsChange = useCallback((snapshots: Draft[]) => {
+        pruneUnreferencedBlobs([...snapshots, activeDraftRef.current]);
+    }, [pruneUnreferencedBlobs]);
 
-    const commitToHistory = (draftToCommit: Draft) => {
-        setHasPendingEdit(false);
-        const next = pushHistoryEntry(historyRef.current, draftToCommit);
-        historyRef.current = next;
-        setHistoryState(next);
-        pruneUnreferencedBlobs([...next.stack, activeDraftRef.current]);
-    };
+    const history = useDraftHistory<Draft>({
+        initialDraft: activeDraft,
+        limit: 15,
+        debounceMs: 1000,
+        areEqual: areEqualDrafts,
+        onSnapshotsChange: handleSnapshotsChange,
+    });
+    const { snapshotsRef, clearTimer, resetHistory, scheduleSnapshot, stepHistory } = history;
 
     const applyHydratedState = useEffectEvent((draft: Draft, step: number) => {
         if (!hasUserMutatedRef.current) {
             trackBlobsFrom(draft);
-            syncState(draft, { stack: [draft], index: 0 });
+            activeDraftRef.current = draft;
+            setActiveDraft(draft);
+            resetHistory(draft);
         }
         if (!hasStepMutatedRef.current) { currentStepRef.current = step; setCurrentStep(step); }
         setIsMounted(true);
@@ -157,57 +147,38 @@ export const useEditorialState = () => {
         return () => { cancelled = true; };
     }, []);
 
-    const revokeAllTrackedBlobs = () => {
-        for (const url of collectCarouselBlobs([...historyRef.current.stack, activeDraftRef.current])) trackedBlobsRef.current.add(url);
+    const revokeAllTrackedBlobs = useCallback(() => {
+        for (const url of collectCarouselBlobs([...snapshotsRef.current, activeDraftRef.current])) trackedBlobsRef.current.add(url);
         trackedBlobsRef.current.forEach((url) => revokeBlobUrl(url));
         trackedBlobsRef.current.clear();
-    };
+    }, [snapshotsRef]);
 
     useEffect(() => () => {
-        if (historyTimeout.current) clearTimeout(historyTimeout.current);
+        clearTimer();
         revokeAllTrackedBlobs();
-    }, []);
+    }, [clearTimer, revokeAllTrackedBlobs]);
 
     const updateDraft = (newDraft: Draft) => {
         hasUserMutatedRef.current = true;
         trackBlobsFrom(newDraft);
         activeDraftRef.current = newDraft;
         setActiveDraft(newDraft);
-        setHasPendingEdit(true);
         scheduleDraftSave(newDraft);
-
-        if (historyTimeout.current) { clearTimeout(historyTimeout.current); historyTimeout.current = null; }
-        historyTimeout.current = setTimeout(() => {
-            historyTimeout.current = null;
-            commitToHistory(newDraft);
-        }, 1000);
+        scheduleSnapshot(newDraft);
     };
 
-    const stepHistory = async (delta: -1 | 1) => {
-        let cur = historyRef.current;
-        if (historyTimeout.current) {
-            if (delta === 1) return;
-            clearTimeout(historyTimeout.current);
-            historyTimeout.current = null;
-            // Flush pending typed edit onto history before stepping Undo so Redo can recover it (`P108`)
-            cur = pushHistoryEntry(cur, activeDraftRef.current);
-        }
-        const nextIndex = cur.index + delta;
-        if (nextIndex < 0 || nextIndex >= cur.stack.length) {
-            setHasPendingEdit(false);
-            return;
-        }
-        const targetDraft = cur.stack[nextIndex];
+    const runStepHistory = async (delta: -1 | 1) => {
+        const targetDraft = stepHistory(delta, activeDraftRef.current);
         if (!targetDraft) return;
-
         hasUserMutatedRef.current = true;
-        syncState(targetDraft, { stack: cur.stack, index: nextIndex });
-        pruneUnreferencedBlobs([...cur.stack, targetDraft]);
+        activeDraftRef.current = targetDraft;
+        setActiveDraft(targetDraft);
+        pruneUnreferencedBlobs([...snapshotsRef.current, targetDraft]);
         await saveDraftNow(targetDraft);
     };
 
-    const undo = () => stepHistory(-1);
-    const redo = () => stepHistory(1);
+    const undo = () => runStepHistory(-1);
+    const redo = () => runStepHistory(1);
 
     const updateStep = async (step: number) => {
         const safeStep = Number.isFinite(step) ? Math.max(1, Math.trunc(step)) : 1;
@@ -222,17 +193,25 @@ export const useEditorialState = () => {
     const resetState = async () => {
         hasUserMutatedRef.current = true;
         hasStepMutatedRef.current = true;
-        if (historyTimeout.current) { clearTimeout(historyTimeout.current); historyTimeout.current = null; }
         revokeAllTrackedBlobs();
         const defaultDraft = createDefaultDraft();
-        syncState(defaultDraft, { stack: [defaultDraft], index: 0 });
+        activeDraftRef.current = defaultDraft;
+        setActiveDraft(defaultDraft);
+        resetHistory(defaultDraft);
         await saveDraftNow(defaultDraft);
         await updateStep(1);
     };
 
     return {
-        isMounted, currentStep, setCurrentStep: updateStep, activeDraft, updateDraft, resetState, undo, redo,
-        canUndo: historyState.index > 0 || hasPendingEdit,
-        canRedo: !hasPendingEdit && historyState.index < historyState.stack.length - 1,
+        isMounted,
+        currentStep,
+        setCurrentStep: updateStep,
+        activeDraft,
+        updateDraft,
+        resetState,
+        undo,
+        redo,
+        canUndo: history.canUndo,
+        canRedo: history.canRedo,
     };
 };

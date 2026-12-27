@@ -98,7 +98,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ code: strin
         if (!isValidPngBuffer(buf)) {
             return jsonNoStore({ error: "Invalid PNG payload" }, 502);
         }
-        const trimmed = trimPngTransparentBorder(buf);
+        const trimmed = await trimPngTransparentBorder(buf);
         const finalBuf = isValidPngBuffer(trimmed) ? trimmed : buf;
         if (cachedPath) {
             const tmpPath = `${cachedPath}.tmp-${crypto.randomUUID()}`;

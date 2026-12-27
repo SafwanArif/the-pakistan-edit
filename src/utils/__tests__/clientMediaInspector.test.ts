@@ -21,11 +21,10 @@ const baseInfo: SourceMediaInfo = {
 
 describe("clientMediaInspector", () => {
     it("classifies playback sync profiles cleanly for server and proxy streams", () => {
-        expect(classifyPlaybackProfile(baseInfo, false, false)).toBe("standard");
-        expect(classifyPlaybackProfile({ ...baseInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, false)).toBe("standard");
-        expect(classifyPlaybackProfile({ ...baseInfo, maxGopSec: 10.01, hasPreviewProxy: true }, true, true)).toBe("decoupled-audio-lock");
-        expect(classifyPlaybackProfile({ ...baseInfo, videoCodec: "av1", hasAudio: false, maxGopSec: 5 }, true, true)).toBe("keyframe-scrub");
-        expect(classifyPlaybackProfile({ ...baseInfo, isFragmented: true }, true, true)).toBe("decoupled-audio-lock");
+        expect(classifyPlaybackProfile(baseInfo)).toBe("standard");
+        expect(classifyPlaybackProfile({ ...baseInfo, maxGopSec: 10.01, hasPreviewProxy: true })).toBe("standard");
+        expect(classifyPlaybackProfile({ ...baseInfo, videoCodec: "av1", hasAudio: false, maxGopSec: 5 })).toBe("keyframe-scrub");
+        expect(classifyPlaybackProfile({ ...baseInfo, width: 3840, height: 2160, maxGopSec: 1 })).toBe("keyframe-scrub");
     });
 
     it("binary-searches nearest keyframe safely", () => {

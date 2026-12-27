@@ -19,7 +19,7 @@ import {
 import { buildAssSubtitles, buildAudioFadeFilters, buildBroadcastAudioMasterFilter, escapeFfmpegFilterPath } from "@/lib/server/ffmpegFilters";
 import {
     build45ProgressBarYExpr, buildGlobalMotionFilters, buildOutroMotionFilters, buildProgressBarFilters, buildSceneFilterStages,
-    isValidEmblemMeta, isValidSlashMeta, isValidWordmarkMeta, OV_SCALE_FLAGS, OVERLAY_OUTPUT_TAIL, shouldAllocateLoopAudioPad,
+    isValidEmblemMeta, isValidSlashMeta, isValidWordmarkMeta, OV_SCALE_FLAGS, OVERLAY_OUTPUT_TAIL,
 } from "@/lib/server/ffmpegSceneGraph";
 import type { ExportMotionManifest } from "@/app/admin/utils/exportMotionSprites";
 
@@ -93,7 +93,7 @@ export async function GET(request: Request) {
 
 /** Renders the multi-scene timeline via native FFmpeg (`libx264` + `48kHz AAC`) with live NDJSON progress telemetry. */
 export async function POST(request: Request) {
-    const blocked = guardLocalMediaRoute(request, "Server-side FFmpeg MP4 export is unavailable on serverless deployments. Use PNG Overlays (.ZIP) or run the studio locally.");
+    const blocked = guardLocalMediaRoute(request, "Server-side FFmpeg MP4 export requires the local studio server.");
     if (blocked) return blocked;
 
     const wantsNdjson = Boolean(request.headers.get("accept")?.includes("application/x-ndjson"));
@@ -408,7 +408,6 @@ export async function POST(request: Request) {
                     const rawStart = i === 0 || (hasReHook && i === 1) || srcPath !== masterPath
                         ? clampOffset(s.clipStartOffset, srcInfo.duration)
                         : clampOffset(wrapMediaTime(exportDraft, b.start, srcInfo.duration), srcInfo.duration);
-                    const needsLoop = rawStart + dur > srcInfo.duration - LOOP_EPSILON_SEC;
 
                     const span = sceneSpans[i];
                     const loopStart = s.exportLoopAnchorOffset !== undefined
@@ -419,38 +418,61 @@ export async function POST(request: Request) {
                     const firstPassDur = Math.max(LOOP_EPSILON_SEC, srcInfo.duration - rawStart);
                     const loopSpanDur = Math.max(LOOP_EPSILON_SEC, srcInfo.duration - loopStart);
 
-                    const appendLoopPasses = (
+                    const attachMediaSource = (
                         totalDur: number,
-                        firstDur: number,
-                        firstInputIdx: number,
-                        extraInputArgs: readonly string[],
-                        errorLabel: string,
-                    ): { dur: number; input: number }[] => {
-                        const loopPasses: { dur: number; input: number }[] = [{ dur: firstDur, input: firstInputIdx }];
+                        needsAudio: boolean,
+                    ): { vPad: string | null; aPad: string | null; vLoopTrim: string; aLoopTrimStr: string } => {
+                        const firstDur = Math.min(totalDur, firstPassDur);
+                        const needsLoopAny = rawStart + totalDur > srcInfo.duration - LOOP_EPSILON_SEC;
+                        const needsMultiPass = needsLoopAny && (
+                            (rawStart > loopStart + LOOP_EPSILON_SEC && firstPassDur < totalDur - LOOP_EPSILON_SEC)
+                            || (loopStart > LOOP_EPSILON_SEC && totalDur > firstPassDur + LOOP_EPSILON_SEC)
+                        );
+                        if (!needsLoopAny) {
+                            args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, totalDur, srcInfo.duration), "-i", srcPath);
+                            return { vPad: null, aPad: null, vLoopTrim: "", aLoopTrimStr: "" };
+                        }
+                        if (!needsMultiPass) {
+                            args.push("-fflags", "+genpts+discardcorrupt", "-stream_loop", "-1", "-i", srcPath);
+                            return {
+                                vPad: null,
+                                aPad: null,
+                                vLoopTrim: `trim=start=${rawStart.toFixed(6)}:duration=${(dur + DEMUX_HEADROOM_SEC).toFixed(6)},`,
+                                aLoopTrimStr: `atrim=start=${rawStart.toFixed(6)}:duration=${(totalDur + DEMUX_HEADROOM_SEC).toFixed(6)},`,
+                            };
+                        }
+                        args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, firstDur, srcInfo.duration), "-i", srcPath);
+                        const allPasses = [{ dur: firstDur, input: mediaIdx }];
                         let rem = totalDur - firstDur;
-                        while (rem > 0.005 && loopPasses.length < 64) {
+                        while (rem > 0.005 && allPasses.length < 64) {
                             const take = Math.min(rem, loopSpanDur);
+                            const coveredBefore = totalDur - rem;
+                            const extraArgs = coveredBefore >= dur - LOOP_EPSILON_SEC ? ["-vn"] : [];
                             const nextIdx = inputIdx++;
-                            args.push("-fflags", "+genpts+discardcorrupt", ...extraInputArgs, "-ss", loopStart.toFixed(6), "-t", withDemuxHeadroom(loopStart, take, srcInfo.duration), "-i", srcPath);
-                            loopPasses.push({ dur: take, input: nextIdx });
+                            args.push("-fflags", "+genpts+discardcorrupt", ...extraArgs, "-ss", loopStart.toFixed(6), "-t", withDemuxHeadroom(loopStart, take, srcInfo.duration), "-i", srcPath);
+                            allPasses.push({ dur: take, input: nextIdx });
                             rem -= take;
                         }
                         if (rem > LOOP_EPSILON_SEC) {
-                            throw new HttpRouteError(`${errorLabel} loop span is too short for its ${totalDur.toFixed(1)}s duration.`, 400);
+                            throw new HttpRouteError(`Scene ${i + 1} loop span is too short for its ${totalDur.toFixed(1)}s duration.`, 400);
                         }
-                        return loopPasses;
-                    };
-
-                    if (needsLoop) {
-                        if ((rawStart > loopStart + LOOP_EPSILON_SEC && firstPassDur < dur - LOOP_EPSILON_SEC) || (loopStart > LOOP_EPSILON_SEC && dur > firstPassDur + LOOP_EPSILON_SEC)) {
-                            const firstDur = Math.min(dur, firstPassDur);
-                            args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, firstDur, srcInfo.duration), "-i", srcPath);
-                            const passes = appendLoopPasses(dur, firstDur, mediaIdx, [], `Scene ${i + 1}`);
-                            customLoopVideoSource = `v_loop_src_${i}`;
+                        // Build video passes covering exactly `dur`
+                        const vPasses: { dur: number; input: number }[] = [];
+                        let vRem = dur;
+                        for (const p of allPasses) {
+                            if (vRem <= LOOP_EPSILON_SEC) break;
+                            const take = Math.min(vRem, p.dur);
+                            vPasses.push({ dur: take, input: p.input });
+                            vRem -= take;
+                        }
+                        const vOut = `v_loop_src_${i}`;
+                        if (vPasses.length === 1) {
+                            filters.push(`[${vPasses[0]!.input}:V]setpts=PTS-STARTPTS,fps=fps=${fpsRatio}:round=near,tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame=${sceneFrames},setpts=PTS-STARTPTS[${vOut}]`);
+                        } else {
                             let remainingFrames = sceneFrames;
-                            const vPads = passes.map((p, k) => {
-                                const isLast = k === passes.length - 1;
-                                const minNeededAfter = passes.length - 1 - k;
+                            const vPads = vPasses.map((p, k) => {
+                                const isLast = k === vPasses.length - 1;
+                                const minNeededAfter = vPasses.length - 1 - k;
                                 const passFrames = isLast
                                     ? Math.max(1, remainingFrames)
                                     : Math.max(1, Math.min(remainingFrames - minNeededAfter, Math.round((p.dur / dur) * sceneFrames)));
@@ -458,52 +480,33 @@ export async function POST(request: Request) {
                                 filters.push(`[${p.input}:V]setpts=PTS-STARTPTS,fps=fps=${fpsRatio}:round=near,tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame=${passFrames},setpts=PTS-STARTPTS[vt_${i}_${k}]`);
                                 return `[vt_${i}_${k}]`;
                             });
-                            filters.push(`${vPads.join("")}concat=n=${passes.length}:v=1:a=0[${customLoopVideoSource}]`);
-                            if (shouldAllocateLoopAudioPad({ hasAudio: srcInfo.hasAudio, exportAudioVol, sceneMuted: s.muteAudio, carryOutroFromThisScene })) {
-                                customLoopAudioSource = `a_loop_src_${i}`;
-                                const aPads = passes.map((p, k) => {
-                                    filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)},asetpts=PTS-STARTPTS[at_${i}_${k}]`);
-                                    return `[at_${i}_${k}]`;
-                                });
-                                filters.push(`${aPads.join("")}concat=n=${passes.length}:v=0:a=1[${customLoopAudioSource}]`);
-                            }
-                        } else {
-                            args.push("-fflags", "+genpts+discardcorrupt", "-stream_loop", "-1", "-i", srcPath);
-                            loopTrim = `trim=start=${rawStart.toFixed(6)}:duration=${(dur + DEMUX_HEADROOM_SEC).toFixed(6)},`;
-                            aLoopTrim = `atrim=start=${rawStart.toFixed(6)}:duration=${(dur + DEMUX_HEADROOM_SEC).toFixed(6)},`;
+                            filters.push(`${vPads.join("")}concat=n=${vPasses.length}:v=1:a=0[${vOut}]`);
                         }
-                    } else {
-                        args.push("-fflags", "+genpts+discardcorrupt", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, dur, srcInfo.duration), "-i", srcPath);
-                    }
+                        let aOut: string | null = null;
+                        if (needsAudio) {
+                            aOut = `a_loop_src_${i}`;
+                            const aPads = allPasses.map((p, k) => {
+                                filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)},asetpts=PTS-STARTPTS[at_${i}_${k}]`);
+                                return `[at_${i}_${k}]`;
+                            });
+                            filters.push(`${aPads.join("")}concat=n=${allPasses.length}:v=0:a=1[${aOut}]`);
+                        }
+                        return { vPad: vOut, aPad: aOut, vLoopTrim: "", aLoopTrimStr: "" };
+                    };
+
+                    const audioTotalDur = carryOutroFromThisScene ? dur + playableOutroDur : dur;
+                    const needsSceneAudio = srcInfo.hasAudio && exportAudioVol > 0 && !s.muteAudio;
+                    const src = attachMediaSource(audioTotalDur, needsSceneAudio || carryOutroFromThisScene);
+                    customLoopVideoSource = src.vPad;
+                    customLoopAudioSource = src.aPad;
+                    loopTrim = src.vLoopTrim;
+                    aLoopTrim = src.aLoopTrimStr;
 
                     if (carryOutroFromThisScene && playableOutroSamples > 0) {
-                        const audioTotalDur = dur + playableOutroDur;
                         const audioTotalSamples = sceneSamples + playableOutroSamples;
-                        let carryRawLabel = "";
-                        if (rawStart + audioTotalDur <= srcInfo.duration - LOOP_EPSILON_SEC) {
-                            const cIdx = inputIdx++;
-                            args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, audioTotalDur, srcInfo.duration), "-i", srcPath);
-                            filters.push(`[${cIdx}:a]asetpts=PTS-STARTPTS[a_carry_raw_${i}]`);
-                            carryRawLabel = `a_carry_raw_${i}`;
-                        } else if (loopStart <= LOOP_EPSILON_SEC && !(rawStart > loopStart + LOOP_EPSILON_SEC && firstPassDur < audioTotalDur - LOOP_EPSILON_SEC)) {
-                            const cIdx = inputIdx++;
-                            args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-stream_loop", "-1", "-i", srcPath);
-                            filters.push(`[${cIdx}:a]atrim=start=${rawStart.toFixed(6)}:duration=${audioTotalDur.toFixed(6)},asetpts=PTS-STARTPTS[a_carry_raw_${i}]`);
-                            carryRawLabel = `a_carry_raw_${i}`;
-                        } else {
-                            const firstAudioDur = Math.min(audioTotalDur, firstPassDur);
-                            const c0Idx = inputIdx++;
-                            args.push("-fflags", "+genpts+discardcorrupt", "-vn", "-ss", rawStart.toFixed(6), "-t", withDemuxHeadroom(rawStart, firstAudioDur, srcInfo.duration), "-i", srcPath);
-                            const aPasses = appendLoopPasses(audioTotalDur, firstAudioDur, c0Idx, ["-vn"], "Outro audio carry");
-                            const aPads = aPasses.map((p, k) => {
-                                filters.push(`[${p.input}:a]asetpts=PTS-STARTPTS,apad=whole_dur=${p.dur.toFixed(6)},atrim=0:${p.dur.toFixed(6)},asetpts=PTS-STARTPTS[ac_${i}_${k}]`);
-                                return `[ac_${i}_${k}]`;
-                            });
-                            filters.push(`${aPads.join("")}concat=n=${aPasses.length}:v=0:a=1[a_carry_raw_${i}]`);
-                            carryRawLabel = `a_carry_raw_${i}`;
-                        }
+                        const rawAudioIn = customLoopAudioSource ? `[${customLoopAudioSource}]` : `[${mediaIdx}:a]${aLoopTrim}`;
                         filters.push(
-                            `[${carryRawLabel}]aresample=48000:resampler=soxr,aformat=channel_layouts=stereo,apad=whole_len=${audioTotalSamples},atrim=end_sample=${audioTotalSamples},asetpts=PTS-STARTPTS,asplit=2[a_carry_sc_${i}][a_carry_outro]`,
+                            `${rawAudioIn}asetpts=PTS-STARTPTS,aresample=48000:resampler=soxr,aformat=channel_layouts=stereo,apad=whole_len=${audioTotalSamples},atrim=end_sample=${audioTotalSamples},asetpts=PTS-STARTPTS,asplit=2[a_carry_sc_${i}][a_carry_outro]`,
                         );
                         customLoopAudioSource = `a_carry_sc_${i}`;
                         aLoopTrim = "";

@@ -110,9 +110,9 @@ export const getFilterComplexScriptFlag = (): Promise<"-/filter_complex" | "-fil
     return mediaState.filterScriptFlagPromise;
 };
 
-/** Blocks serverless runtimes (501) and already-aborted requests (499) before heavy local media work. */
-export const guardLocalMediaRoute = (request: Request, serverlessMessage: string): Response | null => {
-    if (process.env.VERCEL === "1") return jsonNoStore({ error: serverlessMessage }, 501);
+/** Blocks already-aborted requests (499) before heavy local media work. */
+export const guardLocalMediaRoute = (request: Request, _serverlessMessage: string): Response | null => {
+    void _serverlessMessage;
     if (request.signal.aborted) return new Response(null, { status: 499 });
     return null;
 };
@@ -180,12 +180,12 @@ export const createFfmpegProgressListener = (
 /** Returns a safe multi-core worker thread count leaving 2 threads free for UI & OS responsiveness. */
 export const getWorkerThreadCount = (): string => String(Math.max(2, os.cpus().length - 2));
 
-const toFiniteNumber = (raw?: string | number, fallback = 0): number => {
+export const toFiniteNumber = (raw?: string | number, fallback = 0): number => {
     const n = Number(raw);
     return Number.isFinite(n) ? n : fallback;
 };
 
-const toPositiveInt = (raw?: string | number): number | undefined => {
+export const toPositiveInt = (raw?: string | number): number | undefined => {
     const n = Number(raw);
     return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
 };
@@ -569,24 +569,30 @@ export interface ProbedMediaFile {
     hasVideo: boolean;
     hasAudio: boolean;
     copyAudio: boolean;
+    hasVideoPreroll?: boolean;
+    hasAudioPreroll?: boolean;
     mediaInfo: SourceMediaInfo;
 }
 
 /** Canonical single-pass `ffprobe` media inspector shared by ingest, export, and transcribe routes. */
 export const probeMediaFile = async (
     filePath: string,
-    options: { fileSize?: number; signal?: AbortSignal; timeoutMs?: number } = {}
+    options: { fileSize?: number; signal?: AbortSignal; timeoutMs?: number; checkPreroll?: boolean } = {}
 ): Promise<ProbedMediaFile> => {
     const fallbackMedia: SourceMediaInfo = {
         width: 1920, height: 1080, exactFps: 30, nominalFps: 30, fpsNum: 30, fpsDen: 1, hasAudio: false, isHdr: false,
         fileSize: options.fileSize && options.fileSize > 0 ? options.fileSize : undefined,
     };
     try {
-        const { stdout } = await spawnExec("ffprobe", [
-            "-v", "error", "-show_entries",
-            "format=duration,start_time,bit_rate,size:stream=codec_type,codec_name,width,height,pix_fmt,color_transfer,bit_rate,initial_padding,r_frame_rate,avg_frame_rate,sample_rate,channels,start_time,duration:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation",
+        const showEntries = "format=duration,start_time,bit_rate,size:stream=codec_type,codec_name,width,height,pix_fmt,color_transfer,bit_rate,initial_padding,r_frame_rate,avg_frame_rate,sample_rate,channels,start_time,duration:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation"
+            + (options.checkPreroll ? ":packet=codec_type,pts_time,flags" : "");
+        const ffprobeArgs = [
+            "-v", "error",
+            ...(options.checkPreroll ? ["-read_intervals", "%+#256"] : []),
+            "-show_entries", showEntries,
             "-of", "json", filePath,
-        ], { signal: options.signal, timeoutMs: options.timeoutMs ?? 30_000 });
+        ];
+        const { stdout } = await spawnExec("ffprobe", ffprobeArgs, { signal: options.signal, timeoutMs: options.timeoutMs ?? 30_000 });
         const parsed = JSON.parse(stdout) as {
             format?: { duration?: string; start_time?: string; bit_rate?: string; size?: string };
             streams?: {
@@ -596,7 +602,21 @@ export const probeMediaFile = async (
                 start_time?: string; duration?: string; disposition?: { attached_pic?: number };
                 tags?: { rotate?: string }; side_data_list?: { rotation?: number | string }[];
             }[];
+            packets?: { codec_type?: string; pts_time?: string; flags?: string }[];
         };
+
+        let hasVideoPreroll = false;
+        let hasAudioPreroll = false;
+        if (options.checkPreroll && Array.isArray(parsed.packets)) {
+            for (const pkt of parsed.packets) {
+                const flags = pkt.flags || "";
+                const pts = toFiniteNumber(pkt.pts_time);
+                const isPreroll = flags.includes("D") || pts < -0.05;
+                if (!isPreroll) continue;
+                if (pkt.codec_type === "video") hasVideoPreroll = true;
+                else if (pkt.codec_type === "audio") hasAudioPreroll = true;
+            }
+        }
 
         const durationSec = Math.max(0, toFiniteNumber(parsed.format?.duration));
         const startTime = toFiniteNumber(parsed.format?.start_time);
@@ -649,7 +669,12 @@ export const probeMediaFile = async (
                 ? false
                 : (audioStream.codec_name === "aac" && initialPadding <= 2048));
 
-        return { probeOk: true, durationSec, startTime, videoStartTime, audioStartTime, hasVideo: Boolean(videoStream), hasAudio, copyAudio, mediaInfo };
+        return {
+            probeOk: true, durationSec, startTime, videoStartTime, audioStartTime,
+            hasVideo: Boolean(videoStream), hasAudio, copyAudio,
+            ...(options.checkPreroll ? { hasVideoPreroll, hasAudioPreroll } : {}),
+            mediaInfo,
+        };
     } catch (err) {
         if (options.signal?.aborted) throw err;
         return {
@@ -665,40 +690,8 @@ export const probeMediaFile = async (
     }
 };
 
-const probeStreamPreroll = async (filePath: string, streamSpecifier: "v:0" | "a:0", signal?: AbortSignal): Promise<boolean> => {
-    let found = false;
-    try {
-        await spawnExec("ffprobe", [
-            "-v", "error", "-select_streams", streamSpecifier, "-read_intervals", "%+#2",
-            "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", filePath,
-        ], {
-            signal,
-            timeoutMs: 10_000,
-            onStdoutLine: (line) => {
-                const commaIdx = line.indexOf(",");
-                if (commaIdx <= 0) return;
-                const pts = Number(line.slice(0, commaIdx));
-                const flags = line.slice(commaIdx + 1);
-                if (flags.includes("D") || (Number.isFinite(pts) && pts < -0.05)) found = true;
-            },
-        });
-    } catch (err) {
-        if (signal?.aborted) throw err;
-    }
-    return found;
-};
-
-/** Inspects the opening packets of `v:0` and `a:0` in an MP4/MOV/M4V for edit-list discard (`D`) or negative PTS (`<-0.05s`). */
-export const probeMp4EditListPreroll = async (
-    filePath: string,
-    signal?: AbortSignal
-): Promise<{ hasVideoPreroll: boolean; hasAudioPreroll: boolean }> => {
-    const [hasVideoPreroll, hasAudioPreroll] = await Promise.all([
-        probeStreamPreroll(filePath, "v:0", signal),
-        probeStreamPreroll(filePath, "a:0", signal),
-    ]);
-    return { hasVideoPreroll, hasAudioPreroll };
-};
+const escapeTeePath = (targetPath: string): string =>
+    targetPath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
 
 export interface IngestFfmpegArgsOptions {
     inputPath: string;
@@ -748,10 +741,14 @@ export const buildIngestFfmpegArgs = (opts: IngestFfmpegArgsOptions): string[] =
                 ...(opts.audioChannels && opts.audioChannels > 2 ? ["-ac", "2"] : []),
             ]),
         ...zeroAnchorArgs,
-        "-movflags", "+faststart", opts.outputPath,
-        ...(opts.inlineAudioSidecar && opts.sidecarPath
-            ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", ...zeroAnchorArgs, "-movflags", "+faststart", opts.sidecarPath]
-            : []),
+        ...(opts.inlineAudioSidecar && opts.sidecarPath && !opts.copyAudio
+            ? ["-f", "tee", `[movflags=+faststart]${escapeTeePath(opts.outputPath)}|[select=a:movflags=+faststart]${escapeTeePath(opts.sidecarPath)}`]
+            : [
+                "-movflags", "+faststart", opts.outputPath,
+                ...(opts.inlineAudioSidecar && opts.sidecarPath
+                    ? ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "copy", ...zeroAnchorArgs, "-movflags", "+faststart", opts.sidecarPath]
+                    : []),
+            ]),
     ];
 };
 
@@ -858,140 +855,6 @@ export const resolveDetectedLetterboxCrop = (
     if (w < Math.max(64, srcWidth * 0.45) || h < Math.max(64, srcHeight * 0.45)) return undefined;
 
     return { x, y, width: w, height: h };
-};
-
-export interface SpeechWindow {
-    start: number;
-    end: number;
-}
-
-const SILENCE_START_RE = /silence_start:\s*(-?\d+(?:\.\d+)?)/;
-const SILENCE_END_RE = /silence_end:\s*(-?\d+(?:\.\d+)?)/;
-const roundSecMs = (n: number): number => Math.round(n * 1000) / 1000;
-
-/** Parses FFmpeg `silencedetect` stderr lines into clamped, sorted silence intervals. */
-export const parseFfmpegSilences = (stderr: string, totalDurationSec: number): SpeechWindow[] => {
-    if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0 || !stderr) return [];
-    const out: SpeechWindow[] = [];
-    let openStart: number | null = null;
-    for (const line of stderr.split(/\r?\n/)) {
-        const startMatch = SILENCE_START_RE.exec(line);
-        if (startMatch) {
-            const raw = Number(startMatch[1]);
-            if (Number.isFinite(raw)) openStart = clamp(raw, 0, totalDurationSec);
-        }
-        const endMatch = SILENCE_END_RE.exec(line);
-        if (endMatch) {
-            const rawEnd = Number(endMatch[1]);
-            if (Number.isFinite(rawEnd)) {
-                const start = openStart ?? 0;
-                const end = clamp(rawEnd, 0, totalDurationSec);
-                if (end > start + 0.001) out.push({ start: roundSecMs(start), end: roundSecMs(end) });
-            }
-            openStart = null;
-        }
-    }
-    if (openStart !== null && totalDurationSec > openStart + 0.001) {
-        out.push({ start: roundSecMs(openStart), end: roundSecMs(totalDurationSec) });
-    }
-    return out.sort((a, b) => a.start - b.start);
-};
-
-/**
- * Inverts speech-band silence intervals into <= 24s speech windows for Whisper so long
- * non-speech gaps never trigger 30s decoder-window timing drift. Falls back to `[0, total]` on quiet clips.
- */
-export const buildSpeechChunksFromSilence = (
-    silences: readonly SpeechWindow[],
-    totalDurationSec: number,
-    opts?: { maxChunkSec?: number; hardSplitSilenceSec?: number; padSec?: number; minSpeechSec?: number }
-): SpeechWindow[] => {
-    if (!Number.isFinite(totalDurationSec) || totalDurationSec <= 0) return [];
-    const maxChunkSec = opts?.maxChunkSec ?? 24;
-    const hardSplitSilenceSec = opts?.hardSplitSilenceSec ?? 1.6;
-    const padSec = opts?.padSec ?? 0.25;
-    const minSpeechSec = opts?.minSpeechSec ?? 0.15;
-
-    const mergedSilences: SpeechWindow[] = [];
-    const sortedSilences = silences
-        .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
-        .map((s) => ({ start: clamp(s.start, 0, totalDurationSec), end: clamp(s.end, 0, totalDurationSec) }))
-        .filter((s) => s.end > s.start)
-        .sort((a, b) => a.start - b.start);
-    for (const s of sortedSilences) {
-        const prev = mergedSilences[mergedSilences.length - 1];
-        if (prev && s.start <= prev.end + 0.01) prev.end = Math.max(prev.end, s.end);
-        else mergedSilences.push({ ...s });
-    }
-
-    const rawSpeech: SpeechWindow[] = [];
-    let cursor = 0;
-    for (const s of mergedSilences) {
-        if (s.start - cursor >= minSpeechSec) rawSpeech.push({ start: cursor, end: s.start });
-        cursor = Math.max(cursor, s.end);
-    }
-    if (totalDurationSec - cursor >= minSpeechSec) rawSpeech.push({ start: cursor, end: totalDurationSec });
-    if (rawSpeech.length === 0) return [{ start: 0, end: roundSecMs(totalDurationSec) }];
-    if (
-        rawSpeech.length === 1
-        && rawSpeech[0]!.start < 1.2
-        && totalDurationSec - rawSpeech[0]!.end < 1.2
-        && totalDurationSec <= 28
-    ) {
-        return [{ start: 0, end: roundSecMs(totalDurationSec) }];
-    }
-
-    const splitSpeech: SpeechWindow[] = [];
-    for (const sp of rawSpeech) {
-        const spanDur = sp.end - sp.start;
-        if (spanDur <= maxChunkSec) {
-            splitSpeech.push(sp);
-        } else {
-            const parts = Math.ceil(spanDur / maxChunkSec);
-            const partDur = spanDur / parts;
-            for (let k = 0; k < parts; k++) {
-                splitSpeech.push({
-                    start: sp.start + k * partDur,
-                    end: k === parts - 1 ? sp.end : sp.start + (k + 1) * partDur,
-                });
-            }
-        }
-    }
-
-    const grouped: SpeechWindow[] = [{ ...splitSpeech[0]! }];
-    for (let i = 1; i < splitSpeech.length; i++) {
-        const sp = splitSpeech[i]!;
-        const cur = grouped[grouped.length - 1]!;
-        const gap = sp.start - cur.end;
-        if (gap >= hardSplitSilenceSec || sp.end - cur.start > maxChunkSec) {
-            grouped.push({ ...sp });
-        } else {
-            cur.end = sp.end;
-        }
-    }
-
-    const padded = grouped.map((w) => ({
-        start: Math.max(0, w.start - padSec),
-        end: Math.min(totalDurationSec, w.end + padSec),
-    }));
-    for (let i = 1; i < padded.length; i++) {
-        const prev = padded[i - 1]!;
-        const cur = padded[i]!;
-        if (prev.end > cur.start) {
-            const mid = (prev.end + cur.start) / 2;
-            prev.end = mid;
-            cur.start = mid;
-        }
-    }
-    if (
-        padded.length === 1
-        && padded[0]!.start < 1.2
-        && totalDurationSec - padded[0]!.end < 1.2
-        && totalDurationSec <= 28
-    ) {
-        return [{ start: 0, end: roundSecMs(totalDurationSec) }];
-    }
-    return padded.map((w) => ({ start: roundSecMs(w.start), end: roundSecMs(w.end) }));
 };
 
 /** Ordered preference list of local Whisper GGML models (best accuracy/speed first). */

@@ -8,11 +8,11 @@ import {
 } from "@/utils/subtitleEditorial";
 import { rechunkWhisperTranscript, type WhisperJsonSegment } from "@/lib/server/whisperRechunk";
 import {
-    assertDiskHeadroom, buildSpeechChunksFromSilence, buildWhisperLanguageFlags, CACHE_DIR, createByteLimitTransform, createFfmpegProgressListener,
+    assertDiskHeadroom, buildWhisperLanguageFlags, CACHE_DIR, createByteLimitTransform, createFfmpegProgressListener,
     createNdjsonResponse, getWorkerThreadCount, guardLocalMediaRoute, handleRouteError, HttpRouteError, jsonNoStore,
-    parseFfmpegSilences, parseWhisperProgressLine, pinCachedMedia, probeMediaFile, resolveAndPinCachedVideo, resolveAudioSidecar,
+    parseWhisperProgressLine, pinCachedMedia, probeMediaFile, resolveAndPinCachedVideo, resolveAudioSidecar,
     resolveWhisperDtwPreset, selectWhisperModelFilename, spawnExec, sweepStaleExportFiles,
-    WHISPER_MODEL_PRIORITY, withExportSlot, type SpeechWindow,
+    WHISPER_MODEL_PRIORITY, withExportSlot,
 } from "@/lib/server/videoMedia";
 
 export const runtime = "nodejs";
@@ -21,6 +21,7 @@ export const maxDuration = 300;
 
 const WHISPER_DIR = path.join(process.cwd(), "tools", "whisper");
 const WHISPER_BINS = ["whisper-cli.exe", "main.exe", "whisper-cli", "main"] as const;
+const SILERO_VAD_MODEL = "ggml-silero-v5.1.2.bin";
 const MAX_TRANSCRIBE_BODY_BYTES = 1024 * 1024;
 const LANGUAGE_LABELS: Record<TranscribeLanguageMode, string> = {
     en: "ENGLISH",
@@ -37,6 +38,7 @@ interface WhisperSetup {
     model: string;
     modelLabel: string;
     dtwPreset: string | null;
+    vadModel: string | null;
 }
 
 const findWhisperSetup = async (language: TranscribeLanguageMode): Promise<WhisperSetup | null> => {
@@ -56,11 +58,14 @@ const findWhisperSetup = async (language: TranscribeLanguageMode): Promise<Whisp
     const presentModels = modelChecks.filter((m): m is string => m !== null);
     const selected = selectWhisperModelFilename(presentModels, language);
     if (!selected) return null;
+    const vadPath = presentSet.has(SILERO_VAD_MODEL) ? path.join(WHISPER_DIR, SILERO_VAD_MODEL) : null;
+    const vadModel = vadPath && await isNonEmptyFile(vadPath) ? vadPath : null;
     return {
         bin: binPath,
         model: path.join(WHISPER_DIR, selected),
         modelLabel: selected.replace(/^ggml-/, "").replace(/\.bin$/, "").toUpperCase(),
         dtwPreset: resolveWhisperDtwPreset(selected),
+        vadModel,
     };
 };
 
@@ -121,81 +126,33 @@ const runTranscriptionPipeline = async (
                 ? Math.max(0.2, (wavStat.size - 44) / 32_000)
                 : Math.max(0.2, durationSec);
             const dtwFlags = whisper.dtwPreset ? ["-nfa", "-dtw", whisper.dtwPreset] : [];
+            const vadFlags = whisper.vadModel
+                ? ["--vad", "-vm", whisper.vadModel, "-vt", "0.50", "-vspd", "150", "-vsd", "600", "-vmsd", "24", "-vp", "250"]
+                : [];
             const langFlags = buildWhisperLanguageFlags(opts.language);
-            const baseWhisperFlags = ["-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(), ...langFlags, "-sns", "-pp", ...dtwFlags, "-ojf"];
-            const allItems: WhisperJsonSegment[] = [];
-            onProgress?.("DETECTING SPEECH WINDOWS...", 26);
-            let silenceStderr = "";
-            try {
-                await spawnExec("ffmpeg", [
-                    "-hide_banner", "-loglevel", "info", "-nostats",
-                    "-i", wavPath, "-af", "highpass=f=200,lowpass=f=3400,silencedetect=noise=-30dB:d=0.6",
-                    "-f", "null", "-",
-                ], {
-                    signal,
-                    timeoutMs: 30_000,
-                    onStderrLine: (line) => { if (line.includes("silence_")) silenceStderr += `${line}\n`; },
-                });
-            } catch (err) {
-                if (signal?.aborted) throw err;
-            }
-            const silences = parseFfmpegSilences(silenceStderr, wavDurationSec);
-            const chunks: SpeechWindow[] = buildSpeechChunksFromSilence(silences, wavDurationSec);
+            const whisperArgs = [
+                "-m", whisper.model, "-f", wavPath, "-t", getWorkerThreadCount(),
+                ...langFlags, "-sns", "-pp", ...dtwFlags, ...vadFlags, "-ojf", "-of", jsonPrefix,
+            ];
+            let maxPct = -1;
+            const handleProgressLine = (line: string) => {
+                if (!onProgress) return;
+                const pct = parseWhisperProgressLine(line, wavDurationSec, 0);
+                if (pct === null || pct <= maxPct) return;
+                maxPct = pct;
+                onProgress(`TRANSCRIBING [${langTag}] (${Math.min(99, pct)}%)...`, Math.min(96, 26 + Math.round((pct / 100) * 70)));
+            };
 
-            const totalChunkSec = Math.max(0.1, chunks.reduce((sum, c) => sum + Math.max(0.1, c.end - c.start), 0));
-            let completedChunkSec = 0;
-            let maxOverallPct = -1;
-            const modePrefix = "TRANSCRIBING";
+            onProgress?.(`LOADING WHISPER ${whisper.modelLabel} [${langTag}]${whisper.vadModel ? " + SILERO VAD" : ""}...`, 26);
+            await spawnExec(whisper.bin, whisperArgs, {
+                signal,
+                timeoutMs: 300_000,
+                onStdoutLine: handleProgressLine,
+                onStderrLine: handleProgressLine,
+            });
 
-            onProgress?.(`LOADING WHISPER ${whisper.modelLabel} [${langTag}]${chunks.length > 1 ? ` (${chunks.length} WINDOWS)` : ""}...`, 28);
-            for (let ci = 0; ci < chunks.length; ci++) {
-                const chunk = chunks[ci]!;
-                const chunkDur = Math.max(0.2, chunk.end - chunk.start);
-                const startMs = Math.round(chunk.start * 1000);
-                const durMs = Math.max(200, Math.round(chunkDur * 1000));
-                const chunkPrefix = chunks.length === 1 ? jsonPrefix : `${jsonPrefix}-c${ci}`;
-                const chunkJsonPath = `${chunkPrefix}.json`;
-                chunkJsonPaths.add(chunkJsonPath);
-
-                const windowTimeFlags = chunks.length > 1 || startMs > 0 ? ["-ot", String(startMs), "-d", String(durMs)] : [];
-
-                let chunkPct = 0;
-                const handleChunkLine = (line: string) => {
-                    if (!onProgress) return;
-                    const pct = parseWhisperProgressLine(line, chunkDur, chunk.start);
-                    if (pct === null || pct < chunkPct) return;
-                    chunkPct = pct;
-                    const overallFrac = (completedChunkSec + (pct / 100) * chunkDur) / totalChunkSec;
-                    const overallPct = Math.min(99, Math.round(overallFrac * 100));
-                    if (overallPct > maxOverallPct) {
-                        maxOverallPct = overallPct;
-                        onProgress(`${modePrefix} [${langTag}] (${overallPct}%)...`, Math.min(96, 28 + Math.round(overallFrac * 68)));
-                    }
-                };
-
-                const chunkArgs = [
-                    ...baseWhisperFlags,
-                    ...windowTimeFlags,
-                    "-of", chunkPrefix,
-                ];
-                await spawnExec(whisper.bin, chunkArgs, {
-                    signal,
-                    timeoutMs: 300_000,
-                    onStdoutLine: handleChunkLine,
-                    onStderrLine: handleChunkLine,
-                });
-
-                const parsed = JSON.parse(await fs.promises.readFile(chunkJsonPath, "utf8")) as WhisperCppJson;
-                const chunkItems = Array.isArray(parsed.transcription) ? parsed.transcription : [];
-                for (const item of chunkItems) {
-                    const fromSec = Number(item.offsets?.from) / 1000;
-                    const nextStart = chunks[ci + 1]?.start;
-                    const maxSec = nextStart !== undefined ? nextStart - 0.02 : chunk.end + 0.5;
-                    const insideWindow = Number.isFinite(fromSec) && fromSec >= chunk.start - 0.15 && fromSec <= maxSec;
-                    if (insideWindow) allItems.push(item);
-                }
-                completedChunkSec += chunkDur;
-            }
+            const parsed = JSON.parse(await fs.promises.readFile(`${jsonPrefix}.json`, "utf8")) as WhisperCppJson;
+            const allItems = Array.isArray(parsed.transcription) ? parsed.transcription : [];
 
             onProgress?.("BUILDING SUBTITLE TIMELINE...", 98);
             return rechunkWhisperTranscript(allItems);

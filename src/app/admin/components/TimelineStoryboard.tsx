@@ -7,15 +7,13 @@ import { resolveOutroCarryMaxDur, hasOutroAudioSource } from "@/utils/sceneTrans
 import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
 import { generateShortId } from "@/utils/idUtils";
 import { useLatestRef } from "../hooks/useTimelinePrimitives";
-import { useMediaQuery } from "../hooks/useMediaQuery";
-import { useMobileSceneDrawer } from "../hooks/useMobileSceneDrawer";
 import { useSceneMediaUploader } from "../hooks/useSceneMediaUploader";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { MasterChecklistControl } from "./MasterChecklistPopover";
 import { TimelineFooterCards, TimelineOutroCard } from "./TimelineFooterCards";
 import { SceneStoryboardCard } from "./SceneStoryboardCard";
 import { SegmentedControl } from "./StudioPrimitives";
-import { ChevronLeftIcon, ChevronRightIcon, LoopAngleIcon, PlayAllIcon } from "@/components/icons/TPEIcons";
+import { LoopAngleIcon, PlayAllIcon } from "@/components/icons/TPEIcons";
 
 const EMPTY_SCENES: TimelineScene[] = [];
 
@@ -33,8 +31,6 @@ interface TimelineStoryboardProps {
     playbackMode?: 'play-all' | 'loop-angle';
     onTogglePlaybackMode?: () => void;
     onSceneIngestStatusChange?: (status: string | null) => void;
-    isMobileDrawerOpen: boolean;
-    onCloseMobileDrawer: () => void;
 }
 
 interface PlaybackModeControlProps {
@@ -80,10 +76,9 @@ export function resolveSceneSubtitleSeekTime(
 
 /** Left-pane scene storyboard inspector with 60s monetisation pacing and cold-open hook extractor. */
 export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
-    draft, projectSessionId = 0, onChange, currentTime, liveClock, isPlaying = false, seekTo, onScrubStart, onScrubMove, onScrubEnd, playbackMode = 'play-all', onTogglePlaybackMode, onSceneIngestStatusChange, isMobileDrawerOpen, onCloseMobileDrawer,
+    draft, projectSessionId = 0, onChange, currentTime, liveClock, isPlaying = false, seekTo, onScrubStart, onScrubMove, onScrubEnd, playbackMode = 'play-all', onTogglePlaybackMode, onSceneIngestStatusChange,
 }) => {
     const projectSessionIdRef = useLatestRef(projectSessionId);
-    const isMobileViewport = useMediaQuery("(max-width: 900px)");
     const [openSubSceneId, setOpenSubSceneId] = useState<string | null>(null);
     const [openChecklistSceneId, setOpenChecklistSceneId] = useState<string | null>(null);
     const scenes = draft.scenes || EMPTY_SCENES;
@@ -106,12 +101,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const isOutroActive = Boolean(draft.enableOutro && currentTime >= outroStart);
     const currentMediaTime = quantizeToFrame(timelineTimeToMediaTime(draft, currentTime), rationalFps, draft.sourceFrameIndex);
 
-    const derivedSceneIndex = (() => {
-        if (draft.enableOutro && currentTime >= outroStart) return scenes.length;
-        const activeIndex = sceneBoundaries.findIndex((bounds) => !bounds.hidden && currentTime >= bounds.start && currentTime < bounds.end);
-        return activeIndex >= 0 ? activeIndex : 0;
-    })();
-
     const currentTimeRef = useRef(currentTime);
     const draftRef = useRef(draft);
     const sceneBoundariesRef = useRef(sceneBoundaries);
@@ -127,26 +116,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
         seekToRef.current = seekTo;
         liveClockRef.current = liveClock;
         frameStepSecRef.current = frameStepSec;
-    });
-
-    const {
-        mobileDrawerRef,
-        mobileSceneRackRef,
-        mobileSceneIndex,
-        handleCloseDrawer,
-        handleDrawerToggle,
-        handleMobileSceneScroll,
-        handleMobileSceneNavigate,
-        focusOutroInDrawer,
-    } = useMobileSceneDrawer({
-        isMobileViewport,
-        isMobileDrawerOpen,
-        carouselItemCount,
-        derivedSceneIndex,
-        draftRef,
-        sceneBoundariesRef,
-        seekTo,
-        onCloseMobileDrawer,
     });
 
     const getLiveMediaTime = useCallback(() => {
@@ -312,9 +281,7 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
 
     const handleAddOutro = () => {
         const curDraft = draftRef.current;
-        const outroIndex = curDraft.scenes?.length ?? 0;
         if (!curDraft.enableOutro) onChange({ ...curDraft, enableOutro: true });
-        focusOutroInDrawer(outroIndex);
         seekTo(sceneBoundariesRef.current[sceneBoundariesRef.current.length - 1]?.end ?? 0);
     };
 
@@ -397,71 +364,28 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
     const reHookAnchored = scenes[1]?.shareHookText !== false;
 
     return (
-        <>
-            <aside
-                id="mobile-scenes-drawer"
-                ref={mobileDrawerRef}
-                popover={isMobileViewport ? "auto" : undefined}
-                role={isMobileDrawerOpen ? "region" : undefined}
-                aria-label={isMobileDrawerOpen ? "Scenes drawer" : "Timeline Storyboard"}
-                className="tpe-flex-col tpe-storyboard-pane"
-                onToggle={handleDrawerToggle}
-            >
-                <div className="tpe-mobile-scenes-header">
-                    <div className="tpe-flex-row tpe-storyboard-head-left">
-                        <div className="tpe-flex-col tpe-storyboard-title-col">
-                            <span className="tpe-storyboard-title">SCENES</span>
-                            <span aria-live="polite" className="tpe-storyboard-counter tpe-tabular-nums">
-                                {carouselItemCount > 0 ? `SCENE ${mobileSceneIndex + 1} OF ${carouselItemCount}` : 'NO SCENES'}
-                            </span>
-                        </div>
-                        {isMobileViewport && onTogglePlaybackMode && (
-                            <PlaybackModeControl
-                                playbackMode={playbackMode}
-                                onTogglePlaybackMode={onTogglePlaybackMode}
-                            />
-                        )}
-                        {isMobileViewport && <MasterChecklistControl variant="mobile" draft={draft} onChange={onChange} />}
-                    </div>
-                    <div className="tpe-flex-row tpe-storyboard-nav-right">
-                        <button type="button" aria-label="Previous card" disabled={mobileSceneIndex <= 0} onClick={() => handleMobileSceneNavigate(-1)} className="tpe-cycle-arrow" title="Previous card">
-                            <ChevronLeftIcon />
-                        </button>
-                        <button type="button" aria-label="Next card" disabled={mobileSceneIndex >= carouselItemCount - 1} onClick={() => handleMobileSceneNavigate(1)} className="tpe-cycle-arrow" title="Next card">
-                            <ChevronRightIcon />
-                        </button>
-                        <button type="button" aria-label="Close Scenes drawer" onClick={() => handleCloseDrawer("escape")} className="tpe-asset-btn tpe-icon-btn" data-size="lg" title="Close Scenes drawer">×</button>
-                    </div>
+        <aside aria-label="Timeline Storyboard" className="tpe-flex-col tpe-storyboard-pane">
+            {/* Timeline Control HUD */}
+            <div className="tpe-flex-col tpe-storyboard-hud">
+                <div className="tpe-flex-row tpe-storyboard-hud-row">
+                    {onTogglePlaybackMode && (
+                        <PlaybackModeControl
+                            playbackMode={playbackMode}
+                            onTogglePlaybackMode={onTogglePlaybackMode}
+                        />
+                    )}
+                    <MasterChecklistControl draft={draft} onChange={onChange} />
                 </div>
+            </div>
 
-                {/* Timeline Control HUD */}
-                <div className="tpe-flex-col tpe-storyboard-hud">
-                    <div className="tpe-flex-row tpe-storyboard-hud-row">
-                        {!isMobileViewport && onTogglePlaybackMode && (
-                            <PlaybackModeControl
-                                playbackMode={playbackMode}
-                                onTogglePlaybackMode={onTogglePlaybackMode}
-                            />
-                        )}
-                        {!isMobileViewport && <MasterChecklistControl variant="desktop" draft={draft} onChange={onChange} />}
-                    </div>
+            {/* Scene Storyboard Rack */}
+            {sceneUploadWarning && (
+                <div role="status" aria-live="polite" className="tpe-row-between tpe-storyboard-warn">
+                    <span>{sceneUploadWarning}</span>
+                    <button type="button" aria-label="Dismiss warning" onClick={dismissSceneUploadWarning} className="tpe-ghost-btn tpe-storyboard-warn-close">×</button>
                 </div>
-
-                {/* Scene Storyboard Rack */}
-                {sceneUploadWarning && (
-                    <div role="status" aria-live="polite" className="tpe-row-between tpe-storyboard-warn">
-                        <span>{sceneUploadWarning}</span>
-                        <button type="button" aria-label="Dismiss warning" onClick={dismissSceneUploadWarning} className="tpe-ghost-btn tpe-storyboard-warn-close">×</button>
-                    </div>
-                )}
-                <div
-                    ref={mobileSceneRackRef}
-                    onScroll={handleMobileSceneScroll}
-                    role="region"
-                    aria-label="Swipeable scene cards"
-                    aria-roledescription="carousel"
-                    className="tpe-storyboard-rack"
-                >
+            )}
+            <div role="region" aria-label="Scene cards" className="tpe-storyboard-rack">
                     {scenes.map((scene, idx) => {
                         const bounds = sceneBoundaries[idx];
                         const isSceneActive = !scene.hidden && Boolean(bounds && currentTime >= bounds.start && currentTime < bounds.end);
@@ -567,7 +491,6 @@ export const TimelineStoryboard: React.FC<TimelineStoryboardProps> = ({
                         onAddOutro={handleAddOutro}
                     />
                 </div>
-            </aside>
-        </>
+        </aside>
     );
 };

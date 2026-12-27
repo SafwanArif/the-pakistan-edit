@@ -4,9 +4,6 @@ import React, { useEffect } from "react";
 
 interface AmbientBlurStackProps {
     direction: 'top' | 'bottom';
-    translateY: number;
-    visible?: boolean;
-    liveMode?: boolean;
     wrapperRef?: React.RefObject<HTMLDivElement | null>;
     farRef: React.RefObject<HTMLCanvasElement | null>;
     midRef: React.RefObject<HTMLCanvasElement | null>;
@@ -62,16 +59,12 @@ const DIRECTION_STYLES = {
  */
 export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = ({
     direction,
-    translateY,
-    visible = true,
-    liveMode = false,
     wrapperRef,
     farRef,
     midRef,
     nearRef,
 }) => {
     const dirStyles = DIRECTION_STYLES[direction];
-    const safeTranslateY = Number.isFinite(translateY) ? translateY : 0;
 
     useEffect(() => {
         const els = [farRef.current, midRef.current, nearRef.current];
@@ -86,16 +79,7 @@ export const AmbientBlurStack: React.FC<AmbientBlurStackProps> = ({
     }, [farRef, midRef, nearRef]);
 
     return (
-        <div
-            ref={wrapperRef}
-            aria-hidden="true"
-            style={liveMode ? WRAPPER_BASE_STYLE : {
-                ...WRAPPER_BASE_STYLE,
-                transform: `translate3d(0, ${safeTranslateY}px, 0)`,
-                visibility: visible ? 'visible' : 'hidden',
-                contentVisibility: visible ? 'visible' : 'hidden',
-            }}
-        >
+        <div ref={wrapperRef} aria-hidden="true" style={WRAPPER_BASE_STYLE}>
             <canvas ref={farRef} width={384} height={180} style={dirStyles.far} />
             <canvas ref={midRef} width={384} height={180} style={dirStyles.mid} />
             <canvas ref={nearRef} width={384} height={180} style={dirStyles.near} />

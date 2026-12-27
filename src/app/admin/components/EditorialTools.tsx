@@ -263,17 +263,17 @@ interface AssetPopoverTrayProps {
     uploadAccept: string;
     uploadLabel: string;
     uploadTitle?: string;
-    linkLabel: string;
-    linkPlaceholder: string;
+    linkLabel?: string;
+    linkPlaceholder?: string;
     clearLabel: string;
     wrapperClassName?: string;
     onUploadFile: (file: File, close: () => void) => void;
-    onSubmitLink: (url: string, close: () => void) => boolean;
+    onSubmitLink?: (url: string, close: () => void) => boolean;
     onClear: () => void;
     renderBody: (open: boolean) => React.ReactNode;
 }
 
-/** Shared native `popover="auto"` asset upload, URL link, clear, and metadata tray for Carousel & Video ribbons. */
+/** Shared native `popover="auto"` asset upload, optional URL link, clear, and metadata tray for Carousel & Video ribbons. */
 export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
     triggerLabel, triggerTitle, dialogLabel, triggerActive, iconAccent, hasClear,
     uploadAccept, uploadLabel, uploadTitle, linkLabel, linkPlaceholder, clearLabel,
@@ -286,7 +286,7 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
     const hideTray = tray.hide;
 
     const submitLink = (): boolean => {
-        if (onSubmitLink(urlInput, hideTray)) {
+        if (onSubmitLink && onSubmitLink(urlInput, hideTray)) {
             setUrlInput("");
             setShowLinkInput(false);
             return true;
@@ -325,11 +325,13 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
                         <input type="file" aria-label={uploadLabel} className="tpe-sr-only" accept={uploadAccept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUploadFile(f, hideTray); e.currentTarget.value = ''; }} />
                         <UploadIcon />
                     </label>
-                    <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>
+                    {onSubmitLink && (
+                        <button ref={linkBtnRef} type="button" aria-pressed={showLinkInput} aria-label={linkLabel} title={linkLabel} onClick={() => setShowLinkInput((v) => !v)} className="tpe-asset-btn" data-active={showLinkInput}><LinkIcon /></button>
+                    )}
                     {hasClear && <button type="button" aria-label={clearLabel} title={clearLabel} onClick={onClear} className="tpe-asset-btn tpe-asset-btn-danger"><CloseIcon /></button>}
                 </div>
 
-                {showLinkInput && (
+                {onSubmitLink && showLinkInput && (
                     <input
                         type="url"
                         dir="ltr"
@@ -363,6 +365,75 @@ export const AssetPopoverTray: React.FC<AssetPopoverTrayProps> = ({
 
                 {renderBody(tray.open)}
             </div>
+        </div>
+    );
+};
+
+interface CreditSourceMetaBlockProps {
+    creditRow?: {
+        prefixControl: React.ReactNode;
+        fieldId: string;
+        ariaLabel: string;
+        placeholder?: string;
+        value: string;
+        uppercase?: boolean;
+        onChange: (value: string) => void;
+    };
+    sourceRow?: {
+        prefixControl: React.ReactNode;
+        fieldId: string;
+        ariaLabel: string;
+        placeholder?: string;
+        value: string;
+        uppercase?: boolean;
+        onChange: (value: string) => void;
+    };
+    defaultActiveField?: "credit" | "source";
+}
+
+/** Shared credit/source metadata inputs + social platform icon bar for Carousel & Video asset trays. */
+export const CreditSourceMetaBlock: React.FC<CreditSourceMetaBlockProps> = ({
+    creditRow,
+    sourceRow,
+    defaultActiveField = "source",
+}) => {
+    const [activeField, setActiveField] = useState<"credit" | "source">(defaultActiveField);
+    const targetRow = (activeField === "source" ? (sourceRow ?? creditRow) : (creditRow ?? sourceRow));
+    if (!creditRow && !sourceRow) return null;
+    const renderRow = (kind: "credit" | "source", row: NonNullable<CreditSourceMetaBlockProps["creditRow"]>) => (
+        <div className="tpe-source-row-wrapper">
+            {row.prefixControl}
+            <input
+                id={`input-${row.fieldId}`}
+                aria-label={row.ariaLabel}
+                dir="auto"
+                enterKeyHint="done"
+                autoCapitalize="words"
+                className={row.uppercase ? "tpe-input-field tpe-uppercase" : "tpe-input-field"}
+                placeholder={row.placeholder}
+                value={row.value}
+                onFocus={() => setActiveField(kind)}
+                onChange={(e) => row.onChange(e.target.value)}
+                onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                    }
+                }}
+            />
+        </div>
+    );
+    return (
+        <div className="tpe-flex-col tpe-asset-tray-meta">
+            {creditRow && renderRow("credit", creditRow)}
+            {sourceRow && renderRow("source", sourceRow)}
+            {targetRow && (
+                <SocialIconBar
+                    fieldId={targetRow.fieldId}
+                    value={targetRow.value}
+                    onUpdate={targetRow.onChange}
+                />
+            )}
         </div>
     );
 };

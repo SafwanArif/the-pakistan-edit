@@ -1,10 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import type { TimelineScene, VideoDraft } from "@/types/news";
-import { isImageMediaUrl } from "@/utils/primitives";
-import { resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
-import { detectFaceInHookWindow, getCachedFaceScan } from "../utils/autoTrackSubject";
 import { getOutroCheckItems, getSceneCheckItems, type SceneCheckItem } from "../utils/checklistSelectors";
 import { ChecklistRow } from "./ChecklistRow";
 import { FadePresetControl } from "./FadePresetControl";
@@ -17,7 +14,7 @@ const ChecklistBody: React.FC<{ title: string; checks: SceneCheckItem[] }> = ({ 
             {title} ({checks.filter((c) => c.ok).length}/{checks.length})
         </div>
         {checks.map((c) => (
-            <ChecklistRow key={c.id} compact label={c.label} passed={c.ok} fixLabel={c.fixLabel} onFix={c.fix} />
+            <ChecklistRow key={c.id} compact label={c.label} passed={c.ok} fixLabel={c.fixLabel} onFix={c.fix} onToggle={c.toggle} />
         ))}
     </>
 );
@@ -42,35 +39,7 @@ interface SceneChecklistPopoverProps {
 export const SceneChecklistPopover: React.FC<SceneChecklistPopoverProps> = ({
     sceneMode, scene, draft, sceneBounds, onUpdateScene,
 }) => {
-    const [faceScan, setFaceScan] = useState<{ key: string; detected: boolean } | null>(null);
-    const effMedia = resolveEffectiveSceneMedia(draft.scenes, scene);
-    const hookSrc = effMedia.mediaUrl || draft.videoUrl || '';
-    const hookStart = scene.clipStartOffset ?? 0;
-    const isVideoHook = !scene.hidden && sceneMode === 'hook' && Boolean(hookSrc) && (effMedia.linkedScene ? true : scene.mediaType !== 'image') && !isImageMediaUrl(hookSrc);
-    const scanKey = `${hookSrc}@${hookStart}`;
-    const cachedScan = isVideoHook ? getCachedFaceScan(hookSrc, hookStart) : undefined;
-
-    useEffect(() => {
-        if (!isVideoHook || cachedScan !== undefined) return;
-        const controller = new AbortController();
-        const timer = setTimeout(() => {
-            void detectFaceInHookWindow(hookSrc, hookStart, controller.signal)
-                .then((detected) => {
-                    if (!controller.signal.aborted) setFaceScan({ key: scanKey, detected });
-                })
-                .catch(() => { /* aborted or unsupported codec */ });
-        }, 350);
-        return () => {
-            clearTimeout(timer);
-            controller.abort();
-        };
-    }, [isVideoHook, hookSrc, hookStart, scanKey, cachedScan]);
-
-    const checks = getSceneCheckItems(sceneMode, scene, draft, {
-        sceneBounds,
-        faceDetected: cachedScan ?? (faceScan?.key === scanKey ? faceScan.detected : null),
-        onUpdateScene,
-    });
+    const checks = getSceneCheckItems(sceneMode, scene, draft, { sceneBounds, onUpdateScene });
     const title = sceneMode === 'hook'
         ? '01. THE HOOK RETENTION CHECKLIST'
         : sceneMode === 'rehook'

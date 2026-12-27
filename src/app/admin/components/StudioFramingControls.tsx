@@ -3,7 +3,6 @@
 import React, { Activity, useRef, useState } from "react";
 import { getActiveSceneAtTime, getTotalSubtitleCount, type VideoAspectRatio, type VideoDraft, type VideoFraming } from "@/types/news";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons/TPEIcons";
-import { useClickOutside, type CloseReason } from "../hooks/useClickOutside";
 import { isPrimaryPointer } from "../utils/domUtils";
 import { useSafeRaf } from "../hooks/useTimelinePrimitives";
 import type { LivePlaybackClock } from "../utils/livePlaybackClock";
@@ -58,7 +57,9 @@ interface StudioFramingControlsProps {
     onToggleToolTab: (tab: ActiveToolTab) => void;
     onCloseToolTab: () => void;
     seekTo: (time: number) => void;
-    onUpdateDraft: (draft: VideoDraft) => void;
+    onUpdateDraft: (draft: VideoDraft, options?: { immediate?: boolean }) => void;
+    onUndo?: () => void;
+    canUndo?: boolean;
     onJumpKeyframe: (dir: 'prev' | 'next') => void;
     onJumpSubtitle: (dir: 'prev' | 'next') => void;
     onJumpStarCue: (dir: 'prev' | 'next') => void;
@@ -76,25 +77,26 @@ interface StudioFramingControlsProps {
     transcribe: WhisperTranscribeController;
 }
 
-/** Video editing toolbar for layout, captions, motion, audio, and keyframe framing. */
+/** Video editing toolbar with always-visible tool tabs and unified Camera/Keyframes drawer. */
 export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     draft, duration, isPlaying, liveClock, aspectRatio, defaultFraming, isTopBox45, isLetterboxActive, canPanDefault, canPanActive, canPanYDefault, canPanYActive, activeFraming, zoomMin, zoomMax,
     existingKeyframeIndex, activePreTime, activePostTime, activeKeyframeEasing, kfEditSide,
     activeDisplayTime, storyStart, activeToolTab, onToggleToolTab, onCloseToolTab, seekTo,
-    onUpdateDraft, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
+    onUpdateDraft, onUndo, canUndo = false, onJumpKeyframe, onJumpSubtitle, onJumpStarCue, onPreviewStar, onPreviewSheen, activeSubtitleCount, onAddOrUpdateKeyframe, onRemoveKeyframe, onUpdateKeyframeTime,
     onSetKfEditSide, onToggleEasing, onClearAllKeyframes, onFramingSliderChange, onDefaultFramingChange, transcribe,
 }) => {
     const tabBtnRefs = useRef<Partial<Record<ActiveToolTab, HTMLButtonElement | null>>>({});
     const scheduleFocus = useSafeRaf();
-    const closeIfOpen = (reason?: CloseReason) => {
-        if (activeToolTab === null) return;
+
+    const handleRootKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.key !== 'Escape' || activeToolTab === null) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[popover]:popover-open')) return;
+        e.preventDefault();
+        const tab = activeToolTab;
         onCloseToolTab();
-        if (reason === "escape") {
-            const tab = activeToolTab;
-            scheduleFocus(() => tabBtnRefs.current[tab]?.focus());
-        }
+        scheduleFocus(() => tabBtnRefs.current[tab]?.focus());
     };
-    const toolbarRef = useClickOutside(closeIfOpen, '[data-keep-tool-tab]', activeToolTab !== null);
 
     const isExpanded = activeToolTab === 'keyframes';
     const isLayoutOpen = activeToolTab === 'layout';
@@ -123,7 +125,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
             tab: 'keyframes', label: 'KEYFRAMES', count: kfCount, navCount: kfCount, isActive: isExpanded,
             onJump: onJumpKeyframe, prevLabel: 'Jump to previous keyframe', nextLabel: 'Jump to next keyframe',
             prevTitle: 'Previous keyframe', nextTitle: 'Next keyframe',
-            title: isExpanded ? 'Collapse Keyframes drawer' : 'Expand Keyframes drawer',
+            title: isExpanded ? 'Collapse Keyframes & Camera drawer' : 'Expand Keyframes & Camera drawer',
         },
         {
             tab: 'subtitles', label: 'SUBTITLES', count: subCount, navCount: activeSubtitleCount, isActive: isSubtitlesOpen,
@@ -136,9 +138,9 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
     ];
 
     return (
-        <div ref={toolbarRef} className="tpe-flex-col tpe-framing-root">
+        <div className="tpe-flex-col tpe-framing-root" onKeyDown={handleRootKeyDown}>
             <div className="tpe-flex-row tpe-framing-tabs">
-                {toolTabs.filter((item) => activeToolTab === null || activeToolTab === item.tab).map((item) => (
+                {toolTabs.map((item) => (
                     <div key={item.tab} className="tpe-mode-cluster tpe-framing-tab-cluster">
                         {(item.navCount ?? 0) > 0 && item.onJump && (
                             <button type="button" aria-label={item.prevLabel} onPointerDown={(e) => { if (isPrimaryPointer(e)) e.preventDefault(); }} onClick={() => item.onJump?.('prev')} className="tpe-cycle-arrow" title={item.prevTitle}>
@@ -175,22 +177,25 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     draft={draft}
                     aspectRatio={aspectRatio}
                     hasUploadedVideo={hasUploadedVideo}
-                    defaultFraming={defaultFraming}
-                    canPanDefault={canPanDefault}
-                    canPanYDefault={canPanYDefault}
-                    zoomMin={zoomMin}
-                    zoomMax={zoomMax}
                     isAmbientBlurLockedOff={isAmbientBlurLockedOff}
                     isAmbientBlurActive={isAmbientBlurActive}
                     onUpdateDraft={onUpdateDraft}
-                    onDefaultFramingChange={onDefaultFramingChange}
                 />
             )}
 
             {subtitlesMounted && (
                 <Activity mode={isSubtitlesOpen ? "visible" : "hidden"}>
                     <div className="tpe-framing-subs-wrap">
-                        <SubtitleEditorTray draft={draft} activeDisplayTime={activeDisplayTime} isVisible={isSubtitlesOpen} onChange={onUpdateDraft} seekTo={seekTo} transcribe={transcribe} />
+                        <SubtitleEditorTray
+                            draft={draft}
+                            activeDisplayTime={activeDisplayTime}
+                            isVisible={isSubtitlesOpen}
+                            onChange={onUpdateDraft}
+                            onUndo={onUndo}
+                            canUndo={canUndo}
+                            seekTo={seekTo}
+                            transcribe={transcribe}
+                        />
                     </div>
                 </Activity>
             )}
@@ -224,7 +229,10 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     isLetterboxActive={isLetterboxActive}
                     canPanX={canPanActive}
                     canPanY={canPanYActive}
+                    canPanDefault={canPanDefault}
+                    canPanYDefault={canPanYDefault}
                     activeFraming={activeFraming}
+                    defaultFraming={defaultFraming}
                     zoomMin={zoomMin}
                     zoomMax={zoomMax}
                     activePreTime={activePreTime}
@@ -238,6 +246,7 @@ export const StudioFramingControls: React.FC<StudioFramingControlsProps> = ({
                     onToggleEasing={onToggleEasing}
                     onClearAllKeyframes={onClearAllKeyframes}
                     onFramingSliderChange={onFramingSliderChange}
+                    onDefaultFramingChange={onDefaultFramingChange}
                 />
             )}
         </div>

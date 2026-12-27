@@ -17,7 +17,6 @@ import {
     type TimelineScene,
     type VideoDraft,
 } from "@/types/news";
-import { isImageMediaUrl } from "@/utils/primitives";
 import { resolveEffectiveSceneMedia } from "@/utils/sceneTimeline";
 import { resolveSceneSubtitleOwner } from "@/utils/subtitleTimeline";
 import {
@@ -55,6 +54,7 @@ export interface SceneCheckItem {
     label: string;
     fix?: () => void;
     fixLabel?: string;
+    toggle?: () => void;
 }
 
 /** Pure selector evaluating SMO/SEO, Creator Rewards, and Psychology standards across a Video draft. */
@@ -280,7 +280,6 @@ export function getSceneCheckItems(
     draft: VideoDraft,
     options?: {
         sceneBounds?: { start: number; end: number };
-        faceDetected?: boolean | null;
         onUpdateScene?: (patch: Partial<TimelineScene>) => void;
     }
 ): SceneCheckItem[] {
@@ -291,22 +290,13 @@ export function getSceneCheckItems(
     const subWords = subStr.split(/\s+/).filter(Boolean).length;
     const effMedia = resolveEffectiveSceneMedia(draft.scenes, scene);
     const subOwner = resolveSceneSubtitleOwner(draft.scenes, scene);
-    const hookSrc = effMedia.mediaUrl || draft.videoUrl || '';
     const hookStart = scene.clipStartOffset ?? 0;
     const update = options?.onUpdateScene;
 
     if (sceneMode === 'hook') {
         const hasAnchorReHook = isSharedReHookScene(draft.scenes, 1);
         const hasMotionOrCut = hasAnchorReHook || (draft.keyframes || []).some(k => k.time <= 5) || getDefaultVideoFraming(draft, draft.aspectRatio).zoom !== (draft.aspectRatio === '4:5' ? 0 : 100);
-        const isImageHook = (!effMedia.linkedScene && scene.mediaType === 'image') || isImageMediaUrl(hookSrc);
-        const faceDone = typeof options?.faceDetected === 'boolean';
-        const faceLabel = !hookSrc
-            ? '0.5s face / eye-contact trigger (no video)'
-            : isImageHook
-                ? '0.5s face / eye-contact trigger (photo hook — verify visually)'
-                : faceDone
-                    ? (options?.faceDetected ? '0.5s face / eye-contact trigger detected' : 'No face in first 0.5s (higher scroll-past risk)')
-                    : 'Scanning first 0.5s for face...';
+        const faceVerified = Boolean(scene.hookFaceVerified);
         const ocr = evaluateOcrCopyRules(titleStr, subStr);
         const titleLead = ocr.titleVisible.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
         const subLead = ocr.subVisible.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').split(/\s+/).slice(0, 3).join(' ');
@@ -317,7 +307,7 @@ export function getSceneCheckItems(
 
         return [
             { id: "hook-dur", ok: scene.duration >= 3 && scene.duration <= 5, label: `3–5s scroll-stop gate (${scene.duration}s)`, fix: update ? () => update({ duration: 4 }) : undefined, fixLabel: 'Set 4s' },
-            { id: "hook-face", ok: faceDone ? Boolean(options?.faceDetected) : false, label: faceLabel },
+            { id: "hook-face", ok: faceVerified, label: '0.5s face / eye-contact trigger (verify visually)', toggle: update ? () => update({ hookFaceVerified: !faceVerified }) : undefined },
             { id: "hook-title-chars", ok: ocr.titleLengthOk, label: `Title OCR length (${ocr.titleChars}/${OCR_TITLE_MAX_CHARS} chars · ${ocr.titleLineCount}/${OCR_TITLE_MAX_LINES} lines)` },
             { id: "hook-title-structure", ok: ocr.titleStructureOk, label: ocr.titleStructureHint },
             { id: "hook-title-anchor", ok: ocr.titleHasAnchor, label: ocr.titleHasAnchor ? 'Concrete number/anchor in Title' : 'Add concrete number/anchor ($500, $13B, 72)' },

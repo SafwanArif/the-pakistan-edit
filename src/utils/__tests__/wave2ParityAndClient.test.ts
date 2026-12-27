@@ -5,7 +5,6 @@ import { buildSceneFilterStages } from "@/lib/server/ffmpegSceneGraph";
 import { getSceneBoundaries, getSceneMediaSpans } from "@/utils/sceneTimeline";
 import { projectSubtitlesToTimeline, resolveSceneMediaSlices } from "@/utils/subtitleTimeline";
 import { wrapMediaTime } from "@/utils/videoTimeline";
-import { createInitialSubtitleTrayState, subtitleTrayReducer } from "@/app/admin/components/SubtitleEditorTray";
 import { sanitizeHydratedDraft } from "@/app/admin/hooks/useEditorialState";
 import { consumeNdjsonStream } from "@/app/admin/utils/ndjsonStream";
 import { isSafeMediaUrl, setTextFast } from "@/app/admin/utils/domUtils";
@@ -98,51 +97,6 @@ describe("Wave 2 — FFmpeg, Urdu BiDi, and Timeline Parity", () => {
 });
 
 describe("Wave 2 — Client reducers, hydration guards, remux & DOM helpers", () => {
-    it("subtitleTrayReducer preserves pre-Whisper undo snapshot on SYNC_SESSION and handles cleanup accept/undo", () => {
-        const sub1 = [{ id: "1", start: 0, end: 2, text: "Um hello world" }];
-        const sub2 = [{ id: "2", start: 0, end: 2, text: "Fresh run" }];
-        let st = createInitialSubtitleTrayState("v1::1", sub1);
-        st = subtitleTrayReducer(st, { type: "SYNC_SESSION", nextSessionKey: "v1::2", subtitles: sub2 });
-        expect(st.undoStack).toHaveLength(1);
-        expect(st.undoStack[0]!.subtitles).toEqual(sub1);
-
-        st = subtitleTrayReducer(st, { type: "OPEN_FILLER_REVIEW" });
-        expect(st.activeSubPanel).toBe("cleanup");
-        const nextSubs = [{ id: "2", start: 0, end: 2, text: "Clean" }];
-        st = subtitleTrayReducer(st, {
-            type: "COMMIT_CLEANUP_STEP",
-            segmentId: "2",
-            prevSubs: sub2,
-            nextSubs,
-            curIdx: 0,
-            nextReviewIdx: 0,
-            hasRemaining: false,
-        });
-        expect(st.undoStack).toHaveLength(2);
-        st = subtitleTrayReducer(st, { type: "UNDO_CLEANUP" });
-        expect(st.trackedCleanupSubs).toEqual(sub2);
-
-        // Switching media URL must NOT push old clip's cues onto the new clip's undoStack
-        const clipA = [{ id: "c1", start: 0, end: 2, text: "Clip A line" }];
-        const clipB = [{ id: "c2", start: 0, end: 2, text: "Clip B line" }];
-        let stMedia = createInitialSubtitleTrayState("master::/a.mp4::1", clipA);
-        stMedia = subtitleTrayReducer(stMedia, {
-            type: "SYNC_SESSION",
-            nextSessionKey: "master::/b.mp4::1",
-            subtitles: clipB,
-        });
-        expect(stMedia.undoStack).toHaveLength(0);
-        // Same-media generation bump still preserves undo history
-        const clipBFresh = [{ id: "c2b", start: 0, end: 2, text: "Clip B rerun" }];
-        stMedia = subtitleTrayReducer(stMedia, {
-            type: "SYNC_SESSION",
-            nextSessionKey: "master::/b.mp4::2",
-            subtitles: clipBFresh,
-        });
-        expect(stMedia.undoStack).toHaveLength(1);
-        expect(stMedia.undoStack[0]!.subtitles).toEqual(clipB);
-    });
-
     it("sanitizeHydratedDraft coerces malformed fields and consumeNdjsonStream catches bad JSON", async () => {
         const hydrated = sanitizeHydratedDraft({
             headline: 123,

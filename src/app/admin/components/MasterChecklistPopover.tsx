@@ -123,10 +123,9 @@ const MasterChecklistBody: React.FC<MasterChecklistBodyProps> = ({ draft, items,
 interface MasterChecklistControlProps {
     draft: VideoDraft;
     onChange: (draft: VideoDraft) => void;
-    variant: "mobile" | "desktop";
 }
 
-export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = ({ draft, onChange, variant }) => {
+export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = ({ draft, onChange }) => {
     const pop = useNativePopover();
     const items = getMasterChecklistItems(draft);
     const passed = items.filter((item) => item.passed).length;
@@ -141,7 +140,7 @@ export const MasterChecklistControl: React.FC<MasterChecklistControlProps> = ({ 
                 aria-label={`Video standards checklist: ${passed} of ${items.length} checks passed`}
                 style={pop.triggerStyle}
                 className="tpe-mode-btn tpe-checklist-trigger"
-                data-variant={variant}
+                data-variant="desktop"
                 data-active={pop.open || passed === items.length}
                 title={`Video standards checklist (${passed}/${items.length})`}
             >

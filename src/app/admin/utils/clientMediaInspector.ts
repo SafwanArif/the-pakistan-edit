@@ -39,28 +39,15 @@ export const extractKeyframeTimesFromFrameIndex = (frameIndex: SourceFrameIndex 
     return times.length > 0 ? times : undefined;
 };
 
-/** Classifies a clip + runtime environment into a deterministic playback sync strategy (`decoupled-audio-lock`, `keyframe-scrub`, or `standard`). */
+/** Classifies a clip into a deterministic playback sync strategy (`keyframe-scrub` or `standard`). */
 export const classifyPlaybackProfile = (
-    mediaInfo: SourceMediaInfo | undefined,
-    isCompactOrTouch: boolean,
-    isBlobUrl: boolean
+    mediaInfo: SourceMediaInfo | undefined
 ): PlaybackSyncProfile => {
-    const hasAudio = mediaInfo?.hasAudio !== false;
+    if (mediaInfo?.hasPreviewProxy) return "standard";
     const codec = (mediaInfo?.videoCodec || "").toLowerCase();
     const isAv1 = codec === "av1" || codec.startsWith("av01");
-    const isHevc = codec === "hevc" || codec === "h265" || codec.startsWith("hvc1") || codec.startsWith("hev1");
     const isHighRes = (mediaInfo?.width ?? 0) >= 2560 || (mediaInfo?.height ?? 0) >= 2160;
     const maxGop = mediaInfo?.maxGopSec ?? 0;
-    const isTailMoovLarge = mediaInfo?.moovBeforeMdat === false && (mediaInfo?.fileSize ?? 0) >= 20 * 1024 * 1024;
-    const hasAvDelta = Math.abs(mediaInfo?.avDurationDeltaSec ?? 0) > 0.5;
-    const isFragmented = mediaInfo?.isFragmented === true;
-
-    if (mediaInfo?.hasPreviewProxy && !isBlobUrl) return "standard";
-
-    if ((isCompactOrTouch || isBlobUrl) && hasAudio) {
-        if (isAv1 || isHevc || isHighRes || maxGop >= 3.5 || isTailMoovLarge || hasAvDelta || isFragmented) return "decoupled-audio-lock";
-        if (isCompactOrTouch && isBlobUrl && !mediaInfo) return "decoupled-audio-lock";
-    }
     if (maxGop > 2.5 || isAv1 || isHighRes) return "keyframe-scrub";
     return "standard";
 };

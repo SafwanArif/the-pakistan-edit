@@ -3,8 +3,6 @@
 import React from "react";
 import {
     clamp,
-    downloadSourceSrtFile,
-    downloadSrtFile,
     getDefaultSubtitleGrow,
     getSubtitleOffsetBounds,
     getSubtitleOffsetY,
@@ -20,14 +18,11 @@ import {
     type SubtitleFontId,
     type SubtitleGrowDirection,
     type SubtitlePosition,
-    type SubtitleSegment,
     type SubtitleTranslationStyle,
     type VideoAspectRatio,
     type VideoDraft,
 } from "@/types/news";
 import { EyeIcon, EyeOffIcon } from "@/components/icons/TPEIcons";
-import { stopEventPropagation } from "../utils/domUtils";
-import { hidePopover } from "./EditorialTools";
 import { ScrubPillSlider } from "./ScrubPillSlider";
 import { SegmentedControl } from "./StudioPrimitives";
 
@@ -152,32 +147,15 @@ const SubtitleTypographyControls: React.FC<TypographyControlsProps> = ({
 interface SubtitleStyleDeckProps {
     draft: VideoDraft;
     ratio: VideoAspectRatio;
-    activeCustomSceneId: string | null;
     trackData: ResolvedSubtitleTrack;
-    subtitles: SubtitleSegment[];
     scopedIsUrdu: boolean;
     scopedHasTranslations: boolean;
-    isTranscribing: boolean;
-    copiedTranscript: boolean;
-    srtPop: {
-        popoverId: string;
-        open: boolean;
-        triggerStyle: React.CSSProperties;
-        popoverStyle: React.CSSProperties;
-        onToggle: (e: React.ToggleEvent<HTMLDivElement>) => void;
-    };
-    srtMenuRef: React.RefObject<HTMLDivElement | null>;
-    srtInputRef: React.RefObject<HTMLInputElement | null>;
-    onCopyText: (text: string) => void;
     onPatchStyle: (patch: SubtitleStylePatch) => void;
-    onClearAll: () => void;
 }
 
-/** Style, positioning, SRT menu, and attached translation typography controls for `SubtitleEditorTray`. */
+/** Style, positioning, and attached translation typography controls for `SubtitleEditorTray`. */
 export const SubtitleStyleDeck: React.FC<SubtitleStyleDeckProps> = ({
-    draft, ratio, activeCustomSceneId, trackData, subtitles,
-    scopedIsUrdu, scopedHasTranslations, isTranscribing, copiedTranscript,
-    srtPop, srtMenuRef, srtInputRef, onCopyText, onPatchStyle, onClearAll,
+    draft, ratio, trackData, scopedIsUrdu, scopedHasTranslations, onPatchStyle,
 }) => {
     const showSubtitles = trackData.enabled;
     const speakerColorOn = trackData.speakerColor;
@@ -266,20 +244,6 @@ export const SubtitleStyleDeck: React.FC<SubtitleStyleDeckProps> = ({
                                 {showSubtitles ? <EyeIcon width={10} height={10} /> : <EyeOffIcon width={10} height={10} />}
                                 CC
                             </button>
-                            <button type="button" popoverTarget={srtPop.popoverId} aria-expanded={srtPop.open} aria-haspopup="menu" style={srtPop.triggerStyle} className="tpe-sub-chip" data-active={srtPop.open || copiedTranscript || undefined} title="Copy transcript, export/import .SRT files, or clear subtitles">
-                                {copiedTranscript ? "COPIED ✓" : "SRT ▾"}
-                            </button>
-                            <div ref={srtMenuRef} id={srtPop.popoverId} popover="auto" data-anchor-pos="top-end" role="menu" aria-label="Subtitle transcript and .SRT actions" style={srtPop.popoverStyle} onToggle={srtPop.onToggle} onClick={stopEventPropagation} className="tpe-popover-surface tpe-flex-col tpe-sub-srt-menu">
-                                <button type="button" role="menuitem" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => onCopyText(subtitles.map((s) => s.text).join(" "))}>Copy Transcript</button>
-                                {scopedHasTranslations && <button type="button" role="menuitem" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => onCopyText(subtitles.map((s) => s.translation?.trim()).filter(Boolean).join(" "))}>Copy Translation</button>}
-                                <button type="button" role="menuitem" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => { downloadSrtFile(draft); hidePopover(srtMenuRef.current); }}>Export Timeline .SRT</button>
-                                {scopedHasTranslations && <button type="button" role="menuitem" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => { downloadSrtFile(draft, { translationOnly: true }); hidePopover(srtMenuRef.current); }}>Export Translation .SRT</button>}
-                                <button type="button" role="menuitem" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => { downloadSourceSrtFile(draft, activeCustomSceneId); hidePopover(srtMenuRef.current); }}>Export Source .SRT</button>
-                                {scopedHasTranslations && <button type="button" role="menuitem" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => { downloadSourceSrtFile(draft, activeCustomSceneId, { translationOnly: true }); hidePopover(srtMenuRef.current); }}>Export Translation Source .SRT</button>}
-                                <button type="button" role="menuitem" disabled={isTranscribing} className="tpe-mode-btn tpe-sub-srt-item" onClick={() => { hidePopover(srtMenuRef.current); srtInputRef.current?.click(); }}>Replace from .SRT…</button>
-                                <span aria-hidden="true" className="tpe-sub-srt-sep" />
-                                <button type="button" role="menuitem" disabled={isTranscribing} data-tone="danger" className="tpe-mode-btn tpe-sub-srt-item" onClick={() => { hidePopover(srtMenuRef.current); onClearAll(); }}>Clear All Subtitles</button>
-                            </div>
                         </div>
                     </>
                 )}

@@ -184,7 +184,7 @@ describe("getMasterChecklistItems", () => {
 });
 
 describe("getSceneCheckItems & normalizeEditorialPrefix (Portion E Stage 2)", () => {
-    it("counts all supported closed emphasis syntaxes and face detection in Hook mode (Bug #27)", () => {
+    it("counts all supported closed emphasis syntaxes and manual face verification toggle in Hook mode (Bug #27)", () => {
         const draft = makeDraft({
             videoUrl: "clip.mp4",
             subtitles: [{ id: "s1", start: 0.2, end: 2.0, text: "Breaking" }],
@@ -192,12 +192,17 @@ describe("getSceneCheckItems & normalizeEditorialPrefix (Portion E Stage 2)", ()
         const hookScene = {
             ...draft.scenes[0]!,
             duration: 4,
+            hookFaceVerified: true,
             title: "WHY ==GOLD== AND ~~GREEN~~ **BOLD** MATTERS?",
             subtitle: "Verified breakdown of the policy shift for viewers.",
         };
-        const items = getSceneCheckItems("hook", hookScene, draft, { faceDetected: true });
+        const patches: Array<Record<string, unknown>> = [];
+        const items = getSceneCheckItems("hook", hookScene, draft, { onUpdateScene: (p) => patches.push(p) });
         expect(items.find((i) => i.label.includes("Selective focal emphasis"))?.ok).toBe(true);
-        expect(items.find((i) => i.label.includes("eye-contact trigger detected"))?.ok).toBe(true);
+        const faceItem = items.find((i) => i.id === "hook-face");
+        expect(faceItem?.ok).toBe(true);
+        faceItem?.toggle?.();
+        expect(patches).toEqual([{ hookFaceVerified: false }]);
         expect(items.find((i) => i.id === "hook-speech")).toBeUndefined();
     });
 

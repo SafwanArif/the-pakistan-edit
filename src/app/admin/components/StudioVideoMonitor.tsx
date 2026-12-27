@@ -14,7 +14,6 @@ import type { LivePlaybackClock } from "../utils/livePlaybackClock";
 import { VideoCard } from "@/components/templates/VideoCard/index";
 import { getInitialMediaAspect, hasHorizontalPanSlack, hasVerticalPanSlack } from "@/components/templates/VideoCard/videoCardGeometry";
 import { VIDEO_FORMAT_CONFIGS } from "@/config/omnichannel";
-import { MobileScenesIcon } from "@/components/icons/TPEIcons";
 import { setTextFast } from "../utils/domUtils";
 import { useBufferedInput } from "../hooks/useBufferedInput";
 import { useFitScale } from "../hooks/useContainerScale";
@@ -45,7 +44,7 @@ const formatTelemetryLabel = (zoom: number, posX: number, yVal: number | undefin
 
 interface StudioVideoMonitorProps {
     draft: VideoDraft;
-    updateDraft: (draft: VideoDraft) => void;
+    updateDraft: (draft: VideoDraft, options?: { immediate?: boolean }) => void;
     onUndo?: () => void;
     onRedo?: () => void;
     onSaveProject?: () => void;
@@ -65,16 +64,13 @@ interface StudioVideoMonitorProps {
     isLoadingStream?: boolean;
     ingestStatus?: string | null;
     onTimeUpdate?: (current: number, duration: number) => void;
-    isMobileScenesOpen: boolean;
-    onToggleMobileScenes: () => void;
     externalIsScrubbing?: boolean;
     externalScrubTime?: number | null;
-    onRegisterAudioUnlock?: (unlock: (() => void) | null) => void;
 }
 
 /** Program Monitor with viewport auto-fit, platform switcher, scrubber, keyframe controls, and focal tuning. */
 export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
-    draft, updateDraft, onUndo, onRedo, onSaveProject, canUndo = false, canRedo = false, isPlaying, play, pause, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, isMobileScenesOpen, onToggleMobileScenes, externalIsScrubbing = false, externalScrubTime = null, onRegisterAudioUnlock,
+    draft, updateDraft, onUndo, onRedo, onSaveProject, canUndo = false, canRedo = false, isPlaying, play, pause, togglePlay, playbackMode = 'play-all', currentTime, liveClock, seekNonce = 0, duration, seekTo, isMuted, isLoadingStream = false, ingestStatus = null, onTimeUpdate, externalIsScrubbing = false, externalScrubTime = null,
 }) => {
     const [isScrubbing, setIsScrubbing] = useState(false);
     const [isHookHandleDragging, setIsHookHandleDragging] = useState(false);
@@ -346,6 +342,24 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
     const handlePreviewSheen = () => setSheenPreviewNonce((n) => n + 1);
 
     const handleFramingSliderChange = (field: 'zoom' | 'posX' | 'posY' | 'panY', val: number) => {
+        if (existingKeyframeIndex < 0 && (draft.keyframes?.length ?? 0) > 0) {
+            const nextFraming = {
+                ...activeFraming,
+                [field]: val,
+                ...(field === 'panY' && Math.abs(val - 50) < 0.05 ? { panY: undefined } : {}),
+            };
+            const { keyframes, nextEditSide } = upsertKeyframe(draft, {
+                activeDisplayTime,
+                existingIndex: -1,
+                effectiveEditSide: 'post',
+                activeFraming: nextFraming,
+                isLetterboxActive,
+                kind: 'smooth',
+            });
+            if (nextEditSide) setKfEditSide(nextEditSide);
+            updateDraft({ ...draft, keyframes });
+            return;
+        }
         const next = updateKeyframeFraming(draft, {
             existingIndex: existingKeyframeIndex,
             effectiveEditSide,
@@ -484,7 +498,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                         ⚡ {ingestStatus || 'LOADING STREAM...'}
                     </div>
                 ) : transcribe.isTranscribing && transcribe.progress && (
-                    <div role="status" aria-live="polite" data-keep-tool-tab="true" className="tpe-flex-col tpe-tabular-nums tpe-monitor-transcribe-pill">
+                    <div role="status" aria-live="polite" className="tpe-flex-col tpe-tabular-nums tpe-monitor-transcribe-pill">
                         <div className="tpe-flex-row tpe-monitor-transcribe-row">
                             <span className="tpe-sub-progress-stage">{transcribe.progress.stage}</span>
                             <span className="tpe-sub-progress-pct">{transcribe.progress.percent}%</span>
@@ -517,7 +531,6 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     </div>
                 )}
                 <div
-                    data-keep-tool-tab="true"
                     className="tpe-monitor-frame"
                     style={{
                         width: `${Math.floor(dimensions.width * scale)}px`,
@@ -526,32 +539,15 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     }}
                 >
                     <div className="tpe-monitor-scaler" style={{ width: `${dimensions.width}px`, height: `${dimensions.height}px`, transform: `scale(${scale})` }}>
-                        <VideoCard draft={draft} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} exactScrub={isHookHandleDragging} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onRegisterAudioUnlock={onRegisterAudioUnlock} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
+                        <VideoCard draft={draft} starPreviewNonce={starPreviewNonce} sheenPreviewNonce={sheenPreviewNonce} showSafeZones={showSafeZones} pausedFramingOverride={!isPlaying && !effectiveIsScrubbing && activeKf && effectiveEditSide === 'pre' ? activeFraming : undefined} isPlaying={isPlaying} isScrubbing={effectiveIsScrubbing} exactScrub={isHookHandleDragging} playbackMode={playbackMode} currentTime={activeDisplayTime} liveClock={liveClock} seekNonce={seekNonce} isMuted={isCurrentlyMuted} isLoadingStream={isLoadingStream} ingestStatus={ingestStatus} onTogglePlay={handleTogglePlay} onMediaAspectChange={handleMediaAspectChange} onTimeUpdate={onTimeUpdate} />
                     </div>
-                </div>
-
-                {/* Mobile Scenes Button */}
-                <div className="tpe-mobile-scenes-control tpe-monitor-mobile-anchor">
-                    <button
-                        type="button"
-                        data-mobile-scenes-trigger="true"
-                        aria-label={isMobileScenesOpen ? "Close Scenes menu" : "Open Scenes menu"}
-                        aria-expanded={isMobileScenesOpen}
-                        aria-controls="mobile-scenes-drawer"
-                        onClick={onToggleMobileScenes}
-                        className="tpe-mode-btn tpe-mobile-scenes-trigger"
-                        title={isMobileScenesOpen ? "Close scene drawer" : "Browse scenes"}
-                    >
-                        <MobileScenesIcon className="tpe-monitor-mobile-icon" />
-                        SCENES
-                    </button>
                 </div>
             </div>
 
             {/* Docked Studio Transport Bar */}
             <div className="tpe-flex-col tpe-transport-dock">
                 {/* Row 1: Full-width Master Scrubber */}
-                <div data-keep-tool-tab="true">
+                <div>
                     <MainTimelineScrubber
                         duration={duration} currentTime={activeDisplayTime} liveClock={liveClock} isPlaying={isPlaying} sceneMarkers={sceneMarkers}
                         keyframes={draft.keyframes} outroDuration={draft.outroDuration} enableOutro={draft.enableOutro}
@@ -607,7 +603,7 @@ export const StudioVideoMonitor: React.FC<StudioVideoMonitorProps> = ({
                     draft={draft} duration={duration} aspectRatio={draft.aspectRatio} defaultFraming={defaultFraming} isPlaying={isPlaying && !effectiveIsScrubbing} liveClock={liveClock} isTopBox45={isTopBox45} isLetterboxActive={isLetterboxActive} canPanDefault={canPanDefault} canPanActive={canPanActive} canPanYDefault={canPanYDefault} canPanYActive={canPanYActive}
                     activeFraming={activeFraming} zoomMin={zoomMin} zoomMax={zoomMax}
                     existingKeyframeIndex={existingKeyframeIndex} activePreTime={activeKf?.easing === 'snap' ? (activeKf.pre?.time ?? activeKf.time) : undefined} activePostTime={activeKf?.time} activeKeyframeEasing={activeKf?.easing}
-                    kfEditSide={effectiveEditSide} activeDisplayTime={activeDisplayTime} storyStart={timelineStruct.preStoryDur} activeToolTab={activeToolTab} onToggleToolTab={handleToggleToolTab} onCloseToolTab={handleCloseToolTab} seekTo={seekTo} onUpdateDraft={updateDraft}
+                    kfEditSide={effectiveEditSide} activeDisplayTime={activeDisplayTime} storyStart={timelineStruct.preStoryDur} activeToolTab={activeToolTab} onToggleToolTab={handleToggleToolTab} onCloseToolTab={handleCloseToolTab} seekTo={seekTo} onUpdateDraft={updateDraft} onUndo={onUndo} canUndo={canUndo}
                     onJumpKeyframe={handleJumpKeyframe} onJumpSubtitle={handleJumpSubtitle} onJumpStarCue={handleJumpStarCue} onPreviewStar={handlePreviewStar} onPreviewSheen={handlePreviewSheen} activeSubtitleCount={activeSubtitleTimes.length} onAddOrUpdateKeyframe={handleAddOrUpdateKeyframe}
                     onRemoveKeyframe={handleRemoveKeyframe} onUpdateKeyframeTime={handleUpdateKeyframeTime}
                     onSetKfEditSide={handleSetKfEditSide}

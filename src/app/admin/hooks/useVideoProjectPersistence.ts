@@ -1,37 +1,15 @@
 "use client";
 
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import { getSceneRoleLabel, type SourceFrameIndex, type VideoDraft } from "@/types/news";
 import { isAbortError } from "../utils/exportStatus";
-import { canUseServerIngest } from "../utils/serverCapabilities";
-import { uploadWithTelemetry } from "../utils/videoIngestHelpers";
+import { deleteServerCachedVideo, readFileAsDataUrl, uploadMediaToIngest } from "../utils/videoIngestHelpers";
 import {
     MAX_VIDEO_PROJECT_BYTES,
     parseVideoProjectFile,
     type PendingMediaRelink,
 } from "../utils/videoProjectFile";
-import { deleteServerCachedVideo, SERVER_OFFLINE_UPLOAD_ERROR, validDuration } from "./useVideoMasterIngest";
-
-const readFileAsDataUrl = (file: File, signal: AbortSignal): Promise<string> =>
-    new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        const onAbort = () => {
-            try { reader.abort(); } catch { /* ignore */ }
-            reject(new DOMException("Aborted", "AbortError"));
-        };
-        if (signal.aborted) { onAbort(); return; }
-        signal.addEventListener("abort", onAbort, { once: true });
-        reader.onload = () => {
-            signal.removeEventListener("abort", onAbort);
-            if (typeof reader.result === "string") resolve(reader.result);
-            else reject(new Error("Invalid image data"));
-        };
-        reader.onerror = () => {
-            signal.removeEventListener("abort", onAbort);
-            reject(new Error("Failed to read image file"));
-        };
-        reader.readAsDataURL(file);
-    });
+import { SERVER_OFFLINE_UPLOAD_ERROR, validDuration } from "./useVideoMasterIngest";
 
 const probeHeadAlive = async (signal: AbortSignal, url?: string): Promise<boolean> => {
     if (!url || !url.startsWith("/api/video/ingest")) return Boolean(url);
@@ -208,15 +186,7 @@ const runRelinkSceneVideo = async (
 ): Promise<void> => {
     let uploadedServerUrl: string | undefined;
     try {
-        const serverOk = await canUseServerIngest();
-        if (ac.signal.aborted) return;
-        if (!serverOk) {
-            onIngestError(SERVER_OFFLINE_UPLOAD_ERROR);
-            return;
-        }
-        const fd = new FormData();
-        fd.append("file", file, file.name);
-        const upload = await uploadWithTelemetry(fd, setIngestStatus, ac.signal);
+        const upload = await uploadMediaToIngest(file, file.name, setIngestStatus, ac.signal);
         uploadedServerUrl = upload.url;
         const dur = validDuration(upload.duration);
         const applied = patchScenePreserveAll({
@@ -242,6 +212,7 @@ interface UseVideoProjectPersistenceOptions {
     videoDraft: VideoDraft;
     videoDraftRef: RefObject<VideoDraft>;
     pendingRelinksRef: RefObject<PendingMediaRelink[]>;
+    updatePendingRelinks: (next: PendingMediaRelink[] | ((prev: PendingMediaRelink[]) => PendingMediaRelink[])) => void;
     abortInFlightIngest: () => void;
     cancelDraftSave: () => void;
     resetPlaybackState: () => void;
@@ -261,17 +232,10 @@ interface UseVideoProjectPersistenceOptions {
 
 /** Manages `.tpe.json` project loading, missing-media HEAD verification, and per-clip non-destructive relinking. */
 export function useVideoProjectPersistence(opts: UseVideoProjectPersistenceOptions) {
-    const [pendingRelinks, setPendingRelinks] = useState<PendingMediaRelink[]>([]);
-    const { pendingRelinksRef } = opts;
+    const { pendingRelinksRef, updatePendingRelinks } = opts;
     const loadProjectAbortRef = useRef<AbortController | null>(null);
     const loadGenRef = useRef(0);
     const relinkAbortsRef = useRef<Map<string, AbortController>>(new Map());
-
-    const updatePendingRelinks = useCallback((next: PendingMediaRelink[] | ((prev: PendingMediaRelink[]) => PendingMediaRelink[])) => {
-        const resolved = typeof next === "function" ? next(pendingRelinksRef.current) : next;
-        pendingRelinksRef.current = resolved;
-        setPendingRelinks(resolved);
-    }, [pendingRelinksRef]);
 
     const abortAllRelinks = useCallback(() => {
         for (const ac of relinkAbortsRef.current.values()) ac.abort();
@@ -357,17 +321,9 @@ export function useVideoProjectPersistence(opts: UseVideoProjectPersistenceOptio
         await runRelinkSceneVideo(file, ac, opts.setIngestStatus, opts.onIngestError, patchScenePreserveAll, onCleanup, opts.endUploadJob);
     };
 
-    const visiblePendingRelinks = pendingRelinks.filter((relink) => {
-        if (relink.scope === "master") return !opts.videoDraft.videoUrl;
-        const sc = (opts.videoDraft.scenes || []).find((s) => s.id === relink.sceneId);
-        return Boolean(sc && !sc.mediaUrl);
-    });
-
     return {
         pendingRelinksRef,
         loadProjectAbortRef,
-        visiblePendingRelinks,
-        updatePendingRelinks,
         abortAllRelinks,
         cancelProjectLoads,
         dismissPendingRelinks,
